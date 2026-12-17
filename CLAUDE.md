@@ -15,14 +15,15 @@ and a text editor, processes, a real terminal, services, logs, updates (view and
 power. The full design, with goals, non-goals and every decision, is in
 `docs/superpowers/specs/2026-12-17-simpleadmin-design.md`. Read it before changing behaviour.
 
-Status: design agreed (2026-12-17), implementation not started. Milestones: 0.2 foundation and
+Status: milestone 0.2 (foundation and dashboard) in progress: the Python server, its API and the
+web UI (login, shell, live dashboard) work; the Windows server is next. Milestones: 0.2 foundation and
 dashboard → 0.3 files and processes → 0.4 terminal → 0.5 services and logs → 0.6 updates and power →
 1.0 polish.
 
 ## Commands
 
 ```sh
-python3 build.py                     # embed src/ui + vendor + VERSION into dist/ (planned)
+python3 build.py                     # embed src/ui + vendor + VERSION into dist/ (--check for CI)
 python3 dist/simpleadmin.py          # run the macOS/Linux build
 ```
 
@@ -30,16 +31,21 @@ python3 dist/simpleadmin.py          # run the macOS/Linux build
 powershell -ExecutionPolicy Bypass -File .\dist\simpleadmin.ps1   # run the Windows build
 ```
 
-Tests (planned; update this section when they exist):
+Tests:
 
-- Python unit tests: `python3 -m unittest discover tests`
-- PowerShell unit tests: Pester 5
-- Contract suite: one Python suite run against either dist script (CI: Ubuntu, macOS, Windows)
-- UI tests: Playwright (dev dependency only)
-- Lint: ruff, PSScriptAnalyzer, ESLint with `no-unsanitized`
-- CI fails if `build.py` changes `dist/`
+```sh
+python3 -m unittest discover -s tests -t .           # unit tests (build, Python backend parts)
+SA_SERVER=py python3 -m unittest tests.contract.test_api   # API contract suite against dist/simpleadmin.py
+npx playwright test                                  # UI tests (dev dependency only)
+npx eslint src/ui                                    # ESLint with no-unsanitized
+.venv/bin/ruff check .                               # Python lint
+```
 
-## Layout (planned)
+- Planned: PowerShell unit tests (Pester 5), PSScriptAnalyzer, and the contract suite against
+  `dist/simpleadmin.ps1` (`SA_SERVER=ps`); CI on Ubuntu, macOS and Windows.
+- `python3 build.py --check` fails if `dist/` is out of date.
+
+## Layout
 
 ```
 src/ui/            the one web app (index.html, JS modules, CSS, icons), plain JS, no framework

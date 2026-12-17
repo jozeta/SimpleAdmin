@@ -129,7 +129,16 @@ problem.
 
 ## Screenshots
 
-Screenshots will be added here, in a grid with captions, once there is a UI.
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/login-dark-1280.png" alt="Login screen, dark theme, on a computer"><br>Login on a computer (dark theme)</td>
+    <td width="50%"><img src="docs/screenshots/dashboard-light-1280.png" alt="Dashboard with CPU, memory and disk graphs, light theme, on a computer"><br>Live dashboard on a computer (light theme)</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/dashboard-dark-375.png" alt="Dashboard on a phone, dark theme"><br>Dashboard on a phone (dark theme)</td>
+    <td width="50%"><img src="docs/screenshots/login-light-375.png" alt="Login screen on a phone, light theme"><br>Login on a phone (light theme)</td>
+  </tr>
+</table>
 
 ## Development
 
