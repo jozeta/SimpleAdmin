@@ -91,8 +91,11 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 can't be read without administrator rights (no GPU, a virtual machine, Intel graphics on Linux).
 Sources: macOS `ioreg` (IOAccelerator "Device Utilization %"); Linux
 `/sys/class/drm/card*/device/gpu_busy_percent`, then `/usr/bin/nvidia-smi` if present; Windows the
-`GPU Engine` performance counters, summed per adapter. A machine with no working source looks again
-at most once a minute, and a source that fails for one frame gives `null` for that frame only.
+`GPU Engine` performance counters, summed per adapter. Every working source is read and the busiest
+GPU wins (a laptop's integrated and discrete GPUs both count). A GPU the kernel has put to sleep
+counts as 0 and isn't read, so the dashboard never wakes it. The GPU is read on its own thread
+about every 2 s while a dashboard is open, never inside a request, and not at all when none is
+open; a source that fails or finds nothing is skipped for a minute.
 
 `POST /api/login` also needs the `Origin` and `X-SimpleAdmin: 1` checks: without the header, or with a
 foreign `Origin`, it gives `403 bad_origin` even with the right password (login is only exempt from

@@ -6958,6 +6958,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 _LINUX_SKIP_FS = {
@@ -7056,11 +7057,15 @@ def _run(cmd, timeout=10):
 
 # ---- GPU usage: the busiest GPU's busy %, or None when it can't be read ------------------------
 
-GPU_TIMEOUT_S = 2
-GPU_RETRY_S = 60  # with no working source, look again this often (not every frame)
+GPU_INTERVAL_S = 2.0   # one reading per stats push, however many dashboards are open
+GPU_IDLE_STOP_S = 10.0  # stop reading when no dashboard has asked for this long
+GPU_RETRY_S = 60.0      # a source that failed or found nothing is tried again after this
+IOREG_TIMEOUT_S = 2
+NVIDIA_TIMEOUT_S = 5    # without persistence mode nvidia-smi can take a few seconds
 IOREG = "/usr/sbin/ioreg"
 NVIDIA_SMI = "/usr/bin/nvidia-smi"
 DRM_BUSY_GLOB = "/sys/class/drm/card*/device/gpu_busy_percent"
+NVIDIA_PCI_GLOB = "/sys/bus/pci/drivers/nvidia/*/power/runtime_status"
 
 
 def _busiest(values):
@@ -7079,10 +7084,23 @@ def parse_nvidia_smi(text):
     return _busiest(int(line) for line in text.split() if line.isdigit())
 
 
+def _runtime_suspended(status_path):
+    """True when the kernel has put the device to sleep; reading it would wake it up."""
+    try:
+        with open(status_path) as handle:
+            return handle.read().strip() != "active"
+    except OSError:
+        return False  # no runtime power management: the device is always on
+
+
 def read_drm_busy(paths):
-    """The Linux DRM gpu_busy_percent files (AMD and others); unreadable ones are skipped."""
+    """The Linux DRM gpu_busy_percent files (AMD and others); unreadable ones are skipped.
+    A runtime-suspended card counts as idle (0) and is not read, so polling never wakes it."""
     values = []
     for path in paths:
+        if _runtime_suspended(os.path.join(os.path.dirname(path), "power", "runtime_status")):
+            values.append(0)
+            continue
         try:
             with open(path) as handle:
                 values.append(int(handle.read().strip()))
@@ -7093,7 +7111,7 @@ def read_drm_busy(paths):
 
 def _gpu_ioreg():
     return parse_ioreg_gpu(_run([IOREG, "-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"],
-                                timeout=GPU_TIMEOUT_S))
+                                timeout=IOREG_TIMEOUT_S))
 
 
 def _gpu_drm():
@@ -7101,8 +7119,86 @@ def _gpu_drm():
 
 
 def _gpu_nvidia():
+    # nvidia-smi wakes a sleeping card (e.g. a laptop's discrete GPU): when every NVIDIA device
+    # is runtime-suspended, it is idle and not asked.
+    statuses = glob.glob(NVIDIA_PCI_GLOB)
+    if statuses and all(_runtime_suspended(p) for p in statuses):
+        return 0.0
     return parse_nvidia_smi(_run([NVIDIA_SMI, "--query-gpu=utilization.gpu",
-                                  "--format=csv,noheader,nounits"], timeout=GPU_TIMEOUT_S))
+                                  "--format=csv,noheader,nounits"], timeout=NVIDIA_TIMEOUT_S))
+
+
+def gpu_sources():
+    """The ways this machine's GPU usage can be read without administrator rights."""
+    if sys.platform == "darwin":
+        return [_gpu_ioreg]
+    sources = [_gpu_drm]
+    if os.path.exists(NVIDIA_SMI):
+        sources.append(_gpu_nvidia)
+    return sources
+
+
+class GpuReader:
+    """Reads GPU usage on its own thread, so a slow or hung tool never holds up a stats frame.
+
+    latest() returns the newest reading (or None) at once and keeps the thread reading every
+    `interval` s; with no latest() call for `idle_stop` s the thread ends, so nothing is read
+    while no dashboard is open. Each reading asks every source and keeps the busiest; a source
+    that fails or finds nothing is skipped for GPU_RETRY_S.
+    """
+
+    def __init__(self, sources=gpu_sources, interval=GPU_INTERVAL_S, idle_stop=GPU_IDLE_STOP_S,
+                 clock=time.monotonic):
+        self._sources = sources
+        self._interval = interval
+        self._idle_stop = idle_stop
+        self._clock = clock
+        self._skip_until = {}
+        self._lock = threading.Lock()
+        self._value = None
+        self._first = threading.Event()
+        self._wanted_at = 0.0
+        self._thread = None
+
+    def read_once(self):
+        now = self._clock()
+        values = []
+        for source in self._sources():
+            if self._skip_until.get(source, 0.0) > now:
+                continue
+            try:
+                value = source()
+            except (OSError, ValueError, subprocess.SubprocessError):
+                value = None
+            if value is None:
+                self._skip_until[source] = now + GPU_RETRY_S
+            else:
+                values.append(value)
+        return max(values) if values else None
+
+    def _loop(self):
+        while True:
+            value = self.read_once()
+            with self._lock:
+                self._value = value
+                self._first.set()
+                if time.monotonic() - self._wanted_at > self._idle_stop:
+                    self._thread = None
+                    self._value = None  # stale by the time anyone asks again
+                    self._first.clear()
+                    return
+            time.sleep(self._interval)
+
+    def latest(self):
+        with self._lock:
+            self._wanted_at = time.monotonic()
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._loop, name="gpu", daemon=True)
+                self._thread.start()
+        # Only the first call waits, briefly, so the first frame has a value when there is one.
+        self._first.wait(0.5)
+        with self._lock:
+            return self._value
 
 
 def _macos_libc():
@@ -7136,38 +7232,7 @@ class StatsSampler:
         self._libc = None
         self._host = None
         self._last_mem = (0, 0)
-        self._gpu_source = None   # the source that worked, once one has
-        self._gpu_retry_at = 0.0  # with no source: when to probe again
-
-    def _gpu_sources(self):
-        if self._mac:
-            return [_gpu_ioreg]
-        sources = [_gpu_drm]
-        if os.path.exists(NVIDIA_SMI):
-            sources.append(_gpu_nvidia)
-        return sources
-
-    def _gpu(self):
-        """The busiest GPU's busy %, or None. Probes for a working source once, then keeps it;
-        with none, probes again only every GPU_RETRY_S so a GPU-less machine stays cheap."""
-        if self._gpu_source is not None:
-            try:
-                return self._gpu_source()
-            except (OSError, ValueError, subprocess.SubprocessError):
-                return None
-        now = time.monotonic()
-        if now < self._gpu_retry_at:
-            return None
-        self._gpu_retry_at = now + GPU_RETRY_S
-        for source in self._gpu_sources():
-            try:
-                value = source()
-            except (OSError, ValueError, subprocess.SubprocessError):
-                continue
-            if value is not None:
-                self._gpu_source = source
-                return value
-        return None
+        self._gpu = GpuReader()
 
     def _cpu_ticks(self):
         if self._mac:
@@ -7249,7 +7314,7 @@ class StatsSampler:
             "cpu_pct": self._cpu(),
             "mem": {"total": total, "used": used},
             "disks": self._disks(),
-            "gpu_pct": self._gpu(),
+            "gpu_pct": self._gpu.latest(),
         }
 
 

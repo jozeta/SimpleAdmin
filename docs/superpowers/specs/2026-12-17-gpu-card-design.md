@@ -30,10 +30,15 @@ no GPU memory, temperatures or per-process numbers. It replaces the Disks line c
   - Windows: the `GPU Engine` performance counters, summed per adapter, busiest adapter. Built
     with the Windows backend (plan task 7); the contract suite pins the field for both.
   - Anything else (Intel on Linux, no GPU, a VM): `null`.
-- **Probing:** the sampler finds a working source on its first sample and remembers it. When
-  none works it stops trying, so a machine without a GPU never re-runs a failing command every
-  2 s. Commands run as argument lists with a 2 s timeout; any failure gives `null` for that
-  frame.
+- **Reading (revised after code review):** a reader thread reads every 2 s while a dashboard
+  is open and stops when none has asked for 10 s; every client shares its latest reading, so a
+  slow or hung tool never holds up a stats frame. It reads every working source and keeps the
+  busiest (integrated and discrete GPUs both count). A source that fails or finds nothing is
+  skipped for 60 s, so a machine without a GPU doesn't re-run a failing command every 2 s. A
+  runtime-suspended GPU (`power/runtime_status` not `active`) counts as 0 and isn't read or
+  queried, so polling never wakes a laptop's sleeping discrete GPU. Commands run as argument
+  lists with absolute paths: `ioreg` with a 2 s timeout, `nvidia-smi` 5 s (it can be slow
+  without persistence mode).
 - **UI:** the third chart card is **GPU**, "% busy, last 5 minutes", a line chart in the same
   style as CPU and memory. While every frame so far has `gpu_pct: null` the card shows an empty
   state: "GPU usage isn't available on this machine", with a line on why (no supported GPU, or

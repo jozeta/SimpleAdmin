@@ -1,4 +1,6 @@
+import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -67,27 +69,31 @@ class GpuTests(unittest.TestCase):
             self.assertEqual(sa.read_drm_busy(paths), 35.0)  # out of range and text ignored
             self.assertIsNone(sa.read_drm_busy([]))
 
-    def test_gpu_probe_runs_once_when_none(self):
-        calls = []
+    def test_reader_takes_busiest_source(self):
+        # E.g. an AMD APU at 3 % and an NVIDIA card at 100 %: both are read, the busiest wins.
+        r = sa.GpuReader(lambda: [lambda: 3.0, lambda: 100.0])
+        self.assertEqual(r.read_once(), 100.0)
+
+    def test_reader_backs_off_a_failing_or_empty_source(self):
+        calls = {"bad": 0, "none": 0}
+
+        def bad():
+            calls["bad"] += 1
+            raise subprocess.TimeoutExpired("nvidia-smi", 5)
 
         def none():
-            calls.append(1)
+            calls["none"] += 1
             return None
 
-        s = sa.StatsSampler()
-        with mock.patch.object(s, "_gpu_sources", return_value=[none]):
-            self.assertEqual([s._gpu() for _ in range(3)], [None, None, None])
-        self.assertEqual(len(calls), 1)
+        now = [1000.0]
+        r = sa.GpuReader(lambda: [bad, none], clock=lambda: now[0])
+        self.assertEqual([r.read_once() for _ in range(3)], [None, None, None])
+        self.assertEqual(calls, {"bad": 1, "none": 1})  # not re-run every frame
+        now[0] += sa.GPU_RETRY_S + 1
+        r.read_once()
+        self.assertEqual(calls, {"bad": 2, "none": 2})  # tried again after the back-off
 
-    def test_gpu_probe_retries_later(self):
-        s = sa.StatsSampler()
-        with mock.patch.object(s, "_gpu_sources", return_value=[lambda: None]):
-            self.assertIsNone(s._gpu())
-        s._gpu_retry_at = 0  # the retry interval has passed
-        with mock.patch.object(s, "_gpu_sources", return_value=[lambda: 12.0]):
-            self.assertEqual(s._gpu(), 12.0)
-
-    def test_gpu_failure_after_found_gives_null(self):
+    def test_reader_recovers_after_back_off(self):
         results = iter([30.0, OSError("gone"), 31.0])
 
         def source():
@@ -96,15 +102,69 @@ class GpuTests(unittest.TestCase):
                 raise r
             return r
 
-        s = sa.StatsSampler()
-        with mock.patch.object(s, "_gpu_sources", return_value=[source]):
-            self.assertEqual([s._gpu() for _ in range(3)], [30.0, None, 31.0])
+        now = [1000.0]
+        r = sa.GpuReader(lambda: [source], clock=lambda: now[0])
+        self.assertEqual(r.read_once(), 30.0)
+        self.assertIsNone(r.read_once())
+        now[0] += sa.GPU_RETRY_S + 1
+        self.assertEqual(r.read_once(), 31.0)
+
+    def test_latest_is_shared_and_off_the_caller(self):
+        calls = []
+
+        def slow():
+            calls.append(1)
+            time.sleep(0.05)
+            return 40.0
+
+        r = sa.GpuReader(lambda: [slow], interval=0.5, idle_stop=0.3)
+        self.assertEqual(r.latest(), 40.0)  # the very first call waits briefly for a reading
+        t0 = time.monotonic()
+        values = [r.latest() for _ in range(20)]
+        self.assertLess(time.monotonic() - t0, 0.05)  # callers never wait on the GPU read
+        self.assertEqual(set(values), {40.0})
+        self.assertLessEqual(len(calls), 2)  # 20 callers, one reading
+
+    def test_latest_stops_reading_when_nobody_asks(self):
+        calls = []
+        r = sa.GpuReader(lambda: [lambda: calls.append(1) or 5.0], interval=0.02, idle_stop=0.1)
+        r.latest()
+        time.sleep(0.4)
+        n = len(calls)
+        time.sleep(0.2)
+        self.assertEqual(len(calls), n)  # no dashboard open: no GPU reads
+        self.assertEqual(r.latest(), 5.0)  # and it starts again on demand
+
+    def test_drm_suspended_card_is_idle_and_not_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dev = Path(tmp) / "card0" / "device"
+            (dev / "power").mkdir(parents=True)
+            (dev / "gpu_busy_percent").write_text("80\n")
+            (dev / "power" / "runtime_status").write_text("suspended\n")
+            busy = str(dev / "gpu_busy_percent")
+            with mock.patch("builtins.open", wraps=open) as opened:
+                self.assertEqual(sa.read_drm_busy([busy]), 0.0)
+            self.assertNotIn(busy, [str(c.args[0]) for c in opened.call_args_list])
+            (dev / "power" / "runtime_status").write_text("active\n")
+            self.assertEqual(sa.read_drm_busy([busy]), 80.0)
+
+    def test_nvidia_not_woken_when_suspended(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            status = Path(tmp) / "0000:01:00.0" / "power"
+            status.mkdir(parents=True)
+            (status / "runtime_status").write_text("suspended\n")
+            pattern = str(Path(tmp) / "*" / "power" / "runtime_status")
+            with mock.patch.object(sa, "NVIDIA_PCI_GLOB", pattern), \
+                    mock.patch.object(sa, "_run") as run:
+                self.assertEqual(sa._gpu_nvidia(), 0.0)
+            run.assert_not_called()
 
     def test_gpu_sources_use_absolute_paths(self):
         with mock.patch.object(sa, "_run", return_value=fx("ioreg_gpu.txt")) as run:
             self.assertEqual(sa._gpu_ioreg(), 42.0)
         self.assertEqual(run.call_args[0][0][0], "/usr/sbin/ioreg")
-        with mock.patch.object(sa, "_run", return_value="5\n") as run:
+        with mock.patch.object(sa, "_run", return_value="5\n") as run, \
+                mock.patch.object(sa, "NVIDIA_PCI_GLOB", "/nonexistent/*/runtime_status"):
             self.assertEqual(sa._gpu_nvidia(), 5.0)
         self.assertEqual(run.call_args[0][0][0], "/usr/bin/nvidia-smi")
 
