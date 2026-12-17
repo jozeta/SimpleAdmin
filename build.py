@@ -81,14 +81,17 @@ def _py_assets(assets: dict[str, tuple[str, bytes]]) -> str:
 
 
 def _ps_assets(assets: dict[str, tuple[str, bytes]]) -> str:
+    """Each asset's base64 is a here-string; the script strips the newlines when decoding."""
     lines = ["$SaAssets = @{"]
     for url, (ctype, data) in assets.items():
+        for value in (url, ctype):
+            if "'" in value:
+                raise ValueError(f"a ' in an asset path or type cannot go in PowerShell: {value}")
         lines.append(f"    '{url}' = @{{")
         lines.append(f"        Type = '{ctype}'")
-        parts = _chunks(data)
-        lines.append(f"        Base64 = '{parts[0]}'" + (" +" if len(parts) > 1 else ""))
-        for i, part in enumerate(parts[1:], 1):
-            lines.append(f"            '{part}'" + (" +" if i < len(parts) - 1 else ""))
+        lines.append("        Base64 = @'")
+        lines.extend(_chunks(data))
+        lines.append("'@")
         lines.append("    }")
     lines.append("}")
     return "\n".join(lines)

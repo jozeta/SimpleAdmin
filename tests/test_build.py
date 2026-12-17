@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -58,6 +59,22 @@ class BuildTests(unittest.TestCase):
             _copy_project(root)
             (root / "src" / "cs").mkdir(exist_ok=True)
             (root / "src" / "cs" / "10-bad.cs").write_text("class A {}\n'@\n")
+            with self.assertRaises(ValueError):
+                build.assemble_powershell(root)
+
+    def test_powershell_assets_are_here_strings(self) -> None:
+        out = build.assemble_powershell(ROOT)
+        count = len(build.collect_assets(ROOT))
+        self.assertEqual(out.count("Base64 = @'\n"), count)
+        self.assertIsNone(re.search(r"'\s*\+\s*$", out, re.M))
+        for line in out.splitlines():
+            self.assertLessEqual(len(line), 200)
+
+    def test_quote_in_asset_path_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _copy_project(root)
+            (root / "src" / "ui" / "it's.css").write_text("a{}")
             with self.assertRaises(ValueError):
                 build.assemble_powershell(root)
 
