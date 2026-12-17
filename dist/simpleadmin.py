@@ -5402,6 +5402,13 @@ FEATURE_NAMES = (
 )
 
 
+def _suggest(text):
+    try:
+        return str(ipaddress.ip_network(text, strict=False))
+    except ValueError:
+        return text
+
+
 class SettingsError(Exception):
     """A setting in the config block is missing or invalid."""
 
@@ -5451,9 +5458,11 @@ def load_settings(ns):
             raise SettingsError("ALLOWED_NETWORKS entries must be text, got %r" % (item,))
         for text in (PRIVATE_NETWORKS if item == "private" else (item,)):
             try:
-                networks.append(ipaddress.ip_network(text, strict=False))
-            except ValueError:
-                msg = "ALLOWED_NETWORKS has an invalid network: %r" % (text,)
+                networks.append(ipaddress.ip_network(text, strict=True))
+            except ValueError as err:
+                msg = "ALLOWED_NETWORKS has an invalid network %r (%s)" % (text, err)
+                if "host bits" in str(err):
+                    msg += "; use the network address, e.g. %s" % _suggest(text)
                 raise SettingsError(msg) from None
 
     unknown = sorted(set(feats_in) - set(FEATURE_NAMES))
@@ -5468,7 +5477,8 @@ def load_settings(ns):
 
     return Settings(
         password=password, port=port, bind=bind, https=https,
-        file_root=Path(file_root).expanduser(), idle_timeout_s=float(idle) * 60 if idle else 0,
+        file_root=Path(file_root or "~").expanduser(),
+        idle_timeout_s=float(idle) * 60 if idle else 0,
         allowed_networks=networks, shell=shell, features=features,
         state_dir=Path(state_dir or "~/.simpleadmin").expanduser(),
     )
@@ -5497,43 +5507,84 @@ def is_allowed(ip, networks):
 
 
 def passwords_match(given, expected):
-    return hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
+    return hmac.compare_digest(
+        given.encode("utf-8", "surrogatepass"), expected.encode("utf-8", "surrogatepass")
+    )
+
+
+def _limiter_key(ip):
+    """Bucket key: the address for IPv4, the /64 prefix for IPv6."""
+    try:
+        addr = normalize_ip(ip)
+    except ValueError:
+        return str(ip)
+    if addr.version == 6:
+        return str(ipaddress.ip_network("%s/64" % addr, strict=False))
+    return str(addr)
 
 
 class LoginLimiter:
-    """Per-IP back-off: free for 4 failures, then 30 s doubling to 900 s."""
+    """Login back-off. attempt() counts a try up front, so parallel requests can't beat it.
+
+    Each key gets 4 free failures, then a wait of 30 s doubling to 900 s. When more than
+    GLOBAL_MAX failures land inside GLOBAL_WINDOW across all keys, every attempt waits >= 60 s.
+    """
 
     FREE = 4
     BASE = 30.0
     CAP = 900.0
+    GLOBAL_MAX = 30
+    GLOBAL_WINDOW = 900.0
+    GLOBAL_WAIT = 60.0
 
     def __init__(self, now=time.monotonic):
         self._now = now
         self._lock = threading.Lock()
-        self._state = {}  # ip -> [failures, blocked_until]
+        self._state = {}  # key -> [failures, blocked_until]
+        self._recent = []  # timestamps of recent failures, all keys
 
-    def check(self, ip):
-        with self._lock:
-            entry = self._state.get(ip)
-            if not entry:
-                return 0
-            return max(0.0, entry[1] - self._now())
+    def _prune(self, now):
+        self._recent = [t for t in self._recent if now - t < self.GLOBAL_WINDOW]
+        for key in [k for k, e in self._state.items() if e[0] == 0 and e[1] <= now]:
+            del self._state[key]
 
-    def failed(self, ip):
+    def attempt(self, ip):
+        """Return the wait in seconds (> 0, nothing changes), or 0 after counting a failure."""
+        key = _limiter_key(ip)
         with self._lock:
-            entry = self._state.setdefault(ip, [0, 0.0])
+            now = self._now()
+            self._prune(now)
+            entry = self._state.get(key)
+            wait = max(0.0, entry[1] - now) if entry else 0.0
+            if len(self._recent) > self.GLOBAL_MAX:
+                return max(wait, self.GLOBAL_WAIT)
+            if wait > 0:
+                return wait
+            if entry is None:
+                entry = self._state[key] = [0, 0.0]
             entry[0] += 1
+            self._recent.append(now)
             over = entry[0] - self.FREE
             if over > 0:
-                entry[1] = self._now() + min(self.CAP, self.BASE * 2 ** (over - 1))
+                exponent = min(over - 1, 16)
+                entry[1] = now + min(self.CAP, self.BASE * 2 ** exponent)
+            return 0.0
+
+    def check(self, ip):
+        """Read-only: seconds still to wait for this client, 0 if free."""
+        with self._lock:
+            entry = self._state.get(_limiter_key(ip))
+            if not entry:
+                return 0.0
+            return max(0.0, entry[1] - self._now())
 
     def succeeded(self, ip):
         with self._lock:
-            self._state.pop(ip, None)
+            self._state.pop(_limiter_key(ip), None)
 
     def count(self, ip):
         with self._lock:
-            entry = self._state.get(ip)
+            entry = self._state.get(_limiter_key(ip))
             return entry[0] if entry else 0
 
 

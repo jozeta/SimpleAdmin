@@ -42,29 +42,72 @@ class SecurityTests(unittest.TestCase):
     def test_backoff_schedule(self):
         clock = Clock()
         lim = sa.LoginLimiter(now=clock)
-        for _ in range(4):
-            lim.failed("1.2.3.4")
-            self.assertEqual(lim.check("1.2.3.4"), 0)
-        lim.failed("1.2.3.4")
+        for _ in range(5):
+            self.assertEqual(lim.attempt("1.2.3.4"), 0)
+        wait = lim.attempt("1.2.3.4")
+        self.assertEqual(wait, 30)
         self.assertEqual(lim.check("1.2.3.4"), 30)
-        lim.failed("1.2.3.4")
-        self.assertEqual(lim.check("1.2.3.4"), 60)
-        for _ in range(10):
-            lim.failed("1.2.3.4")
-        self.assertEqual(lim.check("1.2.3.4"), 900)
-        clock.t += 100
-        self.assertEqual(lim.check("1.2.3.4"), 800)
+        expected = [60, 120, 240, 480, 900, 900]
+        clock.t += 30
+        for want in expected:
+            self.assertEqual(lim.attempt("1.2.3.4"), 0)
+            self.assertEqual(lim.attempt("1.2.3.4"), want)
+            clock.t += want
+        lim.attempt("1.2.3.4")
         lim.succeeded("1.2.3.4")
         self.assertEqual(lim.check("1.2.3.4"), 0)
+        self.assertEqual(lim.attempt("1.2.3.4"), 0)
 
-    def test_backoff_threadsafe(self):
+    def test_backoff_holds_under_race(self):
         lim = sa.LoginLimiter()
-        ts = [threading.Thread(target=lim.failed, args=("9.9.9.9",)) for _ in range(20)]
+        barrier = threading.Barrier(50)
+        results = []
+
+        def go():
+            barrier.wait()
+            results.append(lim.attempt("9.9.9.9"))
+
+        ts = [threading.Thread(target=go) for _ in range(50)]
         for t in ts:
             t.start()
         for t in ts:
             t.join()
-        self.assertEqual(lim.count("9.9.9.9"), 20)
+        self.assertEqual(sum(1 for r in results if r == 0), 5)
+
+    def test_limiter_key_normalized(self):
+        lim = sa.LoginLimiter()
+        for _ in range(5):
+            lim.attempt("::ffff:1.2.3.4")
+        self.assertGreater(lim.attempt("1.2.3.4"), 0)
+
+    def test_ipv6_same_64_shares_bucket(self):
+        lim = sa.LoginLimiter()
+        for i in range(5):
+            self.assertEqual(lim.attempt("2001:db8:1:2::%x" % (i + 1)), 0)
+        self.assertGreater(lim.attempt("2001:db8:1:2:aaaa::9"), 0)
+        self.assertEqual(lim.attempt("2001:db8:1:3::1"), 0)
+
+    def test_global_backoff(self):
+        clock = Clock()
+        lim = sa.LoginLimiter(now=clock)
+        for i in range(31):
+            self.assertEqual(lim.attempt(f"10.0.{i // 200}.{i % 200 + 1}"), 0)
+        self.assertGreaterEqual(lim.attempt("10.9.9.9"), 60)
+        clock.t += 901
+        self.assertEqual(lim.attempt("10.9.9.9"), 0)
+
+    def test_state_pruned(self):
+        clock = Clock()
+        lim = sa.LoginLimiter(now=clock)
+        lim.attempt("1.1.1.1")
+        lim.succeeded("1.1.1.1")
+        for i in range(5):
+            lim.attempt(f"2.2.2.{i + 1}")
+        self.assertLessEqual(len(lim._state), 5)
+
+    def test_lone_surrogate_password(self):
+        self.assertFalse(sa.passwords_match("\ud800", "x"))
+        self.assertTrue(sa.passwords_match("\ud800", "\ud800"))
 
     def test_session_roundtrip(self):
         s = sa.Sessions()

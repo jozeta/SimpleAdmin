@@ -46,6 +46,17 @@ class SettingsTests(unittest.TestCase):
             sa.load_settings(base(FEATURES={"bogus": True}))
         self.assertIn("FEATURES", str(cm.exception))
 
+    def test_host_bits_refused(self):
+        with self.assertRaises(sa.SettingsError) as cm:
+            sa.load_settings(base(ALLOWED_NETWORKS=["192.168.1.5/24"]))
+        self.assertIn("ALLOWED_NETWORKS", str(cm.exception))
+        self.assertIn("192.168.1.0/24", str(cm.exception))
+
+    def test_empty_paths_default(self):
+        s = sa.load_settings(base(FILE_ROOT="", STATE_DIR=""))
+        self.assertEqual(s.file_root, sa.Path("~").expanduser())
+        self.assertEqual(s.state_dir, sa.Path("~/.simpleadmin").expanduser())
+
     def test_paths_expanded(self):
         s = sa.load_settings(base())
         self.assertNotIn("~", str(s.file_root))

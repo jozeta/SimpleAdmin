@@ -13,6 +13,13 @@ FEATURE_NAMES = (
 )
 
 
+def _suggest(text):
+    try:
+        return str(ipaddress.ip_network(text, strict=False))
+    except ValueError:
+        return text
+
+
 class SettingsError(Exception):
     """A setting in the config block is missing or invalid."""
 
@@ -62,9 +69,11 @@ def load_settings(ns):
             raise SettingsError("ALLOWED_NETWORKS entries must be text, got %r" % (item,))
         for text in (PRIVATE_NETWORKS if item == "private" else (item,)):
             try:
-                networks.append(ipaddress.ip_network(text, strict=False))
-            except ValueError:
-                msg = "ALLOWED_NETWORKS has an invalid network: %r" % (text,)
+                networks.append(ipaddress.ip_network(text, strict=True))
+            except ValueError as err:
+                msg = "ALLOWED_NETWORKS has an invalid network %r (%s)" % (text, err)
+                if "host bits" in str(err):
+                    msg += "; use the network address, e.g. %s" % _suggest(text)
                 raise SettingsError(msg) from None
 
     unknown = sorted(set(feats_in) - set(FEATURE_NAMES))
@@ -79,7 +88,8 @@ def load_settings(ns):
 
     return Settings(
         password=password, port=port, bind=bind, https=https,
-        file_root=Path(file_root).expanduser(), idle_timeout_s=float(idle) * 60 if idle else 0,
+        file_root=Path(file_root or "~").expanduser(),
+        idle_timeout_s=float(idle) * 60 if idle else 0,
         allowed_networks=networks, shell=shell, features=features,
         state_dir=Path(state_dir or "~/.simpleadmin").expanduser(),
     )
