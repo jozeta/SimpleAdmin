@@ -93,7 +93,9 @@ Sources: macOS `ioreg` (IOAccelerator "Device Utilization %"); Linux
 `/sys/class/drm/card*/device/gpu_busy_percent`, then `/usr/bin/nvidia-smi` if present; Windows the
 `GPU Engine` performance counters, summed per adapter. Every working source is read and the busiest
 GPU wins (a laptop's integrated and discrete GPUs both count). A GPU the kernel has put to sleep
-counts as 0 and isn't read, so the dashboard never wakes it. The GPU is read on its own thread
+(`power/runtime_status` is `suspended`) counts as 0 and isn't read, so the dashboard never wakes
+it; a discrete GPU that is already awake may stay awake while a dashboard is open, because reading
+it counts as use. The GPU is read on its own thread
 about every 2 s while a dashboard is open, never inside a request, and not at all when none is
 open; a source that fails or finds nothing is skipped for a minute.
 

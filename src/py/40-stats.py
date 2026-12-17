@@ -113,6 +113,7 @@ GPU_IDLE_STOP_S = 10.0  # stop reading when no dashboard has asked for this long
 GPU_RETRY_S = 60.0      # a source that failed or found nothing is tried again after this
 IOREG_TIMEOUT_S = 2
 NVIDIA_TIMEOUT_S = 5    # without persistence mode nvidia-smi can take a few seconds
+GPU_FIRST_WAIT_S = NVIDIA_TIMEOUT_S + 1  # a cold reader waits at most this for its first reading
 IOREG = "/usr/sbin/ioreg"
 NVIDIA_SMI = "/usr/bin/nvidia-smi"
 DRM_BUSY_GLOB = "/sys/class/drm/card*/device/gpu_busy_percent"
@@ -136,10 +137,11 @@ def parse_nvidia_smi(text):
 
 
 def _runtime_suspended(status_path):
-    """True when the kernel has put the device to sleep; reading it would wake it up."""
+    """True when the kernel has put the device to sleep; reading it would wake it up.
+    Other states are awake: "active", "resuming", and "unsupported" or "error" (always on)."""
     try:
         with open(status_path) as handle:
-            return handle.read().strip() != "active"
+            return handle.read().strip() in ("suspended", "suspending")
     except OSError:
         return False  # no runtime power management: the device is always on
 
@@ -233,12 +235,14 @@ class GpuReader:
             with self._lock:
                 self._value = value
                 self._first.set()
+            time.sleep(self._interval)
+            # Stop only after the pause, so a slow reading is never cleared before it is used.
+            with self._lock:
                 if time.monotonic() - self._wanted_at > self._idle_stop:
                     self._thread = None
                     self._value = None  # stale by the time anyone asks again
                     self._first.clear()
                     return
-            time.sleep(self._interval)
 
     def latest(self):
         with self._lock:
@@ -246,8 +250,9 @@ class GpuReader:
             if self._thread is None:
                 self._thread = threading.Thread(target=self._loop, name="gpu", daemon=True)
                 self._thread.start()
-        # Only the first call waits, briefly, so the first frame has a value when there is one.
-        self._first.wait(0.5)
+        # Only a cold reader's caller waits, until the first reading is done (instant where the
+        # GPU is fast to read or absent), so a one-off /api/stats gets a value when there is one.
+        self._first.wait(GPU_FIRST_WAIT_S)
         with self._lock:
             return self._value
 

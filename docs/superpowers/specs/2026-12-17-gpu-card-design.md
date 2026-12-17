@@ -35,8 +35,12 @@ no GPU memory, temperatures or per-process numbers. It replaces the Disks line c
   slow or hung tool never holds up a stats frame. It reads every working source and keeps the
   busiest (integrated and discrete GPUs both count). A source that fails or finds nothing is
   skipped for 60 s, so a machine without a GPU doesn't re-run a failing command every 2 s. A
-  runtime-suspended GPU (`power/runtime_status` not `active`) counts as 0 and isn't read or
-  queried, so polling never wakes a laptop's sleeping discrete GPU. Commands run as argument
+  runtime-suspended GPU (`power/runtime_status` is `suspended` or `suspending`; `unsupported`
+  and `error` mean always on) counts as 0 and isn't read or queried, so polling never wakes a
+  laptop's sleeping discrete GPU. Known trade-off: reading an awake discrete GPU counts as use,
+  so it can stay awake while a dashboard is open (SimpleAdmin runs on demand, so this lasts only
+  while someone watches). A cold reader's first caller waits until the first reading is done
+  (at most 6 s), so a one-off `GET /api/stats` gets a value on a slow `nvidia-smi`. Commands run as argument
   lists with absolute paths: `ioreg` with a 2 s timeout, `nvidia-smi` 5 s (it can be slow
   without persistence mode).
 - **UI:** the third chart card is **GPU**, "% busy, last 5 minutes", a line chart in the same

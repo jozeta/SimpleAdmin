@@ -148,6 +148,27 @@ class GpuTests(unittest.TestCase):
             (dev / "power" / "runtime_status").write_text("active\n")
             self.assertEqual(sa.read_drm_busy([busy]), 80.0)
 
+    def test_only_suspended_counts_as_asleep(self):
+        # "unsupported" (no runtime PM: always on) and "error" are awake cards that must be read.
+        with tempfile.TemporaryDirectory() as tmp:
+            dev = Path(tmp) / "card0" / "device"
+            (dev / "power").mkdir(parents=True)
+            (dev / "gpu_busy_percent").write_text("90\n")
+            busy = str(dev / "gpu_busy_percent")
+            for status, expected in (("unsupported", 90.0), ("error", 90.0), ("active", 90.0),
+                                     ("resuming", 90.0), ("suspended", 0.0), ("suspending", 0.0)):
+                (dev / "power" / "runtime_status").write_text(status + "\n")
+                self.assertEqual(sa.read_drm_busy([busy]), expected, status)
+
+    def test_cold_reader_waits_for_a_slow_first_reading(self):
+        # A one-off GET /api/stats on a machine whose GPU tool takes about a second.
+        def slow():
+            time.sleep(0.8)
+            return 64.0
+
+        r = sa.GpuReader(lambda: [slow], interval=0.5, idle_stop=0.3)
+        self.assertEqual(r.latest(), 64.0)
+
     def test_nvidia_not_woken_when_suspended(self):
         with tempfile.TemporaryDirectory() as tmp:
             status = Path(tmp) / "0000:01:00.0" / "power"
