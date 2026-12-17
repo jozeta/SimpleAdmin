@@ -47,7 +47,7 @@ class SecurityTests(unittest.TestCase):
         wait = lim.attempt("1.2.3.4")
         self.assertEqual(wait, 30)
         self.assertEqual(lim.check("1.2.3.4"), 30)
-        expected = [60, 120, 240, 480, 900, 900]
+        expected = [60, 120, 240, 480, 900]
         clock.t += 30
         for want in expected:
             self.assertEqual(lim.attempt("1.2.3.4"), 0)
@@ -96,14 +96,42 @@ class SecurityTests(unittest.TestCase):
         clock.t += 901
         self.assertEqual(lim.attempt("10.9.9.9"), 0)
 
-    def test_state_pruned(self):
+    def test_known_good_key_exempt_from_global(self):
+        lim = sa.LoginLimiter()
+        lim.attempt("10.1.1.1")
+        lim.succeeded("10.1.1.1")
+        for i in range(31):
+            lim.attempt(f"10.2.{i // 200}.{i % 200 + 1}")
+        self.assertGreaterEqual(lim.attempt("10.3.3.3"), 60)
+        self.assertEqual(lim.attempt("10.1.1.1"), 0)
+
+    def test_success_not_counted_globally(self):
+        lim = sa.LoginLimiter()
+        for _ in range(31):
+            lim.attempt("10.1.1.1")
+            lim.succeeded("10.1.1.1")
+        self.assertEqual(lim.attempt("10.3.3.3"), 0)
+
+    def test_failures_decay_after_window(self):
         clock = Clock()
         lim = sa.LoginLimiter(now=clock)
-        lim.attempt("1.1.1.1")
-        lim.succeeded("1.1.1.1")
-        for i in range(5):
-            lim.attempt(f"2.2.2.{i + 1}")
-        self.assertLessEqual(len(lim._state), 5)
+        for _ in range(5):
+            lim.attempt("1.2.3.4")
+        self.assertGreater(lim.check("1.2.3.4"), 0)
+        clock.t += 901
+        self.assertEqual(lim.attempt("1.2.3.4"), 0)
+        self.assertEqual(lim.count("1.2.3.4"), 1)
+
+    def test_state_cap(self):
+        clock = Clock()
+        lim = sa.LoginLimiter(now=clock)
+        lim.MAX_KEYS = 3
+        for i in range(6):
+            clock.t += 1
+            lim.attempt(f"3.3.3.{i + 1}")
+        self.assertEqual(len(lim._state), 3)
+        self.assertEqual(lim.count("3.3.3.1"), 0)
+        self.assertEqual(lim.count("3.3.3.6"), 1)
 
     def test_lone_surrogate_password(self):
         self.assertFalse(sa.passwords_match("\ud800", "x"))
