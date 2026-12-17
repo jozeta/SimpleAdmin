@@ -1,0 +1,252 @@
+# System statistics (CPU, memory, disks) and host information. Linux reads /proc; macOS uses
+# host_statistics via ctypes, vm_stat and sysctl.
+import ctypes
+import os
+import platform
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+_LINUX_SKIP_FS = {
+    "proc", "sysfs", "tmpfs", "devtmpfs", "devpts", "overlay", "squashfs", "securityfs", "debugfs",
+    "tracefs", "configfs", "fusectl", "mqueue", "hugetlbfs", "pstore", "bpf", "autofs",
+    "binfmt_misc", "ramfs", "efivarfs", "nsfs", "rpc_pipefs",
+}
+MACOS_DATA = "/System/Volumes/Data"
+
+
+def parse_proc_stat(text):
+    """(busy, total) jiffies from the aggregate ``cpu`` line of /proc/stat."""
+    for line in text.splitlines():
+        parts = line.split()
+        if parts and parts[0] == "cpu":
+            nums = [int(x) for x in parts[1:]]
+            total = sum(nums[:8])  # guest time is already inside user/nice
+            idle = nums[3] + (nums[4] if len(nums) > 4 else 0)
+            return total - idle, total
+    raise ValueError("no cpu line in /proc/stat")
+
+
+def cpu_percent(prev, cur):
+    """CPU use between two (busy, total) samples; 0.0 when no time has passed."""
+    dtotal = cur[1] - prev[1]
+    if dtotal <= 0:
+        return 0.0
+    return max(0.0, min(100.0, (cur[0] - prev[0]) * 100.0 / dtotal))
+
+
+def parse_meminfo(text):
+    """(total, used) bytes; used = MemTotal - MemAvailable."""
+    values = {}
+    for line in text.splitlines():
+        m = re.match(r"(\w+):\s+(\d+)", line)
+        if m:
+            values[m.group(1)] = int(m.group(2)) * 1024
+    return values["MemTotal"], values["MemTotal"] - values["MemAvailable"]
+
+
+def parse_vm_stat(text, page_size, total):
+    """Used bytes on macOS: active + wired + compressor pages, capped at total."""
+    pages = {}
+    for line in text.splitlines():
+        m = re.match(r"(.+?):\s+(\d+)\.?\s*$", line)
+        if m:
+            pages[m.group(1).strip()] = int(m.group(2))
+    keys = ("Pages active", "Pages wired down", "Pages occupied by compressor")
+    used = sum(pages.get(k, 0) for k in keys)
+    return min(used * page_size, total)
+
+
+def _unescape_mount(path):
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), path)
+
+
+def parse_mounts_linux(text):
+    """Mount points of real filesystems from /proc/mounts."""
+    out = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        mount, fstype = _unescape_mount(parts[1]), parts[2]
+        if fstype in _LINUX_SKIP_FS or fstype.startswith("cgroup") or fstype.startswith("fuse."):
+            continue
+        if mount not in out:
+            out.append(mount)
+    return out
+
+
+def parse_mounts_macos(text):
+    """Mount points from ``mount``: /, the Data volume and anything under /Volumes."""
+    out = []
+    for line in text.splitlines():
+        m = re.match(r".+? on (.+) \(", line)
+        if not m:
+            continue
+        mount = m.group(1)
+        if (mount in ("/", MACOS_DATA) or mount.startswith("/Volumes/")) and mount not in out:
+            out.append(mount)
+    return out
+
+
+def _run(cmd):
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+    return proc.stdout.decode("utf-8", "replace")
+
+
+def _macos_cpu_ticks():
+    libc = ctypes.CDLL("/usr/lib/libSystem.dylib")
+    libc.mach_host_self.restype = ctypes.c_uint
+    ticks = (ctypes.c_uint * 4)()
+    count = ctypes.c_uint(4)
+    libc.host_statistics.argtypes = [
+        ctypes.c_uint, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)]
+    host_cpu_load_info = 3
+    rc = libc.host_statistics(libc.mach_host_self(), host_cpu_load_info, ticks, ctypes.byref(count))
+    if rc != 0:
+        raise OSError("host_statistics failed (%d)" % rc)
+    user, system, idle, nice = list(ticks)
+    return user + system + nice, user + system + idle + nice
+
+
+class StatsSampler:
+    """Samples CPU, memory and disks. CPU % is the change since the previous sample().
+
+    The first sample() takes a short (~0.2 s) baseline so it reports a real value, not 0.
+    """
+
+    def __init__(self):
+        self._mac = sys.platform == "darwin"
+        self._prev = None
+
+    def _cpu_ticks(self):
+        if self._mac:
+            return _macos_cpu_ticks()
+        with open("/proc/stat") as handle:
+            return parse_proc_stat(handle.read())
+
+    def _cpu(self):
+        try:
+            if self._prev is None:
+                self._prev = self._cpu_ticks()
+                time.sleep(0.2)
+            cur = self._cpu_ticks()
+        except (OSError, ValueError):
+            return 0.0
+        pct = cpu_percent(self._prev, cur)
+        self._prev = cur
+        return round(pct, 1)
+
+    def _memory(self):
+        if self._mac:
+            total = int(_run(["sysctl", "-n", "hw.memsize"]).strip())
+            out = _run(["vm_stat"])
+            m = re.search(r"page size of (\d+) bytes", out)
+            return total, parse_vm_stat(out, int(m.group(1)) if m else 4096, total)
+        with open("/proc/meminfo") as handle:
+            return parse_meminfo(handle.read())
+
+    def _mounts(self):
+        try:
+            if self._mac:
+                return parse_mounts_macos(_run(["mount"]))
+            with open("/proc/mounts") as handle:
+                return parse_mounts_linux(handle.read())
+        except (OSError, subprocess.SubprocessError):
+            return ["/"]
+
+    def _disks(self):
+        mounts = self._mounts()
+        if self._mac and MACOS_DATA in mounts and "/" in mounts:
+            # "/" is a read-only system snapshot sharing one container with the Data volume.
+            mounts.remove("/")
+            mounts[mounts.index(MACOS_DATA)] = "/"
+            usage_path = {"/": MACOS_DATA}
+        else:
+            usage_path = {}
+        disks, seen = [], set()
+        for mount in mounts:
+            path = usage_path.get(mount, mount)
+            try:
+                dev = os.stat(path).st_dev
+                if dev in seen:
+                    continue
+                usage = shutil.disk_usage(path)
+            except OSError:
+                continue
+            seen.add(dev)
+            disks.append({"mount": mount, "total": usage.total, "used": usage.used})
+        return disks
+
+    def sample(self):
+        total, used = self._memory()
+        return {
+            "ts": time.time(),
+            "cpu_pct": self._cpu(),
+            "mem": {"total": total, "used": used},
+            "disks": self._disks(),
+        }
+
+
+def local_ips():
+    """Non-loopback IPv4 and IPv6 addresses of this machine."""
+    found = []
+
+    def add(ip):
+        ip = ip.split("%")[0]
+        if ip and ip != "::1" and not ip.startswith("127.") and ip not in found:
+            found.append(ip)
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 9))  # UDP connect sends nothing; picks the outbound address
+            add(sock.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None):
+            add(info[4][0])
+    except OSError:
+        pass
+    return found
+
+
+def _uptime_s():
+    if sys.platform == "darwin":
+        m = re.search(r"sec = (\d+)", _run(["sysctl", "-n", "kern.boottime"]))
+        return max(1, int(time.time()) - int(m.group(1))) if m else 0
+    with open("/proc/uptime") as handle:
+        return int(float(handle.read().split()[0]))
+
+
+def _os_version():
+    if sys.platform == "darwin":
+        return platform.mac_ver()[0]
+    try:
+        with open("/etc/os-release") as handle:
+            for line in handle:
+                if line.startswith("PRETTY_NAME="):
+                    return line.split("=", 1)[1].strip().strip('"')
+    except OSError:
+        pass
+    return platform.release()
+
+
+def system_info(settings):
+    """The /api/system body without version and idle_timeout_s."""
+    try:
+        uptime = _uptime_s()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        uptime = 0
+    return {
+        "hostname": socket.gethostname(),
+        "os": "macOS" if sys.platform == "darwin" else "Linux",
+        "os_version": _os_version(),
+        "uptime_s": uptime,
+        "ips": local_ips(),
+        "elevated": os.geteuid() == 0,
+        "features": dict(settings.features),
+    }
