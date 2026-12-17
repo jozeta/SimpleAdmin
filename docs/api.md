@@ -82,10 +82,17 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/login` `{password}` | origin + header | `200 {ok:true}` and sets the cookie; `401 wrong_password`; `429 too_many_attempts {retry_after}` with a `Retry-After` header (same seconds) |
 | `POST /api/logout` | session | `204` |
 | `GET /api/system` | session | `{hostname, os, os_version, uptime_s, ips[], elevated, version, idle_timeout_s, features{}}` |
-| `GET /api/stats` | session; `dashboard` on | `{ts, cpu_pct, mem:{total, used}, disks:[{mount, total, used}], idle_remaining_s}` |
+| `GET /api/stats` | session; `dashboard` on | `{ts, cpu_pct, mem:{total, used}, disks:[{mount, total, used}], gpu_pct, idle_remaining_s}` |
 | `POST /api/keepalive` | session | `204` |
 | `POST /api/stop` | session | `202`; the process exits within 3 s, even with WebSockets open |
 | `WS /ws/stats` | session + `Origin` at the handshake; `dashboard` on | A stats object (as `/api/stats`) every 2 s; closed with code 1008 within 1 s of the session ending (logout) |
+
+`gpu_pct` is the busiest GPU's busy percentage (0–100), or `null` when this machine's GPU usage
+can't be read without administrator rights (no GPU, a virtual machine, Intel graphics on Linux).
+Sources: macOS `ioreg` (IOAccelerator "Device Utilization %"); Linux
+`/sys/class/drm/card*/device/gpu_busy_percent`, then `/usr/bin/nvidia-smi` if present; Windows the
+`GPU Engine` performance counters, summed per adapter. A machine with no working source looks again
+at most once a minute, and a source that fails for one frame gives `null` for that frame only.
 
 `POST /api/login` also needs the `Origin` and `X-SimpleAdmin: 1` checks: without the header, or with a
 foreign `Origin`, it gives `403 bad_origin` even with the right password (login is only exempt from

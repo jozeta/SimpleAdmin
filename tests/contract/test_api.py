@@ -299,6 +299,12 @@ class DataTests(ContractCase):
             self.assertGreater(disk["total"], 0)
             self.assertLessEqual(disk["used"], disk["total"])
         self.assertIsInstance(body["idle_remaining_s"], (int, float))
+        # Present in every frame: the busiest GPU's busy %, or null when it can't be read.
+        self.assertIn("gpu_pct", body)
+        if body["gpu_pct"] is not None:
+            self.assertIsInstance(body["gpu_pct"], (int, float))
+            self.assertGreaterEqual(body["gpu_pct"], 0)
+            self.assertLessEqual(body["gpu_pct"], 100)
 
     def test_stats_schema(self):
         _, client = self.logged_in()

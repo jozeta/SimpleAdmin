@@ -1,0 +1,6 @@
++-o AGXAcceleratorG17X  <class AGXAcceleratorG17X, id 0x10000079a, registered, matched, active, busy 0 (13905 ms), retain 81>
+      "PerformanceStatistics" = {"In use system memory (driver)"=0,"Alloc system memory"=0,"Tiler Utilization %"=6,"recoveryCount"=0,"lastRecoveryTime"=0,"Renderer Utilization %"=11,"TiledSceneBytes"=983040,"Device Utilization %"=42,"SplitSceneCount"=0,"Allocated PB Size"=143130624,"In use system memory"=3344318464}
+      "IOClass" = "AGXAcceleratorG17X"
++-o AGXAcceleratorTwo  <class AGXAcceleratorG17X, id 0x10000079a, registered, matched, active, busy 0 (13905 ms), retain 81>
+      "PerformanceStatistics" = {"In use system memory (driver)"=0,"Alloc system memory"=0,"Tiler Utilization %"=6,"recoveryCount"=0,"lastRecoveryTime"=0,"Renderer Utilization %"=11,"TiledSceneBytes"=983040,"Device Utilization %"=7,"SplitSceneCount"=0,"Allocated PB Size"=143130624,"In use system memory"=3344318464}
+      "IOClass" = "AGXAcceleratorTwo"

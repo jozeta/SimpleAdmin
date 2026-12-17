@@ -6937,6 +6937,7 @@ def ensure_certificate(state_dir, hostnames, ips):
 # System statistics (CPU, memory, disks) and host information. Linux reads /proc; macOS uses
 # host_statistics via ctypes, vm_stat and sysctl.
 import ctypes
+import glob
 import os
 import platform
 import re
@@ -7035,9 +7036,60 @@ def parse_mounts_macos(text):
     return out
 
 
-def _run(cmd):
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+def _run(cmd, timeout=10):
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
     return proc.stdout.decode("utf-8", "replace")
+
+
+# ---- GPU usage: the busiest GPU's busy %, or None when it can't be read ------------------------
+
+GPU_TIMEOUT_S = 2
+GPU_RETRY_S = 60  # with no working source, look again this often (not every frame)
+IOREG = "/usr/sbin/ioreg"
+NVIDIA_SMI = "/usr/bin/nvidia-smi"
+DRM_BUSY_GLOB = "/sys/class/drm/card*/device/gpu_busy_percent"
+
+
+def _busiest(values):
+    """The largest of the values that are real percentages, or None."""
+    good = [v for v in values if 0 <= v <= 100]
+    return float(max(good)) if good else None
+
+
+def parse_ioreg_gpu(text):
+    """'Device Utilization %' from each IOAccelerator's PerformanceStatistics (macOS)."""
+    return _busiest(int(v) for v in re.findall(r'"Device Utilization %"=(\d+)', text))
+
+
+def parse_nvidia_smi(text):
+    """One utilization.gpu number per line (csv, noheader, nounits); '[N/A]' lines are skipped."""
+    return _busiest(int(line) for line in text.split() if line.isdigit())
+
+
+def read_drm_busy(paths):
+    """The Linux DRM gpu_busy_percent files (AMD and others); unreadable ones are skipped."""
+    values = []
+    for path in paths:
+        try:
+            with open(path) as handle:
+                values.append(int(handle.read().strip()))
+        except (OSError, ValueError):
+            continue
+    return _busiest(values)
+
+
+def _gpu_ioreg():
+    return parse_ioreg_gpu(_run([IOREG, "-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"],
+                                timeout=GPU_TIMEOUT_S))
+
+
+def _gpu_drm():
+    return read_drm_busy(sorted(glob.glob(DRM_BUSY_GLOB)))
+
+
+def _gpu_nvidia():
+    return parse_nvidia_smi(_run([NVIDIA_SMI, "--query-gpu=utilization.gpu",
+                                  "--format=csv,noheader,nounits"], timeout=GPU_TIMEOUT_S))
 
 
 def _macos_libc():
@@ -7060,7 +7112,7 @@ def _macos_cpu_ticks(libc, host):
 
 
 class StatsSampler:
-    """Samples CPU, memory and disks. CPU % is the change since the previous sample().
+    """Samples CPU, memory, disks and GPU. CPU % is the change since the previous sample().
 
     The first sample() takes a short (~0.2 s) baseline so it reports a real value, not 0.
     """
@@ -7071,6 +7123,38 @@ class StatsSampler:
         self._libc = None
         self._host = None
         self._last_mem = (0, 0)
+        self._gpu_source = None   # the source that worked, once one has
+        self._gpu_retry_at = 0.0  # with no source: when to probe again
+
+    def _gpu_sources(self):
+        if self._mac:
+            return [_gpu_ioreg]
+        sources = [_gpu_drm]
+        if os.path.exists(NVIDIA_SMI):
+            sources.append(_gpu_nvidia)
+        return sources
+
+    def _gpu(self):
+        """The busiest GPU's busy %, or None. Probes for a working source once, then keeps it;
+        with none, probes again only every GPU_RETRY_S so a GPU-less machine stays cheap."""
+        if self._gpu_source is not None:
+            try:
+                return self._gpu_source()
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return None
+        now = time.monotonic()
+        if now < self._gpu_retry_at:
+            return None
+        self._gpu_retry_at = now + GPU_RETRY_S
+        for source in self._gpu_sources():
+            try:
+                value = source()
+            except (OSError, ValueError, subprocess.SubprocessError):
+                continue
+            if value is not None:
+                self._gpu_source = source
+                return value
+        return None
 
     def _cpu_ticks(self):
         if self._mac:
@@ -7152,6 +7236,7 @@ class StatsSampler:
             "cpu_pct": self._cpu(),
             "mem": {"total": total, "used": used},
             "disks": self._disks(),
+            "gpu_pct": self._gpu(),
         }
 
 

@@ -1,3 +1,4 @@
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -42,12 +43,79 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(sa.parse_vm_stat(fx("vm_stat.txt"), 16384, 1000), 1000)
 
 
+class GpuTests(unittest.TestCase):
+    def test_ioreg_gpu_busiest(self):
+        self.assertEqual(sa.parse_ioreg_gpu(fx("ioreg_gpu.txt")), 42.0)
+
+    def test_ioreg_gpu_none(self):
+        self.assertIsNone(sa.parse_ioreg_gpu('+-o AGX  <class AGX>\n  "IOClass" = "AGX"\n'))
+
+    def test_nvidia_smi_busiest(self):
+        self.assertEqual(sa.parse_nvidia_smi(fx("nvidia_smi.txt")), 87.0)
+
+    def test_nvidia_smi_garbage(self):
+        self.assertIsNone(sa.parse_nvidia_smi("[N/A]\n"))
+        self.assertIsNone(sa.parse_nvidia_smi(""))
+
+    def test_drm_busy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for name, text in (("a", "35\n"), ("b", "250\n"), ("c", "x\n")):
+                path = Path(tmp) / name
+                path.write_text(text)
+                paths.append(str(path))
+            self.assertEqual(sa.read_drm_busy(paths), 35.0)  # out of range and text ignored
+            self.assertIsNone(sa.read_drm_busy([]))
+
+    def test_gpu_probe_runs_once_when_none(self):
+        calls = []
+
+        def none():
+            calls.append(1)
+            return None
+
+        s = sa.StatsSampler()
+        with mock.patch.object(s, "_gpu_sources", return_value=[none]):
+            self.assertEqual([s._gpu() for _ in range(3)], [None, None, None])
+        self.assertEqual(len(calls), 1)
+
+    def test_gpu_probe_retries_later(self):
+        s = sa.StatsSampler()
+        with mock.patch.object(s, "_gpu_sources", return_value=[lambda: None]):
+            self.assertIsNone(s._gpu())
+        s._gpu_retry_at = 0  # the retry interval has passed
+        with mock.patch.object(s, "_gpu_sources", return_value=[lambda: 12.0]):
+            self.assertEqual(s._gpu(), 12.0)
+
+    def test_gpu_failure_after_found_gives_null(self):
+        results = iter([30.0, OSError("gone"), 31.0])
+
+        def source():
+            r = next(results)
+            if isinstance(r, Exception):
+                raise r
+            return r
+
+        s = sa.StatsSampler()
+        with mock.patch.object(s, "_gpu_sources", return_value=[source]):
+            self.assertEqual([s._gpu() for _ in range(3)], [30.0, None, 31.0])
+
+    def test_gpu_sources_use_absolute_paths(self):
+        with mock.patch.object(sa, "_run", return_value=fx("ioreg_gpu.txt")) as run:
+            self.assertEqual(sa._gpu_ioreg(), 42.0)
+        self.assertEqual(run.call_args[0][0][0], "/usr/sbin/ioreg")
+        with mock.patch.object(sa, "_run", return_value="5\n") as run:
+            self.assertEqual(sa._gpu_nvidia(), 5.0)
+        self.assertEqual(run.call_args[0][0][0], "/usr/bin/nvidia-smi")
+
+
 class LiveTests(unittest.TestCase):
     def test_sampler_live_schema(self):
         s = sa.StatsSampler()
         s.sample()
         d = s.sample()
-        self.assertEqual(set(d), {"ts", "cpu_pct", "mem", "disks"})
+        self.assertEqual(set(d), {"ts", "cpu_pct", "mem", "disks", "gpu_pct"})
+        self.assertTrue(d["gpu_pct"] is None or 0 <= d["gpu_pct"] <= 100)
         self.assertIsInstance(d["ts"], (int, float))
         self.assertTrue(0 <= d["cpu_pct"] <= 100)
         self.assertTrue(0 < d["mem"]["used"] <= d["mem"]["total"])
@@ -62,7 +130,7 @@ class LiveTests(unittest.TestCase):
                 mock.patch.object(sa, "parse_meminfo", side_effect=OSError("no meminfo")):
             d = s.sample()
         self.assertEqual(d["mem"], {"total": 0, "used": 0})
-        self.assertEqual(set(d), {"ts", "cpu_pct", "mem", "disks"})
+        self.assertEqual(set(d), {"ts", "cpu_pct", "mem", "disks", "gpu_pct"})
         good = s.sample()
         self.assertGreater(good["mem"]["total"], 0)
         with mock.patch.object(sa, "_run", side_effect=OSError), \
