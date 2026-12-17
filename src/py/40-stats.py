@@ -174,11 +174,17 @@ def _gpu_drm():
 def _gpu_nvidia():
     # nvidia-smi wakes a sleeping card (e.g. a laptop's discrete GPU): when every NVIDIA device
     # is runtime-suspended, it is idle and not asked.
-    statuses = glob.glob(NVIDIA_PCI_GLOB)
-    if statuses and all(_runtime_suspended(p) for p in statuses):
+    # nvidia-smi asks every card unless told which, so with any card asleep it is given the
+    # PCI bus IDs of the awake ones only (-i takes a comma-separated list).
+    statuses = sorted(glob.glob(NVIDIA_PCI_GLOB))
+    awake = [os.path.basename(os.path.dirname(os.path.dirname(p)))
+             for p in statuses if not _runtime_suspended(p)]
+    if statuses and not awake:
         return 0.0
-    return parse_nvidia_smi(_run([NVIDIA_SMI, "--query-gpu=utilization.gpu",
-                                  "--format=csv,noheader,nounits"], timeout=NVIDIA_TIMEOUT_S))
+    cmd = [NVIDIA_SMI, "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]
+    if len(awake) < len(statuses):
+        cmd += ["-i", ",".join(awake)]
+    return parse_nvidia_smi(_run(cmd, timeout=NVIDIA_TIMEOUT_S))
 
 
 def gpu_sources():
@@ -247,12 +253,15 @@ class GpuReader:
     def latest(self):
         with self._lock:
             self._wanted_at = time.monotonic()
-            if self._thread is None:
+            started = self._thread is None
+            if started:
                 self._thread = threading.Thread(target=self._loop, name="gpu", daemon=True)
                 self._thread.start()
-        # Only a cold reader's caller waits, until the first reading is done (instant where the
-        # GPU is fast to read or absent), so a one-off /api/stats gets a value when there is one.
-        self._first.wait(GPU_FIRST_WAIT_S)
+        # Only the caller that started the reader waits, until the first reading is done (instant
+        # where the GPU is fast to read or absent), so a one-off /api/stats gets a value when
+        # there is one; everyone else gets the newest reading at once.
+        if started:
+            self._first.wait(GPU_FIRST_WAIT_S)
         with self._lock:
             return self._value
 
@@ -363,15 +372,25 @@ class StatsSampler:
             disks.append({"mount": mount, "total": usage.total, "used": usage.used})
         return disks
 
-    def sample(self):
+    def gpu(self):
+        """The newest GPU reading; may wait briefly on a cold start, so callers holding a lock
+        should call this first."""
+        return self._gpu.latest()
+
+    def sample_base(self):
+        """Everything but the GPU."""
         total, used = self._memory()
         return {
             "ts": time.time(),
             "cpu_pct": self._cpu(),
             "mem": {"total": total, "used": used},
             "disks": self._disks(),
-            "gpu_pct": self._gpu.latest(),
         }
+
+    def sample(self):
+        body = self.sample_base()
+        body["gpu_pct"] = self.gpu()
+        return body
 
 
 def local_ips():

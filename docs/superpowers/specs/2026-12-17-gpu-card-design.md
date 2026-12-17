@@ -40,7 +40,10 @@ no GPU memory, temperatures or per-process numbers. It replaces the Disks line c
   laptop's sleeping discrete GPU. Known trade-off: reading an awake discrete GPU counts as use,
   so it can stay awake while a dashboard is open (SimpleAdmin runs on demand, so this lasts only
   while someone watches). A cold reader's first caller waits until the first reading is done
-  (at most 6 s), so a one-off `GET /api/stats` gets a value on a slow `nvidia-smi`. Commands run as argument
+  (at most 6 s), so a one-off `GET /api/stats` gets a value on a slow `nvidia-smi`; other
+  callers never wait, and the server reads the GPU before taking its stats lock. With some
+  NVIDIA cards asleep, `nvidia-smi` is asked only about the awake ones (`-i` with their PCI bus
+  IDs from sysfs). Not yet checked on real Linux GPU hardware: only on macOS and with fixtures. Commands run as argument
   lists with absolute paths: `ioreg` with a 2 s timeout, `nvidia-smi` 5 s (it can be slow
   without persistence mode).
 - **UI:** the third chart card is **GPU**, "% busy, last 5 minutes", a line chart in the same

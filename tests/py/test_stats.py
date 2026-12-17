@@ -1,5 +1,6 @@
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -168,6 +169,53 @@ class GpuTests(unittest.TestCase):
 
         r = sa.GpuReader(lambda: [slow], interval=0.5, idle_stop=0.3)
         self.assertEqual(r.latest(), 64.0)
+
+    def test_only_the_starting_caller_waits(self):
+        # The first reading is slow; a second caller (another dashboard) must not wait for it.
+        def slow():
+            time.sleep(0.6)
+            return 70.0
+
+        r = sa.GpuReader(lambda: [slow], interval=0.5, idle_stop=2.0)
+        first = threading.Thread(target=r.latest)
+        first.start()
+        time.sleep(0.05)
+        t0 = time.monotonic()
+        self.assertIsNone(r.latest())
+        self.assertLess(time.monotonic() - t0, 0.1)
+        first.join()
+        self.assertEqual(r.latest(), 70.0)
+
+    def test_server_reads_gpu_outside_the_stats_lock(self):
+        srv = sa.Server.__new__(sa.Server)
+        srv._sample_lock = threading.Lock()
+        held = []
+
+        class FakeSampler:
+            def gpu(self):
+                held.append(srv._sample_lock.locked())
+                return 12.0
+
+            def sample_base(self):
+                return {"ts": 1, "cpu_pct": 0.0, "mem": {}, "disks": []}
+
+        srv._sampler = FakeSampler()
+        self.assertEqual(srv.sample_stats()["gpu_pct"], 12.0)
+        self.assertEqual(held, [False])
+
+    def test_nvidia_asks_only_awake_cards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for bus, status in (("0000:01:00.0", "unsupported"), ("0000:02:00.0", "suspended")):
+                (Path(tmp) / bus / "power").mkdir(parents=True)
+                (Path(tmp) / bus / "power" / "runtime_status").write_text(status + "\n")
+            pattern = str(Path(tmp) / "*" / "power" / "runtime_status")
+            with mock.patch.object(sa, "NVIDIA_PCI_GLOB", pattern), \
+                    mock.patch.object(sa, "_run", return_value="40\n") as run:
+                self.assertEqual(sa._gpu_nvidia(), 40.0)
+            cmd = run.call_args[0][0]
+            self.assertIn("-i", cmd)
+            # Only the awake card is asked; the sleeping one is left alone.
+            self.assertEqual(cmd[cmd.index("-i") + 1], "0000:01:00.0")
 
     def test_nvidia_not_woken_when_suspended(self):
         with tempfile.TemporaryDirectory() as tmp:
