@@ -1,0 +1,276 @@
+"""Black-box contract tests: every SimpleAdmin server must pass these (see docs/api.md).
+
+Run against one server kind::
+
+    SA_SERVER=py python3 -m unittest tests.contract.test_api -v
+    SA_SERVER=ps python3 -m unittest tests.contract.test_api -v
+
+Without SA_SERVER the module contributes no tests, so ``unittest discover`` over ``tests`` (the
+unit suite) skips it; the server it targets does not need to exist for the unit suite to pass.
+Each test starts its own server, so tests cannot affect one another. Slow tests (10 s or more)
+are marked SLOW.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import tempfile
+import threading
+import unittest
+
+from tests.contract import harness
+
+KIND = os.environ.get("SA_SERVER", "py")
+ROOT = harness.ROOT
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+       "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; "
+       "frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'")
+
+
+def load_tests(loader, standard_tests, pattern):
+    if "SA_SERVER" not in os.environ:
+        return unittest.TestSuite()
+    return standard_tests
+
+
+class ContractCase(unittest.TestCase):
+    def start(self, **overrides):
+        running = harness.start_server(KIND, overrides)
+        self.addCleanup(running.stop)
+        return running
+
+    def logged_in(self, **overrides):
+        running = self.start(**overrides)
+        client = running.client()
+        resp = client.login()
+        self.assertEqual(resp.status, 200, running.output())
+        return running, client
+
+
+class LoginTests(ContractCase):
+    def test_login_ok_sets_cookie_flags(self):
+        running = self.start()
+        resp = running.client().login()
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.json(), {"ok": True})
+        cookies = [c for c in resp.set_cookies() if c.startswith("sa_session=")]
+        self.assertEqual(len(cookies), 1, resp.headers)
+        attrs = [a.strip().lower() for a in cookies[0].split(";")[1:]]
+        for wanted in ("httponly", "samesite=strict", "path=/", "secure"):
+            self.assertIn(wanted, attrs)
+
+    def test_wrong_password_401(self):
+        running = self.start()
+        resp = running.client().login("not the password")
+        self.assertEqual(resp.status, 401)
+        self.assertEqual(resp.json()["error"], "wrong_password")
+
+    def test_backoff_429_after_five(self):
+        running = self.start()
+        client = running.client()
+        for _ in range(5):
+            self.assertEqual(client.login("wrong").status, 401)
+        resp = client.login("wrong")
+        self.assertEqual(resp.status, 429)
+        body = resp.json()
+        self.assertEqual(body["error"], "too_many_attempts")
+        self.assertGreater(body["retry_after"], 0)
+
+    def test_parallel_wrong_logins_hold_backoff(self):
+        running = self.start()
+        statuses = []
+        lock = threading.Lock()
+
+        def attempt():
+            status = running.client().login("wrong").status
+            with lock:
+                statuses.append(status)
+
+        threads = [threading.Thread(target=attempt) for _ in range(12)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(20)
+        self.assertEqual(sorted(statuses), [401] * 5 + [429] * 7)
+
+    def test_special_password(self):
+        password = "p\u00e4$$ 'w\"d"
+        running = self.start(PASSWORD=password)
+        self.assertEqual(running.client().login(password).status, 200)
+
+    def test_empty_password_warns(self):
+        running = self.start(PASSWORD="")
+        self.assertIn("Warning: PASSWORD is empty. Anyone on the allowed networks can log in.",
+                      running.output())
+
+
+class SessionAndOriginTests(ContractCase):
+    def test_post_without_origin_403(self):
+        _, client = self.logged_in()
+        resp = client.post("/api/keepalive", origin=None)
+        self.assertEqual(resp.status, 403)
+        self.assertEqual(resp.json()["error"], "bad_origin")
+
+    def test_post_without_header_403(self):
+        _, client = self.logged_in()
+        resp = client.post("/api/keepalive", xsa=False)
+        self.assertEqual(resp.status, 403)
+        self.assertEqual(resp.json()["error"], "bad_origin")
+
+    def test_api_requires_session(self):
+        client = self.start().client()
+        for path in ("/api/system", "/api/stats"):
+            resp = client.get(path)
+            self.assertEqual((path, resp.status), (path, 401))
+            self.assertEqual(resp.json()["error"], "not_logged_in")
+        resp = client.post("/api/keepalive")
+        self.assertEqual(resp.status, 401)
+        self.assertEqual(resp.json()["error"], "not_logged_in")
+
+    def test_session_reports_login_state(self):
+        running = self.start()
+        client = running.client()
+        self.assertFalse(client.get("/api/session").json()["authenticated"])
+        client.login()
+        body = client.get("/api/session").json()
+        self.assertTrue(body["authenticated"])
+        self.assertEqual(body["version"], (ROOT / "VERSION").read_text().strip())
+
+    def test_logout_204_ends_session(self):
+        _, client = self.logged_in()
+        self.assertEqual(client.post("/api/logout").status, 204)
+        self.assertEqual(client.get("/api/system").status, 401)
+
+
+class HeaderTests(ContractCase):
+    def test_security_headers_on_index_and_api(self):
+        client = self.start().client()
+        for path in ("/", "/api/session"):
+            resp = client.get(path)
+            self.assertEqual(resp.status, 200, path)
+            self.assertEqual(resp.header("Content-Security-Policy"), CSP, path)
+            self.assertEqual(resp.header("X-Content-Type-Options"), "nosniff", path)
+            self.assertEqual(resp.header("Referrer-Policy"), "no-referrer", path)
+        self.assertEqual(client.get("/api/session").header("Cache-Control"), "no-store")
+
+
+class DataTests(ContractCase):
+    def test_system_fields(self):
+        _, client = self.logged_in()
+        body = client.get("/api/system").json()
+        number = (int, float)
+        for key, kinds in (("hostname", str), ("os", str), ("os_version", str),
+                           ("uptime_s", number), ("ips", list), ("elevated", bool),
+                           ("version", str), ("idle_timeout_s", number), ("features", dict)):
+            self.assertIsInstance(body.get(key), kinds, key)
+        self.assertEqual(body["version"], (ROOT / "VERSION").read_text().strip())
+        self.assertEqual(body["idle_timeout_s"], 30 * 60)
+        self.assertIs(body["features"].get("dashboard"), True)
+
+    def assert_stats(self, body):
+        self.assertIsInstance(body["ts"], (int, float))
+        self.assertGreaterEqual(body["cpu_pct"], 0)
+        self.assertLessEqual(body["cpu_pct"], 100)
+        self.assertGreater(body["mem"]["total"], 0)
+        self.assertLessEqual(body["mem"]["used"], body["mem"]["total"])
+        self.assertTrue(body["disks"])
+        for disk in body["disks"]:
+            self.assertIsInstance(disk["mount"], str)
+            self.assertGreater(disk["total"], 0)
+            self.assertLessEqual(disk["used"], disk["total"])
+        self.assertIsInstance(body["idle_remaining_s"], (int, float))
+
+    def test_stats_schema(self):
+        _, client = self.logged_in()
+        self.assert_stats(client.get("/api/stats").json())
+
+    def test_ws_stats_pushes_within_3s(self):
+        running, client = self.logged_in()
+        ws = running.ws("/ws/stats", client=client)
+        self.addCleanup(ws.close)
+        self.assertEqual(ws.status, 101)
+        self.assert_stats(json.loads(ws.recv_text(3.0)))
+
+    def test_ws_refused_without_session(self):
+        running = self.start()
+        ws = running.ws("/ws/stats")
+        self.addCleanup(ws.close)
+        self.assertIn(ws.status, (401, 403))
+
+
+class StopTests(ContractCase):
+    def test_idle_timeout_stops_server(self):  # SLOW (about 6 s)
+        running, _ = self.logged_in(IDLE_TIMEOUT_MINUTES=0.1)
+        self.assertIsNotNone(running.wait_exit(10), "server still running after idle timeout")
+        self.assertIn("SimpleAdmin stopped.", running.output())
+
+    def test_ws_does_not_count_as_activity(self):  # SLOW (about 6 s)
+        running, client = self.logged_in(IDLE_TIMEOUT_MINUTES=0.1)
+        ws = running.ws("/ws/stats", client=client)
+        self.addCleanup(ws.close)
+        self.assertEqual(ws.status, 101)
+        ws.recv_text(3.0)
+        self.assertIsNotNone(running.wait_exit(10), "open WebSocket kept the server alive")
+
+    def test_stop_endpoint_exits(self):
+        running, client = self.logged_in()
+        self.assertEqual(client.post("/api/stop").status, 202)
+        self.assertIsNotNone(running.wait_exit(3), "server still running 3 s after /api/stop")
+        self.assertIn("SimpleAdmin stopped.", running.output())
+
+    def test_stop_with_open_ws_exits_within_3s(self):
+        running, client = self.logged_in()
+        ws = running.ws("/ws/stats", client=client)
+        self.addCleanup(ws.close)
+        self.assertEqual(ws.status, 101)
+        self.assertEqual(client.post("/api/stop").status, 202)
+        self.assertIsNotNone(running.wait_exit(3), "open WebSocket delayed the stop")
+
+
+class StartupTests(ContractCase):
+    def test_refused_network_closes_connection(self):
+        running = self.start(ALLOWED_NETWORKS=["10.0.0.0/8"])
+        with socket.create_connection((running.host, running.port), timeout=5) as sock:
+            sock.settimeout(5)
+            try:
+                sock.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+                data = sock.recv(4096)
+            except (ConnectionResetError, BrokenPipeError):
+                data = b""
+        self.assertEqual(data, b"", "server answered a refused connection")
+        match = running.wait_for(
+            r"Refused connection from 127\.0\.0\.1 \(not in ALLOWED_NETWORKS\)", 3
+        )
+        self.assertTrue(match, running.output())
+
+    def test_port_in_use_message(self):
+        with socket.socket() as blocker:
+            blocker.bind(("127.0.0.1", 0))
+            blocker.listen(1)
+            port = blocker.getsockname()[1]
+            running = harness.start_server(KIND, {"PORT": port}, expect="exit")
+            self.addCleanup(running.stop)
+        self.assertEqual(running.proc.returncode, 1)
+        self.assertIn(
+            f"Error: Port {port} is already in use. "
+            "Change PORT in the settings at the top of this file.",
+            running.output(),
+        )
+        self.assertNotIn("Traceback", running.output())
+
+    @unittest.skipIf(KIND != "py", "the PATH trick only applies to the Python server")
+    def test_https_refuses_without_openssl(self):
+        with tempfile.TemporaryDirectory() as empty:
+            running = harness.start_server(
+                KIND, {"HTTPS": True}, env={"PATH": empty}, expect="exit"
+            )
+            self.addCleanup(running.stop)
+        self.assertEqual(running.proc.returncode, 1)
+        self.assertIn("HTTPS = False", running.output())
+        self.assertNotIn("Traceback", running.output())
+
+
+if __name__ == "__main__":
+    unittest.main()
