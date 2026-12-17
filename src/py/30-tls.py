@@ -26,20 +26,27 @@ def _fail(reason):
                     "in the settings at the top of this file." % reason)
 
 
-def _fingerprint(cert_path):
-    der = ssl.PEM_cert_to_DER_cert(cert_path.read_text())
+_CERT_BLOCK = re.compile(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.S)
+
+
+def _fingerprint(pem_path):
+    """SHA-256 of the DER certificate found in a PEM file (which may also hold the key)."""
+    block = _CERT_BLOCK.search(Path(pem_path).read_text())
+    if not block:
+        raise ValueError("no certificate in %s" % pem_path)
+    der = ssl.PEM_cert_to_DER_cert(block.group(0))
     digest = hashlib.sha256(der).hexdigest().upper()
     return ":".join(digest[i:i + 2] for i in range(0, len(digest), 2))
 
 
-_HOST_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_HOST_RE = re.compile(r"[A-Za-z0-9._-]+")
 
 
 def _names(hostnames, ips):
     """SAN entries ("DNS:x", "IP:y"); invalid hostnames and addresses are dropped."""
     out = set()
     for host in hostnames:
-        if isinstance(host, str) and _HOST_RE.match(host):
+        if isinstance(host, str) and _HOST_RE.fullmatch(host):
             out.add("DNS:" + host)
     for ip in ips:
         try:
@@ -49,15 +56,14 @@ def _names(hostnames, ips):
     return sorted(out)
 
 
-def _still_valid(meta_path, cert_path, key_path, names):
-    """True while the certificate is unexpired and its SANs include every wanted name."""
+def _still_valid(meta_path, pem_path, names):
+    """True while the certificate is unexpired, matches cert.json and covers every wanted name."""
     try:
         meta = json.loads(meta_path.read_text())
-        if not (cert_path.is_file() and key_path.is_file()):
-            return False
         fresh = time.time() < meta["not_after"] - _RENEW_MARGIN_S
-        return fresh and set(names) <= set(meta["names"])
-    except (OSError, ValueError, KeyError, TypeError):
+        return (fresh and set(names) <= set(meta["names"])
+                and _fingerprint(pem_path) == meta["fingerprint"])
+    except (OSError, ValueError, KeyError, TypeError, ssl.SSLError):
         return False
 
 
@@ -83,14 +89,10 @@ def ensure_certificate(state_dir, hostnames, ips):
         os.chmod(str(state_dir), 0o700)
     except OSError as exc:
         raise _fail("the state folder %s is not usable (%s)" % (state_dir, exc)) from exc
-    cert_path = state_dir / "cert.pem"
-    key_path = state_dir / "key.pem"
+    pem_path = state_dir / "server.pem"  # private key first, then certificate; one atomic swap
     meta_path = state_dir / "cert.json"
-    if _still_valid(meta_path, cert_path, key_path, names):
-        try:
-            return CertInfo(cert_path, key_path, _fingerprint(cert_path))
-        except (OSError, ValueError, ssl.SSLError):
-            pass
+    if _still_valid(meta_path, pem_path, names):
+        return CertInfo(pem_path, pem_path, _fingerprint(pem_path))
     openssl = shutil.which("openssl")
     if not openssl:
         raise _fail("openssl was not found")
@@ -103,7 +105,8 @@ def ensure_certificate(state_dir, hostnames, ips):
         return path
 
     try:
-        conf, new_key, new_cert, new_meta = temp(".cnf"), temp(".key"), temp(".crt"), temp(".json")
+        conf, new_key, new_cert = temp(".cnf"), temp(".key"), temp(".crt")
+        new_pem, new_meta = temp(".pem"), temp(".json")
         with open(conf, "w") as handle:
             handle.write(_config(names))
         cmd = [
@@ -120,15 +123,17 @@ def ensure_certificate(state_dir, hostnames, ips):
             detail = proc.stderr.decode("utf-8", "replace").strip().splitlines()
             raise _fail("openssl failed (%s)"
                         % (detail[-1] if detail else "exit %d" % proc.returncode))
-        fingerprint = _fingerprint(Path(new_cert))
+        fingerprint = _fingerprint(new_cert)
+        with open(new_pem, "w") as handle:
+            handle.write(Path(new_key).read_text())
+            handle.write(Path(new_cert).read_text())
+        os.chmod(new_pem, 0o600)
         with open(new_meta, "w") as handle:
-            json.dump({"names": names, "not_after": time.time() + CERT_DAYS * 86400}, handle)
-        os.chmod(new_key, 0o600)
-        os.chmod(new_cert, 0o644)
-        os.replace(new_key, str(key_path))
-        os.replace(new_cert, str(cert_path))
+            json.dump({"names": names, "not_after": time.time() + CERT_DAYS * 86400,
+                       "fingerprint": fingerprint}, handle)
+        os.replace(new_pem, str(pem_path))
         os.replace(new_meta, str(meta_path))
-        return CertInfo(cert_path, key_path, fingerprint)
+        return CertInfo(pem_path, pem_path, fingerprint)
     except (OSError, ValueError, ssl.SSLError) as exc:
         raise _fail("the certificate files could not be written or read (%s)" % exc) from exc
     finally:
