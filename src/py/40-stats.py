@@ -257,18 +257,21 @@ def _os_version():
     return platform.release()
 
 
-def system_info(settings):
-    """The /api/system body without version and idle_timeout_s."""
+def system_info(settings, ips=None, hostname=None):
+    """The /api/system body without version and idle_timeout_s.
+
+    ips and hostname, when given, are the values cached at start-up.
+    """
     try:
         uptime = _uptime_s()
     except (OSError, ValueError, subprocess.SubprocessError):
         uptime = 0
     return {
-        "hostname": socket.gethostname(),
+        "hostname": socket.gethostname() if hostname is None else hostname,
         "os": "macOS" if sys.platform == "darwin" else "Linux",
         "os_version": _os_version(),
         "uptime_s": uptime,
-        "ips": local_ips(),
+        "ips": local_ips() if ips is None else list(ips),
         "elevated": os.geteuid() == 0,
         "features": dict(settings.features),
     }

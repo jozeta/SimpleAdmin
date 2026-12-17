@@ -233,6 +233,16 @@ class DataTests(ContractCase):
         self.assertEqual(ws.status, 101)
         self.assert_stats(json.loads(ws.recv_text(3.0)))
 
+    def test_ws_closed_after_logout(self):
+        running, client = self.logged_in()
+        ws = running.ws("/ws/stats", client=client)
+        self.addCleanup(ws.close)
+        self.assertEqual(ws.status, 101)
+        ws.recv_text(3.0)
+        self.assertEqual(client.post("/api/logout").status, 204)
+        with self.assertRaises(ConnectionError):
+            ws.recv_text(3.0)  # a stats frame here would mean the socket outlived the session
+
     def test_ws_refused_with_foreign_origin(self):
         running, client = self.logged_in()
         ws = running.ws("/ws/stats", client=client, origin="https://evil.example")
@@ -244,6 +254,96 @@ class DataTests(ContractCase):
         ws = running.ws("/ws/stats")
         self.addCleanup(ws.close)
         self.assertIn(ws.status, (401, 403))
+
+
+class HostTests(ContractCase):
+    def test_foreign_host_403(self):
+        running = self.start()
+        client = running.client()
+        host = f"evil.example:{running.port}"
+        origin = f"{running.scheme}://{host}"
+        resp = client.get("/", headers={"Host": host}, origin=origin)
+        self.assertEqual(resp.status, 403)
+        self.assertNotIn(b"<html", resp.body.lower())
+        resp = client.post("/api/login", {"password": running.password},
+                           headers={"Host": host}, origin=origin)
+        self.assertEqual(resp.status, 403)
+        self.assertEqual(resp.json()["error"], "bad_host")
+        self.assertFalse(client.cookies)
+
+    def test_localhost_host_ok(self):
+        running = self.start()
+        client = running.client()
+        host = f"localhost:{running.port}"
+        origin = f"{running.scheme}://{host}"
+        resp = client.post("/api/login", {"password": running.password},
+                           headers={"Host": host}, origin=origin)
+        self.assertEqual(resp.status, 200)
+        resp = client.get("/api/session", headers={"Host": host}, origin=origin)
+        self.assertEqual(resp.status, 200)
+        self.assertTrue(resp.json()["authenticated"])
+
+
+class ConnectionLimitTests(ContractCase):
+    def test_slow_headers_closed(self):  # SLOW (about 15 s)
+        running = self.start()
+        raw = socket.create_connection((running.host, running.port), timeout=5)
+        sock = raw
+        if running.scheme == "https":
+            sock = harness._client_context().wrap_socket(raw, server_hostname=running.host)
+        self.addCleanup(sock.close)
+        pad = "a" * 40
+        request = (f"GET / HTTP/1.1\r\nHost: {running.host}:{running.port}\r\n"
+                   f"X-Pad: {pad}\r\n\r\n").encode()
+        start = time.monotonic()
+        closed_after = None
+        for byte in request:
+            if time.monotonic() - start > 22:
+                break
+            try:
+                sock.sendall(bytes([byte]))
+                sock.settimeout(2.0)
+                data = sock.recv(4096)
+            except socket.timeout:
+                continue
+            except (OSError, ConnectionError):
+                data = b""
+            if data == b"":
+                closed_after = time.monotonic() - start
+                break
+            self.fail(f"server answered a request that never finished: {data[:80]!r}")
+        self.assertIsNotNone(closed_after, "slow client was never disconnected")
+        self.assertLess(closed_after, 20)
+
+    def test_connection_cap(self):
+        running = self.start()
+        held = []
+        try:
+            for _ in range(64):
+                held.append(socket.create_connection((running.host, running.port), timeout=5))
+            time.sleep(0.5)
+            extra = socket.create_connection((running.host, running.port), timeout=5)
+            extra.settimeout(3)
+            try:
+                data = extra.recv(1)
+            except socket.timeout:
+                data = None  # still open: the cap did not apply
+            except (ConnectionError, OSError):
+                data = b""
+            extra.close()
+            self.assertEqual(data, b"", "65th connection was not closed")
+        finally:
+            for sock in held:
+                sock.close()
+        deadline = time.monotonic() + 5
+        while True:  # slots free up once the held connections are gone
+            try:
+                self.assertEqual(running.client().get("/api/session").status, 200)
+                break
+            except (OSError, ConnectionError, harness.HarnessError):
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.2)
 
 
 class StopTests(ContractCase):

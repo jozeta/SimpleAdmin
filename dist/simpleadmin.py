@@ -6047,18 +6047,21 @@ def _os_version():
     return platform.release()
 
 
-def system_info(settings):
-    """The /api/system body without version and idle_timeout_s."""
+def system_info(settings, ips=None, hostname=None):
+    """The /api/system body without version and idle_timeout_s.
+
+    ips and hostname, when given, are the values cached at start-up.
+    """
     try:
         uptime = _uptime_s()
     except (OSError, ValueError, subprocess.SubprocessError):
         uptime = 0
     return {
-        "hostname": socket.gethostname(),
+        "hostname": socket.gethostname() if hostname is None else hostname,
         "os": "macOS" if sys.platform == "darwin" else "Linux",
         "os_version": _os_version(),
         "uptime_s": uptime,
-        "ips": local_ips(),
+        "ips": local_ips() if ips is None else list(ips),
         "elevated": os.geteuid() == 0,
         "features": dict(settings.features),
     }
@@ -6178,6 +6181,7 @@ import errno
 import ipaddress
 import json
 import math
+import re
 import signal
 import socket
 import ssl
@@ -6196,9 +6200,13 @@ SECURITY_HEADERS = (
 )
 COOKIE_NAME = "sa_session"
 HEADER_TIMEOUT_S = 10.0
+# Absolute limit for the TLS handshake plus the request line and headers (slowloris).
+HEADER_DEADLINE_S = 15.0
+MAX_CONNECTIONS = 64
 MAX_JSON_BODY = 64 * 1024
 WS_PUSH_INTERVAL_S = 2.0
 WS_POLL_S = 0.25
+WS_SEND_TIMEOUT_S = 2.0
 JSON_TYPE = "application/json; charset=utf-8"
 
 _print_lock = threading.Lock()
@@ -6237,6 +6245,157 @@ class IdleTracker:
     def expired(self):
         left = self.remaining()
         return left is not None and left <= 0
+
+
+_HOST_NAME_RE = re.compile(r"[a-z0-9._-]+")
+_PORT_RE = re.compile(r":[0-9]{1,5}")
+
+
+def split_host(value):
+    """Parse a Host header value into (host, port or None), normalised; None if malformed.
+
+    Names are lower-cased with one trailing dot dropped; IPv6 addresses come back as
+    "[compressed]" without a zone.
+    """
+    if not isinstance(value, str) or not value or value != value.strip():
+        return None
+    if value.startswith("["):
+        end = value.find("]")
+        if end < 0:
+            return None
+        try:
+            addr = ipaddress.ip_address(value[1:end].split("%", 1)[0])
+        except ValueError:
+            return None
+        if addr.version != 6:
+            return None
+        host, rest = "[%s]" % addr.compressed, value[end + 1:]
+    else:
+        if value.count(":") > 1:
+            return None
+        host, sep, port = value.partition(":")
+        rest = sep + port
+        host = host.lower()
+        if host.endswith("."):
+            host = host[:-1]
+        if not _HOST_NAME_RE.fullmatch(host):
+            return None
+    if not rest:
+        return host, None
+    if not _PORT_RE.fullmatch(rest) or int(rest[1:]) > 65535:
+        return None
+    return host, int(rest[1:])
+
+
+def allowed_hosts(names, ips):
+    """The Host names this server answers to (ruling R14), normalised like split_host."""
+    out = set()
+    for name in names:
+        parsed = split_host(str(name))
+        if parsed and parsed[1] is None:
+            out.add(parsed[0])
+    for ip in ips:
+        try:
+            addr = ipaddress.ip_address(str(ip).split("%", 1)[0])
+        except ValueError:
+            continue
+        out.add("[%s]" % addr.compressed if addr.version == 6 else str(addr))
+    return frozenset(out)
+
+
+def host_ok(value, allowed, port, scheme):
+    parsed = split_host(value)
+    if parsed is None or parsed[0] not in allowed:
+        return False
+    if parsed[1] is None:
+        return port == (443 if scheme == "https" else 80)
+    return parsed[1] == port
+
+
+def origin_ok(origin, allowed, port, scheme):
+    """Origin must be <scheme>://<an allowed host>[:port], nothing more."""
+    prefix = scheme + "://"
+    if not isinstance(origin, str) or not origin.startswith(prefix):
+        return False
+    return host_ok(origin[len(prefix):], allowed, port, scheme)
+
+
+class RefusalLog:
+    """At most one "Refused connection" line per address per WINDOW seconds.
+
+    The next line for that address says how many refusals were not printed.
+    """
+
+    WINDOW = 60.0
+    MAX_IPS = 1024
+
+    def __init__(self, now=time.monotonic):
+        self._now = now
+        self._lock = threading.Lock()
+        self._seen = {}  # ip -> [time of the last printed line, refusals since]
+
+    def note(self, ip):
+        with self._lock:
+            now = self._now()
+            entry = self._seen.get(ip)
+            if entry and now - entry[0] < self.WINDOW:
+                entry[1] += 1
+                return None
+            more = entry[1] if entry else 0
+            if entry is None and len(self._seen) >= self.MAX_IPS:
+                for key in [k for k, e in self._seen.items() if now - e[0] >= self.WINDOW]:
+                    del self._seen[key]
+                while len(self._seen) >= self.MAX_IPS:
+                    del self._seen[min(self._seen, key=lambda k: self._seen[k][0])]
+            self._seen[ip] = [now, 0]
+        line = "Refused connection from %s (not in ALLOWED_NETWORKS)" % ip
+        return line + (" (%d more)" % more if more else "")
+
+
+class Watchdog:
+    """Absolute deadlines for sockets: an expired one is shut down, which unblocks its reader.
+
+    It keeps the descriptor number, which stays the same when a socket is wrapped in TLS.
+    Callers must disarm() before closing a socket, so a reused number is never touched.
+    """
+
+    def __init__(self, interval=0.5, now=time.monotonic):
+        self._interval = interval
+        self._now = now
+        self._lock = threading.Lock()
+        self._items = {}  # key -> (deadline, fd)
+        self._stopped = threading.Event()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def arm(self, key, sock, seconds):
+        """Start a deadline for key unless one is already running."""
+        with self._lock:
+            if key not in self._items:
+                self._items[key] = (self._now() + seconds, sock.fileno())
+
+    def disarm(self, key):
+        with self._lock:
+            self._items.pop(key, None)
+
+    def stop(self):
+        self._stopped.set()
+
+    def _run(self):
+        while not self._stopped.wait(self._interval):
+            with self._lock:
+                now = self._now()
+                for key in [k for k, (deadline, _) in self._items.items() if deadline <= now]:
+                    _, fd = self._items.pop(key)
+                    try:
+                        dup = socket.fromfd(fd, socket.AF_INET, socket.SOCK_STREAM)
+                    except OSError:
+                        continue
+                    try:
+                        dup.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    finally:
+                        dup.close()
 
 
 class _BadRequest(Exception):
@@ -6315,6 +6474,27 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
 
+    def handle_one_request(self):
+        # The deadline covers reading the request line and headers; parse_request ends it.
+        self.server.watchdog.arm(self.server.conn_key(), self.connection, HEADER_DEADLINE_S)
+        super().handle_one_request()
+
+    def parse_request(self):
+        ok = super().parse_request()
+        self.server.watchdog.disarm(self.server.conn_key())
+        if not ok:
+            return False
+        server = self.server
+        if not host_ok(self.headers.get("Host"), server.allowed_hosts, server.settings.port,
+                       server.scheme):
+            self.close_connection = True
+            if self._path().startswith("/api/"):
+                self._error(403, "bad_host", "This server does not answer to that name.")
+            else:
+                self._respond(403, b"403 Forbidden\n", "text/plain; charset=utf-8")
+            return False
+        return True
+
     def do_GET(self):
         self._dispatch("GET")
 
@@ -6324,11 +6504,9 @@ class Handler(BaseHTTPRequestHandler):
     # ---- request helpers
 
     def _origin_ok(self):
-        host = self.headers.get("Host")
-        origin = self.headers.get("Origin")
-        if not host or not origin:
-            return False
-        return origin == "%s://%s" % (self.server.scheme, host)
+        server = self.server
+        return origin_ok(self.headers.get("Origin"), server.allowed_hosts, server.settings.port,
+                         server.scheme)
 
     def _post_checks_ok(self):
         return self._origin_ok() and self.headers.get("X-SimpleAdmin") == "1"
@@ -6460,7 +6638,8 @@ class Handler(BaseHTTPRequestHandler):
         self._respond(204, headers=[self._cookie("", max_age=0)])
 
     def _api_system(self, token):
-        body = system_info(self.server.settings)
+        body = system_info(self.server.settings, ips=self.server.ips,
+                           hostname=self.server.hostname)
         timeout = self.server.settings.idle_timeout_s
         body["version"] = __version__
         body["idle_timeout_s"] = int(timeout) if float(timeout).is_integer() else timeout
@@ -6480,7 +6659,8 @@ class Handler(BaseHTTPRequestHandler):
     # ---- WebSocket
 
     def _ws_stats(self):
-        if self._session() is None:
+        token = self._session()
+        if token is None:
             self._error(401, "not_logged_in", "Log in first.")
             return
         if not self._origin_ok():
@@ -6503,14 +6683,14 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.ws_tracker:
             self.server.ws_count += 1
         try:
-            self._ws_loop(self.connection)
+            self._ws_loop(self.connection, token)
         finally:
             with self.server.ws_tracker:
                 self.server.ws_count -= 1
                 self.server.ws_tracker.notify_all()
 
     def _ws_send(self, sock, payload, opcode):
-        sock.settimeout(HEADER_TIMEOUT_S)
+        sock.settimeout(WS_SEND_TIMEOUT_S)
         sock.sendall(encode_frame(payload, opcode))
 
     def _ws_close(self, sock, code):
@@ -6519,12 +6699,15 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             pass
 
-    def _ws_loop(self, sock):
+    def _ws_loop(self, sock, token):
         reader = SocketReader(sock)
         next_push = 0.0
         while True:
             if self.server.stopping.is_set():
                 self._ws_close(sock, 1001)
+                return
+            if not self.server.sessions.valid(token):
+                self._ws_close(sock, 1008)  # logged out: the socket must not outlive it
                 return
             now = time.monotonic()
             if now >= next_push:
@@ -6554,17 +6737,26 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     block_on_close = False
 
-    def __init__(self, settings, ssl_context, idle):
+    def __init__(self, settings, ssl_context, idle, host_names, host_ips, hostname, ips):
+        """host_names and host_ips are the names given to the certificate; ips and hostname
+        are the start-up values reused by /api/system and the console."""
         self.settings = settings
         self.ssl_context = ssl_context
         self.scheme = "https" if ssl_context else "http"
         self.idle = idle
+        self.hostname = hostname
+        self.ips = list(ips)
+        self.allowed_hosts = allowed_hosts(host_names, host_ips)
         self.sessions = Sessions()
         self.limiter = LoginLimiter()
+        self.refusals = RefusalLog()
+        self.watchdog = Watchdog()
         self.stopping = threading.Event()
         self.stop_requested = threading.Event()
         self.ws_tracker = threading.Condition()
         self.ws_count = 0
+        self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self._local = threading.local()
         self._sampler = StatsSampler()
         self._sample_lock = threading.Lock()
         self.address_family = socket.AF_INET6 if ":" in settings.bind else socket.AF_INET
@@ -6575,6 +6767,10 @@ class Server(ThreadingHTTPServer):
             self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
         super().server_bind()
 
+    def server_close(self):
+        self.watchdog.stop()
+        super().server_close()
+
     def sample_stats(self):
         with self._sample_lock:
             return self._sampler.sample()
@@ -6582,35 +6778,60 @@ class Server(ThreadingHTTPServer):
     def request_stop(self):
         self.stop_requested.set()
 
+    def conn_key(self):
+        """The watchdog key of the connection served by the current thread."""
+        return self._local.key
+
     def verify_request(self, request, client_address):
+        """Runs in the accept loop: network allow-list, then the connection cap."""
         ip = client_address[0]
-        if is_allowed(ip, self.settings.allowed_networks):
-            return True
+        if not is_allowed(ip, self.settings.allowed_networks):
+            try:
+                shown = str(normalize_ip(ip))
+            except ValueError:
+                shown = _printable(ip)
+            line = self.refusals.note(shown)
+            if line:
+                say(line)
+            return False
+        return self._slots.acquire(blocking=False)  # full: the connection is closed at once
+
+    def process_request(self, request, client_address):
         try:
-            shown = str(normalize_ip(ip))
-        except ValueError:
-            shown = _printable(ip)
-        say("Refused connection from %s (not in ALLOWED_NETWORKS)" % shown)
-        return False
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()  # no thread was started to release it
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
     def finish_request(self, request, client_address):
         """Runs in the connection's own thread: the TLS handshake happens here."""
+        key = self._local.key = object()
         request.settimeout(HEADER_TIMEOUT_S)
-        if self.ssl_context is None:
-            self.RequestHandlerClass(request, client_address, self)
-            return
+        self.watchdog.arm(key, request, HEADER_DEADLINE_S)
+        conn = request
         try:
-            conn = self.ssl_context.wrap_socket(request, server_side=True)
-        except (OSError, ssl.SSLError, ValueError):
-            return  # failed handshake (e.g. the browser refused the certificate)
-        try:
+            if self.ssl_context is not None:
+                conn = self.ssl_context.wrap_socket(request, server_side=True,
+                                                    do_handshake_on_connect=False)
+                try:
+                    conn.do_handshake()
+                except (OSError, ssl.SSLError, ValueError):
+                    return  # failed or too slow (e.g. the browser refused the certificate)
             self.RequestHandlerClass(conn, client_address, self)
         finally:
-            try:
-                conn.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            conn.close()
+            self.watchdog.disarm(key)  # before any close, so the fd number is never reused
+            if conn is not request:
+                try:
+                    conn.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                conn.close()
 
     def handle_error(self, request, client_address):
         exc = sys.exc_info()[1]
@@ -6638,11 +6859,11 @@ def _tls_context(cert):
     return ctx
 
 
-def _listen_addresses(bind):
+def _listen_addresses(bind, ips):
     if bind not in ("0.0.0.0", "::"):
         return [bind]
     found = []
-    for ip in local_ips():
+    for ip in ips:
         try:
             addr = ipaddress.ip_address(ip)
         except ValueError:
@@ -6657,51 +6878,64 @@ def _url_host(ip):
     return "[%s]" % ip if ":" in ip else ip
 
 
-def _certificate(settings):
-    host = socket.gethostname()
-    hostnames = ["localhost", host]
-    if host and not host.endswith(".local"):
-        hostnames.append(host.split(".")[0] + ".local")
-    ips = ["127.0.0.1", "::1"] + local_ips()
+def _server_names(settings, hostname, ips):
+    """(names, addresses) for both the certificate and the Host allow-list."""
+    names = ["localhost"]
+    if hostname:
+        names.append(hostname)
+        if not hostname.endswith(".local"):
+            names.append(hostname.split(".")[0] + ".local")
+    addresses = ["127.0.0.1", "::1"] + list(ips)
     if settings.bind not in ("0.0.0.0", "::"):
-        ips.append(settings.bind)
-    return ensure_certificate(settings.state_dir, hostnames, ips)
+        addresses.append(settings.bind)
+    return names, addresses
+
+
+def _bind(settings, ctx, idle, names, addresses, hostname, ips):
+    try:
+        return Server(settings, ctx, idle, names, addresses, hostname, ips)
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            raise SettingsError("Port %d is already in use. Change PORT in the settings at "
+                                "the top of this file." % settings.port) from None
+        raise SettingsError("Could not listen on %s port %d (%s)."
+                            % (settings.bind, settings.port, exc.strerror or exc)) from None
+
+
+def _interrupt(*_):
+    raise KeyboardInterrupt
 
 
 def main(argv):
     if "--version" in argv:
         print(__version__)
         return 0
+    # Until the server runs, Ctrl+C and SIGTERM abort the start-up cleanly (no traceback).
+    previous = {sig: signal.signal(sig, _interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
+    server = None
     try:
-        settings = load_settings(globals())
-        if settings.password == "":
-            say("Warning: PASSWORD is empty. Anyone on the allowed networks can log in.")
-        cert = _certificate(settings) if settings.https else None
-        ctx = _tls_context(cert) if cert else None
-        idle = IdleTracker(settings.idle_timeout_s)
         try:
-            server = Server(settings, ctx, idle)
-        except OSError as exc:
-            if exc.errno == errno.EADDRINUSE:
-                raise SettingsError("Port %d is already in use. Change PORT in the settings at "
-                                    "the top of this file." % settings.port) from None
-            raise SettingsError("Could not listen on %s port %d (%s)."
-                                % (settings.bind, settings.port, exc.strerror or exc)) from None
-    except (SettingsError, TlsError) as exc:
-        say("Error: %s" % exc)
-        return 1
-    except KeyboardInterrupt:  # Ctrl+C while starting (e.g. during certificate creation)
-        say("SimpleAdmin stopped.")
-        return 0
-
-    stop = server.stop_requested
-    previous = {}
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        previous[sig] = signal.signal(sig, lambda *_: stop.set())
-    try:
+            settings = load_settings(globals())
+            if settings.password == "":
+                say("Warning: PASSWORD is empty. Anyone on the allowed networks can log in.")
+            hostname = socket.gethostname()
+            ips = local_ips()
+            names, addresses = _server_names(settings, hostname, ips)
+            cert = ensure_certificate(settings.state_dir, names, addresses) \
+                if settings.https else None
+            ctx = _tls_context(cert) if cert else None
+            idle = IdleTracker(settings.idle_timeout_s)
+            server = _bind(settings, ctx, idle, names, addresses, hostname, ips)
+        except (SettingsError, TlsError) as exc:
+            say("Error: %s" % exc)
+            return 1
+        stop = server.stop_requested
+        for sig in previous:
+            signal.signal(sig, lambda *_: stop.set())
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.25},
                          daemon=True).start()
-        for ip in _listen_addresses(settings.bind):
+        idle.touch()  # the idle clock starts when the server is listening
+        for ip in _listen_addresses(settings.bind, ips):
             say("Listening on %s://%s:%d" % (server.scheme, _url_host(ip), settings.port))
         if cert:
             say("Certificate fingerprint (SHA-256): %s" % cert.fingerprint_sha256)
@@ -6714,6 +6948,11 @@ def main(argv):
         server.wait_for_websockets(1.0)
         server.sessions.clear()
         server.server_close()
+        say("SimpleAdmin stopped.")
+        return 0
+    except KeyboardInterrupt:  # during start-up
+        if server is not None:
+            server.server_close()
         say("SimpleAdmin stopped.")
         return 0
     finally:

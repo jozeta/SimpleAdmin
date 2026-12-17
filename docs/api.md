@@ -13,11 +13,36 @@ SA_SERVER=ps python3 -m unittest tests.contract.test_api -v   # needs PowerShell
 - All JSON is UTF-8. Errors are `{"error": "<code>", "message": "<plain words>"}`.
 - The session cookie is `sa_session`, with `HttpOnly; SameSite=Strict; Path=/`, plus `Secure` when
   HTTPS is on. The session lives in memory only.
-- Requests that change state (every `POST`) need a valid session (except login), an `Origin` equal to
-  the server's own origin, and `X-SimpleAdmin: 1`. Failures give `401 not_logged_in` or
-  `403 bad_origin`.
+- Requests that change state (every `POST`) need a valid session (except login), an `Origin` of
+  `<scheme>://<an allowed host>:<PORT>` (see "Allowed hosts"), and `X-SimpleAdmin: 1`. Failures give
+  `401 not_logged_in` or `403 bad_origin`.
 - **Activity rule:** every authenticated HTTP request resets the idle timer. WebSocket traffic never
   does (terminal input will, in 0.4).
+
+## Allowed hosts
+
+Every request, HTTP or a WebSocket handshake, is checked right after the network allow-list and
+before routing: the `Host` header must name this server and carry its port. This stops DNS
+rebinding, where a foreign name resolves to the server's address.
+
+- Allowed names, compared case-insensitively with one trailing dot dropped: `localhost`,
+  `127.0.0.1`, `[::1]`, the machine's hostname, `<hostname>.local` (on macOS the short name before
+  the first dot plus `.local`), every LAN address the server found at start-up, and the `BIND`
+  address when it is a specific one. They are the names in the certificate and are worked out
+  once at start-up.
+- The port must equal `PORT` (it may be left out only when `PORT` is the scheme's default).
+- A missing or other `Host` gets `403 {"error": "bad_host", ...}` under `/api/` and a plain-text 403
+  elsewhere, and the connection is closed.
+- `Origin`, where required, must be `<scheme>://` plus a host that passes the same check.
+
+## Connection limits
+
+- At most 64 connections are open at once; a new connection beyond that is closed at once.
+- The TLS handshake plus the request line and headers must arrive within 15 s of the connection
+  (or, on a kept-alive connection, of the previous response); otherwise the connection is closed.
+  Each read also times out after 10 s.
+- JSON request bodies are capped at 64 KiB (`413 too_large`); malformed JSON gives
+  `400 bad_request`.
 
 ## Security headers
 
@@ -39,7 +64,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `GET /api/stats` | session | `{ts, cpu_pct, mem:{total, used}, disks:[{mount, total, used}], idle_remaining_s}` |
 | `POST /api/keepalive` | session | `204` |
 | `POST /api/stop` | session | `202`; the process exits within 3 s, even with WebSockets open |
-| `WS /ws/stats` | session + `Origin` at the handshake | A stats object (as `/api/stats`) every 2 s |
+| `WS /ws/stats` | session + `Origin` at the handshake | A stats object (as `/api/stats`) every 2 s; closed with code 1008 within 1 s of the session ending (logout) |
 
 `POST /api/login` also needs the `Origin` and `X-SimpleAdmin: 1` checks: without the header, or with a
 foreign `Origin`, it gives `403 bad_origin` even with the right password (login is only exempt from
@@ -81,7 +106,8 @@ Both servers print these exact lines; the harness parses them.
 - `Ctrl+C to stop`
 - Warnings start with `Warning: `. The empty password gives
   `Warning: PASSWORD is empty. Anyone on the allowed networks can log in.`
-- `Refused connection from <ip> (not in ALLOWED_NETWORKS)`
+- `Refused connection from <ip> (not in ALLOWED_NETWORKS)`, at most once per address per 60 s. The
+  next line for that address ends with ` (<N> more)`, the number of refusals not printed.
 - Fatal errors are `Error: <message>`, with exit code 1 and no traceback. Port in use is exactly:
   `Error: Port <port> is already in use. Change PORT in the settings at the top of this file.`
   If HTTPS is on but no certificate can be made, the error says how to set `HTTPS = False`
@@ -90,7 +116,8 @@ Both servers print these exact lines; the harness parses them.
 
 ## Idle timeout
 
-`IDLE_TIMEOUT_MINUTES` (0 = never) counts from the last authenticated HTTP request. When it runs out
+`IDLE_TIMEOUT_MINUTES` (0 = never) counts from the last authenticated HTTP request, or from the
+moment the server starts listening if there has been none. When it runs out
 the server stops, printing `SimpleAdmin stopped.`. `idle_remaining_s` in `/api/stats` is the time
 left; reading `/api/stats` is itself an authenticated request and resets the timer, while
 `WS /ws/stats` pushes do not.

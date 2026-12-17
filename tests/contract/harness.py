@@ -454,6 +454,7 @@ def start_server(kind: str = "py", overrides: dict | None = None, *, env: dict |
             raise
         raise HarnessError(f"could not start the {kind} server: {exc!r}") from exc
     running = Running(kind, proc, tmp, int(settings["PORT"]), str(settings["PASSWORD"]))
+    started = time.monotonic()
     try:
         if expect == "exit":
             if running.wait_exit(START_TIMEOUT) is None:
@@ -465,8 +466,9 @@ def start_server(kind: str = "py", overrides: dict | None = None, *, env: dict |
         match = running.wait_for(LISTEN_RE.pattern, START_TIMEOUT)
         if not match:
             raise HarnessError(
-                f"server did not print 'Listening on' (waited up to {START_TIMEOUT:.0f} s, "
-                f"exit code {proc.poll()})\n--- output ---\n{running.output()}"
+                f"server did not print 'Listening on' after {time.monotonic() - started:.1f} s "
+                f"(limit {START_TIMEOUT:.0f} s, exit code {proc.poll()})\n"
+                f"--- output ---\n{running.output()}"
             )
         running.scheme = match.group(1)
         if running.scheme == "https":
