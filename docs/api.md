@@ -17,11 +17,16 @@ SA_SERVER=ps python3 -m unittest tests.contract.test_api -v   # needs PowerShell
   to `<scheme>://` plus this request's own `Host` header (see "Allowed hosts"), and
   `X-SimpleAdmin: 1`. Failures give `401 not_logged_in` or `403 bad_origin`.
 - **Activity rule:** only authenticated requests under `/api/` other than `GET /api/session` reset
-  the idle timer (a successful `POST /api/login` counts). `GET /api/session` (the UI's background
+  the idle timer (a successful `POST /api/login` counts), and only once they pass every check: a
+  request refused with `401`, `403 bad_origin` or `403 feature_off` does not count. `GET /api/session` (the UI's background
   probe), the page and its assets (`/`, `/assets/*`) and all WebSocket traffic, handshakes included,
   never do (terminal input will, in 0.4).
 - Other error codes: an unknown path under `/api/` gives `404 not_found`; a known path with the
   wrong method gives `405 method_not_allowed`; other unknown paths give a plain-text 404.
+- **Features:** an endpoint that belongs to a feature turned off in `FEATURES` gives
+  `403 {"error": "feature_off", ...}` (after the session and `Origin` checks), and a WebSocket
+  handshake to it is refused with `403` before the upgrade. In this version `GET /api/stats` and
+  `WS /ws/stats` belong to `dashboard`.
 
 ## Allowed hosts
 
@@ -53,7 +58,12 @@ rebinding, where a foreign name resolves to the server's address.
   (or, on a kept-alive connection, of the previous response); otherwise the connection is closed.
   Each read also times out after 10 s.
 - JSON request bodies are capped at 64 KiB (`413 too_large`); malformed JSON gives
-  `400 bad_request`.
+  `400 bad_request`. A body must arrive within 15 s of the end of the headers; otherwise the
+  connection is closed.
+- A response to a request whose declared body (`Content-Length` above 0, or any
+  `Transfer-Encoding`) the server did not read, such as a `401`, `403`, `404` or `405`, or
+  `POST /api/logout` or `/api/keepalive` with a body, carries `Connection: close` and ends the
+  connection, so the body is never read as the next request.
 
 ## Security headers
 
@@ -72,10 +82,10 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/login` `{password}` | origin + header | `200 {ok:true}` and sets the cookie; `401 wrong_password`; `429 too_many_attempts {retry_after}` with a `Retry-After` header (same seconds) |
 | `POST /api/logout` | session | `204` |
 | `GET /api/system` | session | `{hostname, os, os_version, uptime_s, ips[], elevated, version, idle_timeout_s, features{}}` |
-| `GET /api/stats` | session | `{ts, cpu_pct, mem:{total, used}, disks:[{mount, total, used}], idle_remaining_s}` |
+| `GET /api/stats` | session; `dashboard` on | `{ts, cpu_pct, mem:{total, used}, disks:[{mount, total, used}], idle_remaining_s}` |
 | `POST /api/keepalive` | session | `204` |
 | `POST /api/stop` | session | `202`; the process exits within 3 s, even with WebSockets open |
-| `WS /ws/stats` | session + `Origin` at the handshake | A stats object (as `/api/stats`) every 2 s; closed with code 1008 within 1 s of the session ending (logout) |
+| `WS /ws/stats` | session + `Origin` at the handshake; `dashboard` on | A stats object (as `/api/stats`) every 2 s; closed with code 1008 within 1 s of the session ending (logout) |
 
 `POST /api/login` also needs the `Origin` and `X-SimpleAdmin: 1` checks: without the header, or with a
 foreign `Origin`, it gives `403 bad_origin` even with the right password (login is only exempt from

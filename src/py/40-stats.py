@@ -244,7 +244,7 @@ def local_ips():
 
 def _uptime_s():
     if sys.platform == "darwin":
-        m = re.search(r"sec = (\d+)", _run(["sysctl", "-n", "kern.boottime"]))
+        m = re.search(r"sec = (\d+)", _run(["/usr/sbin/sysctl", "-n", "kern.boottime"]))
         return max(1, int(time.time()) - int(m.group(1))) if m else 0
     with open("/proc/uptime") as handle:
         return int(float(handle.read().split()[0]))

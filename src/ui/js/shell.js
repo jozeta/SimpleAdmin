@@ -3,7 +3,8 @@
 //   startShell(root, {onLoggedOut(notice?), onStopped()})
 // The shell owns the one /ws/stats stream: it keeps the last 150 frames for the dashboard, feeds
 // the idle countdown, and when the socket closes without a logout it asks /api/session whether the
-// server is gone (stopped) or the session ended (back to login).
+// server is gone (stopped) or the session ended (back to login). With the dashboard turned off in
+// FEATURES there is no stream (the server refuses it); the countdown then runs from the last request.
 import { request, openStats, onActivity, ApiError } from "./api.js";
 import { h, icon, state } from "./dom.js";
 import { mark } from "./graphics.js";
@@ -13,7 +14,7 @@ import { mountDashboard } from "./dashboard.js";
 export const HISTORY = 150;   // 5 minutes at one frame every 2 s
 
 const SECTIONS = [
-  { id: "dashboard", label: "Dashboard", icon: "overview" },
+  { id: "dashboard", label: "Dashboard", icon: "overview", feature: "dashboard" },
   { id: "files", label: "Files", icon: "folder", feature: "files",
     text: "Browse, upload and download files, and edit text files, all inside the folder SimpleAdmin is allowed to use." },
   { id: "processes", label: "Processes", icon: "activity", feature: "processes",
@@ -62,8 +63,10 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       retry.focus();
       return undefined;
     }
+    // Loading /api/system was activity: start the estimate here, frames refine it.
+    if (system.idle_timeout_s > 0) idleEstimate = { value: system.idle_timeout_s, at: performance.now() };
     build();
-    connect();
+    if (dashboardOn()) connect();
     idle = startIdleWatch(idleRemaining, keepRunning);
     return undefined;
   }
@@ -200,6 +203,10 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   let sectionHost = null;
   const navLinks = [];
 
+  function dashboardOn() {
+    return visibleSections().some((sec) => sec.id === "dashboard");
+  }
+
   function visibleSections() {
     const features = (system && system.features) || {};
     return SECTIONS.filter((sec) => !sec.feature || features[sec.feature] !== false);
@@ -256,25 +263,38 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
 
   function current() {
     const id = (location.hash.match(/^#\/([a-z]+)$/) || [])[1];
-    return visibleSections().find((sec) => sec.id === id) || SECTIONS[0];
+    const sections = visibleSections();
+    return sections.find((sec) => sec.id === id) || sections[0] || null;
   }
 
   function route(event) {
     const sec = current();
     for (const link of navLinks) {
-      if (link.dataset.section === sec.id) link.setAttribute("aria-current", "page");
+      if (sec && link.dataset.section === sec.id) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     }
     if (view) view.destroy();
     view = null;
-    document.title = `${sec.label} – SimpleAdmin`;
+    document.title = sec ? `${sec.label} – SimpleAdmin` : "SimpleAdmin";
     const page = h("div", { class: "sa-page" });
     sectionHost.replaceChildren(page);
     // Section transition: restart the entrance animation on each change (none under reduced motion).
     sectionHost.classList.remove("sa-enter");
     void sectionHost.offsetWidth;
     sectionHost.classList.add("sa-enter");
-    if (sec.id === "dashboard") {
+    if (!sec) {
+      page.append(
+        h("header", { class: "sa-page-head" }, [h("h1", { class: "sa-page-title", text: "SimpleAdmin" })]),
+        h("section", { class: "lg-card sa-later" }, [
+          state({
+            kind: "empty",
+            iconName: "overview",
+            title: "Every section is turned off",
+            text: "FEATURES in the settings at the top of the SimpleAdmin file turns every section off. Turn one on there and start SimpleAdmin again.",
+          }),
+        ]),
+      );
+    } else if (sec.id === "dashboard") {
       view = mountDashboard(page, { system, stats: statsApi });
     } else {
       page.append(

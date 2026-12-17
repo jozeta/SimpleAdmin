@@ -25,14 +25,20 @@ COOKIE_NAME = "sa_session"
 HEADER_TIMEOUT_S = 10.0
 # Absolute limit for the TLS handshake plus the request line and headers (slowloris).
 HEADER_DEADLINE_S = 15.0
+# Absolute limit for reading a JSON request body once the headers are in.
+BODY_DEADLINE_S = 15.0
 MAX_CONNECTIONS = 64
 MAX_JSON_BODY = 64 * 1024
 WS_PUSH_INTERVAL_S = 2.0
 WS_POLL_S = 0.25
 WS_SEND_TIMEOUT_S = 2.0
 JSON_TYPE = "application/json; charset=utf-8"
+FEATURE_OFF_TEXT = "This feature is turned off in the settings (FEATURES)."
 BAD_HOST_TEXT = ("This address isn't allowed. Open one of the addresses SimpleAdmin printed "
                  "when it started.")
+
+# Paths that belong to one FEATURES switch; the rest are always on.
+FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard"}
 
 _print_lock = threading.Lock()
 
@@ -272,7 +278,20 @@ class Handler(BaseHTTPRequestHandler):
     def _path(self):
         return getattr(self, "path", "").split("?", 1)[0]
 
+    def _unread_body(self):
+        """True if the request declared a body that has not been read: left on a kept-alive
+        connection, it would be parsed as the next request."""
+        if getattr(self, "_body_read", False):
+            return False
+        headers = getattr(self, "headers", None)
+        if headers is None:
+            return False
+        return bool(headers.get("Transfer-Encoding")) or \
+            (headers.get("Content-Length") or "0").strip() != "0"
+
     def _respond(self, status, body=b"", ctype=None, headers=()):
+        if self._unread_body():
+            self.close_connection = True
         self.send_response(status)
         for name, value in SECURITY_HEADERS:
             self.send_header(name, value)
@@ -309,6 +328,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _dispatch(self, method):
         self._responded = False
+        self._body_read = False
         try:
             self._route(method)
         except _BadRequest as exc:
@@ -380,13 +400,11 @@ class Handler(BaseHTTPRequestHandler):
                     return value
         return None
 
-    def _session(self, activity=True):
-        """The valid session token, or None. With activity=True a valid one resets the idle
-        timer: only authenticated /api/* requests other than /api/session count."""
+    def _session(self):
+        """The valid session token, or None. Looking it up is not activity: _route counts a
+        request only once it has passed every check (docs/api.md, "Activity rule")."""
         token = self._token()
         if token and self.server.sessions.valid(token):
-            if activity:
-                self.server.idle.touch()
             return token
         return None
 
@@ -401,7 +419,13 @@ class Handler(BaseHTTPRequestHandler):
             raise _BadRequest(400, "bad_request", "Invalid Content-Length.")
         if length > MAX_JSON_BODY:
             raise _BadRequest(413, "too_large", "The request body is too large.")
-        raw = self.rfile.read(length) if length else b""
+        key = self.server.conn_key()
+        self.server.watchdog.arm(key, self.connection, BODY_DEADLINE_S)
+        try:
+            raw = self.rfile.read(length) if length else b""
+        finally:
+            self.server.watchdog.disarm(key)
+        self._body_read = True
         if len(raw) != length:
             raise _BadRequest(400, "bad_request", "The request body was cut short.")
         if not raw:
@@ -465,10 +489,21 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and not self._post_checks_ok():
             self._error(403, "bad_origin", "The request did not come from this page.")
             return
+        if not self._feature_on(path):
+            return
+        self.server.idle.touch()  # only requests that pass every check count as activity
         handler(token)
 
+    def _feature_on(self, path):
+        """False, after answering 403 feature_off, if FEATURES turns this path's feature off."""
+        feature = FEATURE_PATHS.get(path)
+        if feature is None or self.server.settings.features.get(feature, True):
+            return True
+        self._error(403, "feature_off", FEATURE_OFF_TEXT)
+        return False
+
     def _api_session(self):
-        self._json(200, {"authenticated": self._session(activity=False) is not None,
+        self._json(200, {"authenticated": self._session() is not None,
                          "version": __version__})
 
     def _api_login(self):
@@ -521,12 +556,14 @@ class Handler(BaseHTTPRequestHandler):
     # ---- WebSocket
 
     def _ws_stats(self):
-        token = self._session(activity=False)
+        token = self._session()
         if token is None:
             self._error(401, "not_logged_in", "Log in first.")
             return
         if not self._origin_ok():
             self._error(403, "bad_origin", "The request did not come from this page.")
+            return
+        if not self._feature_on(self._path()):
             return
         key = self.headers.get("Sec-WebSocket-Key", "")
         upgrade = self.headers.get("Upgrade", "").lower() == "websocket"

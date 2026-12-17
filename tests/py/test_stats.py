@@ -88,6 +88,14 @@ class LiveTests(unittest.TestCase):
         self.assertTrue(all(not ip.startswith("127.") and ip != "::1" for ip in d["ips"]))
         self.assertEqual(d["features"], settings.features)
 
+    def test_uptime_uses_absolute_sysctl_on_macos(self):
+        fake_sys = mock.Mock(platform="darwin")
+        out = "{ sec = 1000, usec = 0 } Thu Jan  1 00:16:40 1970"
+        with mock.patch.object(sa, "sys", fake_sys), \
+                mock.patch.object(sa, "_run", return_value=out) as run:
+            self.assertGreater(sa._uptime_s(), 0)
+        run.assert_called_once_with(["/usr/sbin/sysctl", "-n", "kern.boottime"])
+
 
 if __name__ == "__main__":
     unittest.main()

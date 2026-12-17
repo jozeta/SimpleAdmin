@@ -39,6 +39,34 @@ def load_tests(loader, standard_tests, pattern):
     return standard_tests
 
 
+def raw_socket(running, timeout=5):
+    """A connected socket (TLS when the server uses HTTPS), for requests http.client can't send."""
+    raw = socket.create_connection((running.host, running.port), timeout=timeout)
+    if running.scheme == "https":
+        return harness._client_context().wrap_socket(raw, server_hostname=running.host)
+    return raw
+
+
+def read_response(sock):
+    """(status, headers dict, body) of one response; None if the server closed first."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = sock.recv(4096)
+        if not chunk:
+            return None
+        data += chunk
+    head, _, body = data.partition(b"\r\n\r\n")
+    lines = head.decode("latin-1").split("\r\n")
+    headers = {k.strip().lower(): v.strip() for k, _, v in (h.partition(":") for h in lines[1:])}
+    length = int(headers.get("content-length", "0"))
+    while len(body) < length:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        body += chunk
+    return int(lines[0].split()[1]), headers, body[:length]
+
+
 class ContractCase(unittest.TestCase):
     def start(self, **overrides):
         running = harness.start_server(KIND, overrides)
@@ -179,6 +207,55 @@ class SessionAndOriginTests(ContractCase):
         self.assertTrue(body["authenticated"])
         self.assertEqual(body["version"], (ROOT / "VERSION").read_text().strip())
 
+    def test_refused_post_is_not_activity(self):  # SLOW (about 6 s)
+        running, client = self.logged_in(IDLE_TIMEOUT_MINUTES=0.1)
+        deadline = time.monotonic() + 12
+        while running.alive() and time.monotonic() < deadline:
+            try:
+                self.assertEqual(client.post("/api/keepalive", origin=None).status, 403)
+            except (OSError, ConnectionError, harness.HarnessError):
+                pass  # the server went away mid-request
+            time.sleep(1)
+        self.assertIsNotNone(running.wait_exit(1), "refused POSTs kept the server alive")
+
+    def assert_next_request_clean(self, running, cookies, first):
+        """Send `first` (a POST with a body the server won't read) and a GET /api/session on one
+        kept-alive connection: the GET must get a real answer, or the server must close the
+        connection after the first reply; never a 400 from parsing the body as a request."""
+        sock = raw_socket(running)
+        self.addCleanup(sock.close)
+        host = f"{running.host}:{running.port}"
+        cookie = f"Cookie: {cookies}\r\n" if cookies else ""
+        first = first.replace("<HOST>", host).replace("<ORIGIN>", running.base_url)
+        sock.sendall(first.replace("<COOKIE>", cookie).encode())
+        status, headers, _ = read_response(sock)
+        self.assertIn(status, (204, 401, 403, 404, 405))
+        try:
+            sock.sendall((f"GET /api/session HTTP/1.1\r\nHost: {host}\r\n\r\n").encode())
+            second = read_response(sock)
+        except (OSError, ConnectionError):
+            second = None
+        if second is None:
+            self.assertEqual(headers.get("connection", "").lower(), "close")
+        else:
+            self.assertEqual(second[0], 200, second)
+
+    def test_unread_body_does_not_leak_into_next_request(self):
+        body = '{"password": "x"}'
+        template = ("POST <PATH> HTTP/1.1\r\nHost: <HOST>\r\nOrigin: <ORIGIN>\r\n"
+                    "X-SimpleAdmin: 1\r\n<COOKIE>Content-Type: application/json\r\n"
+                    f"Content-Length: {len(body)}\r\n\r\n{body}")
+        running, client = self.logged_in()
+        cookies = "; ".join("{}={}".format(*kv) for kv in client.cookies.items())
+        for path, with_cookie in (("/api/keepalive", True), ("/api/keepalive", False),
+                                  ("/api/nope", True), ("/api/session", False),
+                                  ("/api/logout", True)):
+            with self.subTest(path=path, cookie=with_cookie):
+                self.assert_next_request_clean(running, cookies if with_cookie else "",
+                                               template.replace("<PATH>", path))
+        bad_origin = template.replace("<PATH>", "/api/login").replace("X-SimpleAdmin: 1\r\n", "")
+        self.assert_next_request_clean(running, "", bad_origin)
+
     def test_logout_204_ends_session(self):
         _, client = self.logged_in()
         self.assertEqual(client.post("/api/logout").status, 204)
@@ -248,6 +325,16 @@ class DataTests(ContractCase):
     def test_ws_refused_with_foreign_origin(self):
         running, client = self.logged_in()
         ws = running.ws("/ws/stats", client=client, origin="https://evil.example")
+        self.addCleanup(ws.close)
+        self.assertEqual(ws.status, 403)
+
+    def test_stats_refused_when_dashboard_off(self):
+        running, client = self.logged_in(FEATURES={"dashboard": False})
+        self.assertIs(client.get("/api/system").json()["features"]["dashboard"], False)
+        resp = client.get("/api/stats")
+        self.assertEqual(resp.status, 403)
+        self.assertEqual(resp.json()["error"], "feature_off")
+        ws = running.ws("/ws/stats", client=client)
         self.addCleanup(ws.close)
         self.assertEqual(ws.status, 403)
 
@@ -352,6 +439,30 @@ class ConnectionLimitTests(ContractCase):
                 break
             self.fail(f"server answered a request that never finished: {data[:80]!r}")
         self.assertIsNotNone(closed_after, "slow client was never disconnected")
+        self.assertLess(closed_after, 20)
+
+    def test_slow_body_closed(self):  # SLOW (about 15 s)
+        running = self.start()
+        sock = raw_socket(running)
+        self.addCleanup(sock.close)
+        sock.sendall((f"POST /api/login HTTP/1.1\r\nHost: {running.host}:{running.port}\r\n"
+                      f"Origin: {running.base_url}\r\nX-SimpleAdmin: 1\r\n"
+                      "Content-Type: application/json\r\nContent-Length: 1000\r\n\r\n").encode())
+        start = time.monotonic()
+        closed_after = None
+        while time.monotonic() - start < 25:
+            try:
+                sock.sendall(b" ")
+                sock.settimeout(1.0)
+                sock.recv(4096)
+            except socket.timeout:
+                continue
+            except (OSError, ConnectionError):
+                pass
+            # Any answer (a 400 for the cut-short body) or a close ends the slow request.
+            closed_after = time.monotonic() - start
+            break
+        self.assertIsNotNone(closed_after, "slow body was never cut off")
         self.assertLess(closed_after, 20)
 
     def test_connection_burst_not_reset(self):

@@ -50,8 +50,8 @@ def _need(ns, name, types, label):
 def load_settings(ns):
     password = _need(ns, "PASSWORD", (str,), "text")
     port = _need(ns, "PORT", (int,), "a whole number")
-    if not 0 <= port <= 65535:
-        raise SettingsError("PORT must be between 0 and 65535")
+    if not 1 <= port <= 65535:
+        raise SettingsError("PORT must be between 1 and 65535")
     bind = _need(ns, "BIND", (str,), "text")
     https = _need(ns, "HTTPS", (bool,), "true or false")
     file_root = _need(ns, "FILE_ROOT", (str,), "text")

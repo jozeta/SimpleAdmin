@@ -57,6 +57,14 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(s.file_root, sa.Path("~").expanduser())
         self.assertEqual(s.state_dir, sa.Path("~/.simpleadmin").expanduser())
 
+    def test_port_range(self):
+        for bad in (0, -1, 65536):
+            with self.assertRaises(sa.SettingsError) as cm:
+                sa.load_settings(base(PORT=bad))
+            self.assertEqual(str(cm.exception), "PORT must be between 1 and 65535")
+        for good in (1, 65535):
+            self.assertEqual(sa.load_settings(base(PORT=good)).port, good)
+
     def test_paths_expanded(self):
         s = sa.load_settings(base())
         self.assertNotIn("~", str(s.file_root))

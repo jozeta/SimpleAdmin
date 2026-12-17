@@ -7,6 +7,9 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Design for version 1.0 agreed: see docs/superpowers/specs/2026-12-17-simpleadmin-design.md.
 - Build pipeline: `build.py` assembles `dist/simpleadmin.py` and `dist/simpleadmin.ps1` from `src/` and the vendored Låda Glass 2.5.0; `--check` for CI.
 - Web app: login screen, sidebar (bottom bar on phones) with every section, and a live dashboard with CPU, memory and disk tiles and 5-minute graphs, a system card, an idle countdown with "Keep running", and a "Stop SimpleAdmin" button. Dark and light themes follow the system.
+- Turning the dashboard off in `FEATURES` now works: the app opens on the first section left (or says that every section is off) and the server refuses `/api/stats` and `/ws/stats` with `403 feature_off`.
+- `PORT` must be between 1 and 65535 (0 used to pick a random port the console didn't show).
+- Hardening: a request body must arrive within 15 s, an unread request body closes the connection instead of being read as the next request, and a refused request no longer resets the idle timer.
 
 ## 0.1.0 (2026-12-17)
 

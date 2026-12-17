@@ -87,7 +87,7 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
 | Setting | Default | What it does |
 |---|---|---|
 | `PASSWORD` | `""` (empty) | The login password, in plain text. You choose it; there are no rules. An empty password prints a warning. |
-| `PORT` | `8443` | The port to listen on |
+| `PORT` | `8443` | The port to listen on (1–65535) |
 | `BIND` | `"0.0.0.0"` | The address to listen on |
 | `HTTPS` | `true` | Serve over HTTPS with a self-signed certificate made on first run. If it can't make one, it refuses to start rather than falling back to HTTP. |
 | `FILE_ROOT` | your home folder | Where the file browser starts; it can't go above this folder |
