@@ -5648,6 +5648,9 @@ from pathlib import Path
 CertInfo = namedtuple("CertInfo", "cert_path key_path fingerprint_sha256")
 CERT_DAYS = 825
 _RENEW_MARGIN_S = 86400
+# cert.json marker: the key uses a named curve. Older LibreSSL wrote explicit curve parameters,
+# which no TLS client accepts, so certificates without this marker are made again.
+_KEY_KIND = "ec-p256-named"
 
 
 class TlsError(Exception):
@@ -5697,7 +5700,8 @@ def _still_valid(meta_path, pem_path, names):
         meta = json.loads(meta_path.read_text())
         fresh = time.time() < meta["not_after"] - _RENEW_MARGIN_S
         fingerprint = _fingerprint(pem_path)
-        if fresh and set(names) <= set(meta["names"]) and fingerprint == meta["fingerprint"]:
+        if (fresh and meta.get("key") == _KEY_KIND and set(names) <= set(meta["names"])
+                and fingerprint == meta["fingerprint"]):
             return fingerprint
     except (OSError, ValueError, KeyError, TypeError, ssl.SSLError):
         pass
@@ -5751,7 +5755,8 @@ def ensure_certificate(state_dir, hostnames, ips):
             handle.write(_config(names))
         cmd = [
             openssl, "req", "-x509", "-newkey", "ec",
-            "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", str(CERT_DAYS),
+            "-pkeyopt", "ec_paramgen_curve:prime256v1",
+            "-pkeyopt", "ec_param_enc:named_curve", "-nodes", "-days", str(CERT_DAYS),
             "-subj", "/CN=SimpleAdmin", "-config", conf,
             "-keyout", new_key, "-out", new_cert,
         ]
@@ -5770,7 +5775,7 @@ def ensure_certificate(state_dir, hostnames, ips):
         os.chmod(new_pem, 0o600)
         with open(new_meta, "w") as handle:
             json.dump({"names": names, "not_after": time.time() + CERT_DAYS * 86400,
-                       "fingerprint": fingerprint}, handle)
+                       "fingerprint": fingerprint, "key": _KEY_KIND}, handle)
         os.replace(new_pem, str(pem_path))
         os.replace(new_meta, str(meta_path))
         return CertInfo(pem_path, pem_path, fingerprint)

@@ -1,8 +1,10 @@
 import json
 import os
+import socket
 import ssl
 import stat
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -100,6 +102,51 @@ class TlsTests(unittest.TestCase):
             later = time.time() + 900 * 86400
             with mock.patch.object(sa.time, "time", return_value=later):
                 two = sa.ensure_certificate(state, ["a"], [])
+            self.assertNotEqual(one.fingerprint_sha256, two.fingerprint_sha256)
+
+    def test_certificate_completes_tls_handshake(self):
+        # A key with explicit curve parameters loads but shares no cipher with any client.
+        with tempfile.TemporaryDirectory() as tmp:
+            info = sa.ensure_certificate(Path(tmp), ["localhost"], ["127.0.0.1"])
+            server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            server_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            server_ctx.load_cert_chain(str(info.cert_path))
+            client_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            client_ctx.check_hostname = False
+            client_ctx.verify_mode = ssl.CERT_NONE
+            result = {}
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen(1)
+
+                def serve():
+                    conn, _ = listener.accept()
+                    try:
+                        with server_ctx.wrap_socket(conn, server_side=True) as tls:
+                            result["server"] = tls.version()
+                    except (OSError, ssl.SSLError) as exc:
+                        result["server"] = repr(exc)
+
+                thread = threading.Thread(target=serve)
+                thread.start()
+                try:
+                    raw = socket.create_connection(listener.getsockname(), timeout=5)
+                    with client_ctx.wrap_socket(raw, server_hostname="localhost") as tls:
+                        result["client"] = tls.version()
+                except (OSError, ssl.SSLError) as exc:
+                    result["client"] = repr(exc)
+                thread.join(5)
+            self.assertIn(result.get("client"), ("TLSv1.2", "TLSv1.3"), result)
+
+    def test_certificate_without_named_curve_marker_regenerates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            one = sa.ensure_certificate(state, ["a"], [])
+            meta = state / "cert.json"
+            data = json.loads(meta.read_text())
+            data.pop("key", None)  # written before keys used a named curve
+            meta.write_text(json.dumps(data))
+            two = sa.ensure_certificate(state, ["a"], [])
             self.assertNotEqual(one.fingerprint_sha256, two.fingerprint_sha256)
 
     def test_certificate_error_without_openssl(self):
