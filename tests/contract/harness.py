@@ -39,6 +39,7 @@ START_TIMEOUT = 15.0
 SETTINGS_BEGIN = "# ---- SimpleAdmin settings ----"
 SETTINGS_END = "# ---- end of settings ----"
 
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 LISTEN_RE = re.compile(r"^Listening on (https?)://(\S+)$", re.M)
 FINGERPRINT_RE = re.compile(
     r"^Certificate fingerprint \(SHA-256\): ((?:[0-9A-F]{2}:)*[0-9A-F]{2})$", re.M
@@ -56,6 +57,11 @@ def py_literal(value) -> str:
     return repr(value)
 
 
+# PowerShell treats the typographic single quotes like ' inside single-quoted strings.
+_PS_QUOTES = "'\u2018\u2019\u201a\u201b"
+_PS_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
 def ps_literal(value) -> str:
     if value is True:
         return "$true"
@@ -66,10 +72,14 @@ def ps_literal(value) -> str:
     if isinstance(value, (int, float)):
         return repr(value)
     if isinstance(value, str):
-        return "'" + value.replace("'", "''") + "'"
+        quoted = "".join("'" + ch if ch in _PS_QUOTES else ch for ch in value)
+        return "'" + quoted + "'"
     if isinstance(value, (list, tuple)):
         return "@(" + ",".join(ps_literal(v) for v in value) + ")"
     if isinstance(value, dict):
+        for k in value:
+            if not _PS_KEY_RE.match(str(k)):
+                raise ValueError(f"bad PowerShell hashtable key: {k!r}")
         return "@{ " + "; ".join(f"{k} = {ps_literal(v)}" for k, v in value.items()) + " }"
     raise TypeError(f"cannot render {value!r} for PowerShell")
 
@@ -202,12 +212,19 @@ class WebSocket:
         if origin == "default":
             origin = running.base_url
         raw = socket.create_connection((running.host, running.port), timeout=10)
-        if running.scheme == "https":
-            sock = _client_context().wrap_socket(raw, server_hostname=running.host)
-            running.check_fingerprint(sock.getpeercert(binary_form=True))
-        else:
-            sock = raw
-        self.sock = sock
+        sock = raw
+        try:
+            if running.scheme == "https":
+                sock = _client_context().wrap_socket(raw, server_hostname=running.host)
+                running.check_fingerprint(sock.getpeercert(binary_form=True))
+            self.sock = sock
+            self._handshake(running, path, origin, cookies)
+        except BaseException:
+            sock.close()
+            raise
+
+    def _handshake(self, running, path, origin, cookies):
+        sock = self.sock
         key = base64.b64encode(os.urandom(16)).decode()
         lines = [
             f"GET {path} HTTP/1.1",
@@ -223,16 +240,25 @@ class WebSocket:
             lines.append("Cookie: " + "; ".join("{}={}".format(*kv) for kv in cookies.items()))
         sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
         head = b""
-        while b"\r\n\r\n" not in head:
-            chunk = sock.recv(4096)
-            if not chunk:
-                break
-            head += chunk
+        try:
+            while b"\r\n\r\n" not in head:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                head += chunk
+        except ConnectionResetError:
+            pass  # a refused handshake may reset the connection: status stays None
         head, _, self._buf = head.partition(b"\r\n\r\n")
         text = head.decode("latin-1").split("\r\n")
         self.status = int(text[0].split()[1]) if text and text[0].startswith("HTTP/") else None
         self.headers = [tuple(h.split(":", 1)) for h in text[1:] if ":" in h]
         self.closed = self.status != 101
+        if self.status == 101:
+            want = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+            seen = {k.strip().lower(): v.strip() for k, v in self.headers}
+            got = seen.get("sec-websocket-accept")
+            if got != want:
+                raise HarnessError(f"bad Sec-WebSocket-Accept: {got!r} (expected {want!r})")
 
     def _read(self, n):
         while len(self._buf) < n:
@@ -380,6 +406,8 @@ class Running:
                 self.proc.kill()
                 self.proc.wait(5)
         self._reader.join(2)
+        if self.proc.stdout:
+            self.proc.stdout.close()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
 
@@ -400,27 +428,31 @@ def start_server(kind: str = "py", overrides: dict | None = None, *, env: dict |
     """
     if kind not in DIST:
         raise ValueError("kind must be 'py' or 'ps'")
-    settings = {
-        "PORT": free_port(),
-        "BIND": "127.0.0.1",
-        "STATE_DIR": None,
-        "PASSWORD": TEST_PASSWORD,
-    }
     tmp = Path(tempfile.mkdtemp(prefix="sa-contract-"))
-    settings["STATE_DIR"] = str(tmp / "state")
-    settings.update(overrides or {})
-    source = DIST[kind].read_text(encoding="utf-8")
-    script = tmp / DIST[kind].name
-    text = rewrite_config(source, kind, settings)
-    script.write_bytes(text.encode("utf-8-sig" if kind == "ps" else "utf-8"))
-
-    full_env = dict(os.environ)
-    full_env.update({"PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"})
-    full_env.update(env or {})
-    proc = subprocess.Popen(
-        _command(kind, script), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, env=full_env, cwd=str(tmp),
-    )
+    try:
+        settings = {
+            "PORT": free_port(),
+            "BIND": "127.0.0.1",
+            "STATE_DIR": str(tmp / "state"),
+            "PASSWORD": TEST_PASSWORD,
+        }
+        settings.update(overrides or {})
+        source = DIST[kind].read_text(encoding="utf-8")
+        script = tmp / DIST[kind].name
+        text = rewrite_config(source, kind, settings)
+        script.write_bytes(text.encode("utf-8-sig" if kind == "ps" else "utf-8"))
+        full_env = dict(os.environ)
+        full_env.update({"PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"})
+        full_env.update(env or {})
+        proc = subprocess.Popen(
+            _command(kind, script), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, env=full_env, cwd=str(tmp),
+        )
+    except Exception as exc:
+        shutil.rmtree(tmp, ignore_errors=True)
+        if isinstance(exc, HarnessError):
+            raise
+        raise HarnessError(f"could not start the {kind} server: {exc!r}") from exc
     running = Running(kind, proc, tmp, int(settings["PORT"]), str(settings["PASSWORD"]))
     try:
         if expect == "exit":
@@ -461,9 +493,9 @@ def _serve(args) -> int:
             print("--set needs KEY=JSON", file=sys.stderr)
             return 2
         overrides[key] = json.loads(raw)
-    running = start_server(args.kind, overrides)
     stop_event = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
+    running = start_server(args.kind, overrides)
 
     def watch_stdin():
         try:

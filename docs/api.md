@@ -41,8 +41,17 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/stop` | session | `202`; the process exits within 3 s, even with WebSockets open |
 | `WS /ws/stats` | session + `Origin` at the handshake | A stats object (as `/api/stats`) every 2 s |
 
+`POST /api/login` also needs the `Origin` and `X-SimpleAdmin: 1` checks: without the header, or with a
+foreign `Origin`, it gives `403 bad_origin` even with the right password (login is only exempt from
+the session requirement).
+
+`/api/system` fields: `idle_timeout_s` is `IDLE_TIMEOUT_MINUTES * 60` (default 1800; 0 = never) and
+`features` is the `FEATURES` setting (keys `dashboard`, `files`, `editor`, `processes`, `terminal`,
+`services`, `logs`, `updates`, `power`, each a boolean).
+
 `GET /api/*` without a session gives `401 not_logged_in`. A WebSocket handshake without a session or
-with a foreign `Origin` is refused with an HTTP `401` or `403` before the upgrade.
+with a foreign `Origin` is refused before the upgrade: `401` without a session, `403` for a foreign
+`Origin`.
 
 ## Login back-off
 

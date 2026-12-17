@@ -16,8 +16,10 @@ from __future__ import annotations
 import json
 import os
 import socket
+import sys
 import tempfile
 import threading
+import time
 import unittest
 
 from tests.contract import harness
@@ -31,6 +33,7 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' 
 
 def load_tests(loader, standard_tests, pattern):
     if "SA_SERVER" not in os.environ:
+        print("contract tests skipped: set SA_SERVER=py or ps", file=sys.stderr)
         return unittest.TestSuite()
     return standard_tests
 
@@ -76,7 +79,38 @@ class LoginTests(ContractCase):
         self.assertEqual(resp.status, 429)
         body = resp.json()
         self.assertEqual(body["error"], "too_many_attempts")
-        self.assertGreater(body["retry_after"], 0)
+        self.assertEqual(body["retry_after"], 30)
+
+    # The global fallback (more than 30 failures across all addresses in 15 minutes makes every
+    # attempt wait at least 60 s) is not covered here: it is too slow for a contract run. The unit
+    # tests of LoginLimiter cover it.
+
+    def test_right_password_429_during_wait(self):
+        running = self.start()
+        client = running.client()
+        for _ in range(5):
+            self.assertEqual(client.login("wrong").status, 401)
+        self.assertEqual(client.login("wrong").status, 429)
+        resp = client.login()
+        self.assertEqual(resp.status, 429)
+        self.assertEqual(resp.json()["error"], "too_many_attempts")
+
+    def test_success_resets_count(self):
+        running = self.start()
+        client = running.client()
+        for _ in range(4):
+            self.assertEqual(client.login("wrong").status, 401)
+        self.assertEqual(client.login().status, 200)
+        for _ in range(5):
+            self.assertEqual(client.login("wrong").status, 401)
+
+    def test_login_requires_origin_and_header(self):
+        running = self.start()
+        client = running.client()
+        for kwargs in ({"xsa": False}, {"origin": "https://evil.example"}, {"origin": None}):
+            resp = client.post("/api/login", {"password": running.password}, **kwargs)
+            self.assertEqual((kwargs, resp.status), (kwargs, 403))
+            self.assertEqual(resp.json()["error"], "bad_origin")
 
     def test_parallel_wrong_logins_hold_backoff(self):
         running = self.start()
@@ -110,6 +144,12 @@ class SessionAndOriginTests(ContractCase):
     def test_post_without_origin_403(self):
         _, client = self.logged_in()
         resp = client.post("/api/keepalive", origin=None)
+        self.assertEqual(resp.status, 403)
+        self.assertEqual(resp.json()["error"], "bad_origin")
+
+    def test_post_with_foreign_origin_403(self):
+        _, client = self.logged_in()
+        resp = client.post("/api/keepalive", origin="https://evil.example")
         self.assertEqual(resp.status, 403)
         self.assertEqual(resp.json()["error"], "bad_origin")
 
@@ -193,6 +233,12 @@ class DataTests(ContractCase):
         self.assertEqual(ws.status, 101)
         self.assert_stats(json.loads(ws.recv_text(3.0)))
 
+    def test_ws_refused_with_foreign_origin(self):
+        running, client = self.logged_in()
+        ws = running.ws("/ws/stats", client=client, origin="https://evil.example")
+        self.addCleanup(ws.close)
+        self.assertEqual(ws.status, 403)
+
     def test_ws_refused_without_session(self):
         running = self.start()
         ws = running.ws("/ws/stats")
@@ -205,6 +251,14 @@ class StopTests(ContractCase):
         running, _ = self.logged_in(IDLE_TIMEOUT_MINUTES=0.1)
         self.assertIsNotNone(running.wait_exit(10), "server still running after idle timeout")
         self.assertIn("SimpleAdmin stopped.", running.output())
+
+    def test_http_request_counts_as_activity(self):  # SLOW (about 16 s)
+        running, client = self.logged_in(IDLE_TIMEOUT_MINUTES=0.1)
+        for _ in range(3):
+            time.sleep(3)
+            self.assertEqual(client.get("/api/stats").status, 200)
+            self.assertTrue(running.alive(), "server stopped while requests kept arriving")
+        self.assertIsNotNone(running.wait_exit(10), "server did not stop after the requests ended")
 
     def test_ws_does_not_count_as_activity(self):  # SLOW (about 6 s)
         running, client = self.logged_in(IDLE_TIMEOUT_MINUTES=0.1)
