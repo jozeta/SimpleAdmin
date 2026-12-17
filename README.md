@@ -133,8 +133,8 @@ Screenshots will be added here, in a grid with captions, once there is a UI.
 
 ## Development
 
-The two single files are built from shared sources: `src/ui/` (the web app), `src/server.py`,
-`src/server.ps1` and `src/server_core.cs`. `build.py` embeds the UI into both and writes `dist/`. See
+The two single files are built from shared sources: `src/ui/` (the web app), `src/py/`,
+`src/ps/` and `src/cs/`. `build.py` embeds the UI into both and writes `dist/`. See
 [CLAUDE.md](CLAUDE.md) for the layout and commands, and the
 [design document](docs/superpowers/specs/2026-12-17-simpleadmin-design.md) for the full design.
 

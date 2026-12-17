@@ -106,9 +106,9 @@ it will remove scripting runtimes) and PowerShell (needs an install).
 ```
 src/
   ui/            index.html, app.js (+ modules), app.css, icons/  (the one web app)
-  server.py      macOS/Linux backend (stdlib only)
-  server.ps1     Windows backend
-  server_core.cs C# for the Windows backend, compiled at run time with Add-Type (see below)
+  py/NN-*.py     macOS/Linux backend (stdlib only), numbered parts joined in order by build.py
+  ps/NN-*.ps1    Windows backend
+  cs/NN-*.cs     C# for the Windows backend, compiled at run time with Add-Type (see below)
 vendor/
   lada-glass/2.5.0/   Låda Glass, copied from tools/design
   xterm-<version>/    xterm.js + fit add-on (terminal emulator in the browser)
