@@ -1,0 +1,16 @@
+{
+  "name": "simpleadmin-dev",
+  "private": true,
+  "type": "module",
+  "description": "Development tools for SimpleAdmin (lint and browser tests). Never shipped.",
+  "license": "MIT",
+  "scripts": {
+    "lint": "eslint src/ui",
+    "test:ui": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "eslint": "^10.17.0",
+    "eslint-plugin-no-unsanitized": "^4.1.5"
+  }
+}

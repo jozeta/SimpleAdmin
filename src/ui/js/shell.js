@@ -1,0 +1,283 @@
+// The signed-in app: sidebar (bottom bar on phones), the current section, and the footer with the
+// version, hostname, privilege badge, Log out and Stop SimpleAdmin.
+//   startShell(root, {onLoggedOut(notice?), onStopped()})
+// The shell owns the one /ws/stats stream: it keeps the last 150 frames for the dashboard, feeds
+// the idle countdown, and when the socket closes without a logout it asks /api/session whether the
+// server is gone (stopped) or the session ended (back to login).
+import { request, openStats, onActivity, ApiError } from "./api.js";
+import { h, icon, state } from "./dom.js";
+import { mark } from "./graphics.js";
+import { startIdleWatch } from "./idle.js";
+import { mountDashboard } from "./dashboard.js";
+
+export const HISTORY = 150;   // 5 minutes at one frame every 2 s
+
+const SECTIONS = [
+  { id: "dashboard", label: "Dashboard", icon: "overview" },
+  { id: "files", label: "Files", icon: "folder", feature: "files",
+    text: "Browse, upload and download files, and edit text files, all inside the folder SimpleAdmin is allowed to use." },
+  { id: "processes", label: "Processes", icon: "activity", feature: "processes",
+    text: "See what's running, sorted by CPU or memory, and end a process that misbehaves." },
+  { id: "terminal", label: "Terminal", icon: "terminal", feature: "terminal",
+    text: "A real shell on this computer, right in the browser." },
+  { id: "services", label: "Services", icon: "service", feature: "services",
+    text: "Start, stop and restart system services, and see whether each one is running." },
+  { id: "logs", label: "Logs", icon: "file", feature: "logs",
+    text: "Read and follow the system logs, with search." },
+  { id: "updates", label: "Updates", icon: "download", feature: "updates",
+    text: "See which updates are waiting and install them." },
+  { id: "power", label: "Power", icon: "power", feature: "power",
+    text: "Restart or shut down this computer." },
+];
+
+const RECONNECT_TRIES = 3;
+
+export async function startShell(root, { onLoggedOut, onStopped }) {
+  let system = null;
+  let stream = null;
+  let idle = null;
+  let ended = false;            // logged out, stopped or session gone: ignore late socket events
+  let tries = 0;
+  let reconnectTimer = null;
+  let idleEstimate = null;      // {value, at}: seconds left at a moment (performance.now())
+  let view = null;              // the mounted section: {destroy()}
+  const frames = [];
+  const listeners = new Set();
+  const streamState = { error: false };
+
+  // ---- loading and error before the shell exists --------------------------------------------
+  async function load() {
+    root.replaceChildren(h("main", { class: "sa-boot", attrs: { id: "main" } }, [
+      state({ kind: "loading", title: "Loading SimpleAdmin…" }),
+    ]));
+    try {
+      system = await request("GET", "/api/system");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return onLoggedOut();
+      if (err instanceof ApiError && err.code === "network") return end(onStopped);
+      const retry = h("button", { class: "lg-btn", text: "Try again", attrs: { type: "button" }, on: { click: load } });
+      root.replaceChildren(h("main", { class: "sa-boot", attrs: { id: "main" } }, [
+        state({ kind: "error", title: "Couldn't load this computer's details", text: err.message, actions: [retry] }),
+      ]));
+      retry.focus();
+      return undefined;
+    }
+    build();
+    connect();
+    idle = startIdleWatch(idleRemaining, () => request("POST", "/api/keepalive"));
+    return undefined;
+  }
+
+  // ---- the idle estimate --------------------------------------------------------------------
+  function idleRemaining() {
+    if (!idleEstimate || idleEstimate.value === null || idleEstimate.value === undefined) return null;
+    return idleEstimate.value - (performance.now() - idleEstimate.at) / 1000;
+  }
+  onActivity(() => {
+    // Every authenticated request restarts the server's idle timer.
+    if (system && system.idle_timeout_s > 0) idleEstimate = { value: system.idle_timeout_s, at: performance.now() };
+  });
+
+  // ---- the stats stream ---------------------------------------------------------------------
+  function connect() {
+    clearTimeout(reconnectTimer);
+    if (stream) stream.close();
+    stream = openStats(onFrame, onStreamClosed);
+  }
+
+  function onFrame(frame) {
+    tries = 0;
+    if (streamState.error) {
+      streamState.error = false;
+      for (const fn of listeners) fn({ type: "recovered" });
+    }
+    if ("idle_remaining_s" in frame) idleEstimate = { value: frame.idle_remaining_s, at: performance.now() };
+    frames.push(frame);
+    if (frames.length > HISTORY) frames.splice(0, frames.length - HISTORY);
+    for (const fn of listeners) fn({ type: "frame", frame });
+  }
+
+  async function onStreamClosed() {
+    stream = null;
+    if (ended) return;
+    let session;
+    try {
+      session = await request("GET", "/api/session");
+    } catch {
+      return end(onStopped);           // nobody answers: the server has stopped
+    }
+    if (ended) return undefined;
+    if (!session || !session.authenticated) return end(() => onLoggedOut("Your session ended. Log in again to continue."));
+    tries += 1;
+    if (tries <= RECONNECT_TRIES) {
+      reconnectTimer = setTimeout(connect, 1000 * tries);
+    } else {
+      streamState.error = true;
+      for (const fn of listeners) fn({ type: "error" });
+    }
+    return undefined;
+  }
+
+  const statsApi = {
+    frames,
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    get error() { return streamState.error; },
+    retry() {
+      tries = 0;
+      streamState.error = false;
+      connect();
+    },
+  };
+
+  // ---- leaving: logout, stop, session gone --------------------------------------------------
+  function end(next) {
+    if (ended) return undefined;
+    ended = true;
+    clearTimeout(reconnectTimer);
+    if (stream) stream.close();
+    stream = null;
+    if (idle) idle.stop();
+    if (view) view.destroy();
+    onActivity(null);
+    window.removeEventListener("hashchange", route);
+    return next();
+  }
+
+  async function logout(button) {
+    button.disabled = true;
+    try {
+      await request("POST", "/api/logout");
+    } catch (err) {
+      if (err.code === "network") return end(onStopped);
+      if (err.status !== 401) {
+        button.disabled = false;
+        LadaGlass.toast("Couldn't log out", { type: "bad", description: err.message });
+        return undefined;
+      }
+    }
+    return end(() => onLoggedOut("You're logged out."));
+  }
+
+  async function stop(button) {
+    const ok = await LadaGlass.confirm({
+      title: "Stop SimpleAdmin?",
+      body: `SimpleAdmin on ${system.hostname} stops and this page stops working. To use it again, start the script on that computer.`,
+      confirmLabel: "Stop SimpleAdmin",
+      cancelLabel: "Keep running",
+      danger: true,
+    });
+    if (!ok) return undefined;
+    button.disabled = true;
+    try {
+      await request("POST", "/api/stop");
+    } catch (err) {
+      if (err.code !== "network") {
+        button.disabled = false;
+        LadaGlass.toast("Couldn't stop SimpleAdmin", { type: "bad", description: err.message });
+        return undefined;
+      }
+    }
+    return end(onStopped);
+  }
+
+  // ---- layout -------------------------------------------------------------------------------
+  let sectionHost = null;
+  const navLinks = [];
+
+  function visibleSections() {
+    const features = (system && system.features) || {};
+    return SECTIONS.filter((sec) => !sec.feature || features[sec.feature] !== false);
+  }
+
+  function navItem(sec, cls) {
+    const link = h("a", { class: cls, attrs: { href: `#/${sec.id}`, "data-section": sec.id } }, [
+      icon(sec.icon),
+      h("span", { class: "sa-nav-label", text: sec.label }),
+    ]);
+    navLinks.push(link);
+    return link;
+  }
+
+  function build() {
+    const sections = visibleSections();
+    const logoutBtn = h("button", { class: "lg-btn lg-btn-ghost sa-footer-btn", attrs: { type: "button" } }, [icon("logout"), "Log out"]);
+    logoutBtn.addEventListener("click", () => logout(logoutBtn));
+    const stopBtn = h("button", { class: "lg-btn lg-btn-danger sa-footer-btn", attrs: { type: "button" } }, [icon("power"), "Stop SimpleAdmin"]);
+    stopBtn.addEventListener("click", () => stop(stopBtn));
+
+    sectionHost = h("div", { class: "sa-section" });
+    const sidebar = h("aside", { class: "lg-sidebar sa-sidebar" }, [
+      h("div", { class: "lg-brand sa-brand" }, [h("span", { class: "lg-mark sa-mark" }, [mark()]), h("span", { text: "SimpleAdmin" })]),
+      h("nav", { class: "lg-nav sa-nav", attrs: { "aria-label": "Sections" } }, sections.map((sec) => navItem(sec, "sa-nav-link"))),
+    ]);
+    const tabbar = h("nav", { class: "sa-tabbar", attrs: { "aria-label": "Sections" } },
+      sections.map((sec) => navItem(sec, "sa-tab")));
+    const footer = h("footer", { class: "sa-footer" }, [
+      h("div", { class: "sa-footer-info" }, [
+        h("span", { class: "sa-footer-item", text: `Version ${system.version}` }),
+        h("span", { class: "sa-footer-item sa-footer-host" }, [mark(), h("span", { text: system.hostname })]),
+        system.elevated
+          ? h("span", { class: "lg-badge lg-badge-warn sa-role", text: "Administrator" })
+          : h("span", { class: "lg-badge sa-role", text: "Standard user" }),
+      ]),
+      h("div", { class: "sa-footer-actions" }, [logoutBtn, stopBtn]),
+    ]);
+    const main = h("main", { class: "sa-main", attrs: { id: "main", tabindex: "-1" } }, [sectionHost]);
+    const skip = h("a", { class: "sa-skip lg-btn", text: "Skip to content", attrs: { href: "#main" } });
+    skip.addEventListener("click", (event) => {
+      event.preventDefault();
+      main.focus();
+    });
+    root.replaceChildren(
+      skip,
+      h("div", { class: "sa-app" }, [sidebar, h("div", { class: "sa-content" }, [main, footer])]),
+      tabbar,
+    );
+    window.addEventListener("hashchange", route);
+    route();
+  }
+
+  function current() {
+    const id = (location.hash.match(/^#\/([a-z]+)$/) || [])[1];
+    return visibleSections().find((sec) => sec.id === id) || SECTIONS[0];
+  }
+
+  function route(event) {
+    const sec = current();
+    for (const link of navLinks) {
+      if (link.dataset.section === sec.id) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+    if (view) view.destroy();
+    view = null;
+    document.title = `${sec.label} – SimpleAdmin`;
+    const page = h("div", { class: "sa-page" });
+    sectionHost.replaceChildren(page);
+    // Section transition: restart the entrance animation on each change (none under reduced motion).
+    sectionHost.classList.remove("sa-enter");
+    void sectionHost.offsetWidth;
+    sectionHost.classList.add("sa-enter");
+    if (sec.id === "dashboard") {
+      view = mountDashboard(page, { system, stats: statsApi });
+    } else {
+      page.append(
+        h("header", { class: "sa-page-head" }, [h("h1", { class: "sa-page-title", text: sec.label })]),
+        h("section", { class: "lg-card sa-later" }, [
+          state({ kind: "empty", iconName: sec.icon, title: "Coming in a later version", text: sec.text }),
+        ]),
+      );
+    }
+    if (event) {
+      const heading = page.querySelector("h1");
+      if (heading) {
+        heading.setAttribute("tabindex", "-1");
+        heading.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  await load();
+}

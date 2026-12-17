@@ -1,15 +1,26 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-accent="fjord" data-accent-2="frost-cyan">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="referrer" content="no-referrer">
 <title>SimpleAdmin</title>
+<link rel="icon" href="/assets/icons/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/assets/vendor/lada-glass/2.5.0/lada-glass.css">
+<link rel="stylesheet" href="/assets/app.css">
+<script src="/assets/vendor/lada-glass/2.5.0/lada-glass.js" defer></script>
+<script type="module" src="/assets/js/main.js"></script>
 </head>
-<body>
-<main>
-<h1>SimpleAdmin</h1>
-<p>The interface is not built yet.</p>
+<body class="lg lg-backdrop">
+<div id="app" class="sa-root">
+<main id="main" class="sa-boot">
+<div class="lg-state lg-state-loading" role="status" aria-live="polite">
+<span class="lg-state-icon"><span class="lg-spinner" aria-hidden="true"></span></span>
+<p class="lg-state-title">Loading SimpleAdmin…</p>
+</div>
 </main>
+</div>
+<noscript><p class="sa-noscript">SimpleAdmin needs JavaScript. Turn it on for this page, then reload.</p></noscript>
 </body>
 </html>

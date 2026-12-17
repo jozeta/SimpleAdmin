@@ -1,0 +1,60 @@
+// Playwright fixtures: `server` starts a configured SimpleAdmin (the Python build) for one test
+// through the contract harness and stops it afterwards; `serverSettings` overrides its settings
+// (test.use({ serverSettings: { IDLE_TIMEOUT_MINUTES: 2.1 } })). `cspErrors` collects console
+// messages about Content Security Policy or Trusted Types violations.
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+import { test as base, expect } from "@playwright/test";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+function startServer(settings) {
+  const args = ["-m", "tests.contract.harness", "serve", "--kind", process.env.SA_SERVER || "py"];
+  for (const [key, value] of Object.entries(settings || {})) args.push("--set", `${key}=${JSON.stringify(value)}`);
+  const proc = spawn("python3", args, { cwd: ROOT, stdio: ["pipe", "pipe", "pipe"] });
+  return new Promise((resolve, reject) => {
+    let out = "", err = "";
+    const timer = setTimeout(() => { proc.kill(); reject(new Error(`server did not start\n${err}`)); }, 30_000);
+    proc.stderr.on("data", (d) => { err += d; });
+    proc.stdout.on("data", (d) => {
+      out += d;
+      const line = out.split("\n").find((l) => l.startsWith("{"));
+      if (!line) return;
+      clearTimeout(timer);
+      const info = JSON.parse(line);
+      resolve({ ...info, stop: () => new Promise((done) => {
+        if (proc.exitCode !== null) return done();
+        proc.once("exit", () => done());
+        proc.stdin.end();          // the harness stops the server when stdin closes
+      }) });
+    });
+    proc.once("exit", (code) => { clearTimeout(timer); reject(new Error(`harness exited (${code})\n${err}`)); });
+  });
+}
+
+export const test = base.extend({
+  serverSettings: [{}, { option: true }],
+  server: async ({ serverSettings }, use) => {
+    const server = await startServer(serverSettings);
+    await use(server);
+    await server.stop();
+  },
+  cspErrors: async ({ page }, use) => {
+    const errors = [];
+    page.on("console", (msg) => {
+      if (/Content Security Policy|Trusted Type|Refused to/i.test(msg.text())) errors.push(msg.text());
+    });
+    page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+    await use(errors);
+  },
+});
+
+export async function login(page, server) {
+  await page.goto(server.base_url + "/");
+  await page.getByLabel("Password").fill(server.password);
+  await page.getByRole("button", { name: "Log in" }).click();
+  await expect(page.getByRole("heading", { name: "Dashboard", level: 1 })).toBeVisible();
+}
+
+export { expect };
