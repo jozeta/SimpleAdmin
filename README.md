@@ -1,32 +1,142 @@
 # SimpleAdmin
 
-Simple web admin interface for a Computer or Server
+A web admin interface for one computer or server, in **one file you copy to the machine and run**.
+Start it when you need it, open the address it prints from a phone, tablet or laptop on the same
+local network, and stop it when you're done. It needs no installation, packages or service.
 
-**Version:** 0.1.0 · **Status:** early development. Started 2026-12-17.
+- **macOS and Linux:** `simpleadmin.py` (Python 3.9 or newer, standard library only)
+- **Windows:** `simpleadmin.ps1` (the built-in Windows PowerShell 5.1)
+
+**Version:** 0.1.0 · **Status:** early development. The design is agreed, and the app isn't
+usable yet. Everything below describes what version 1.0 will do. The [milestones](#roadmap) show what
+exists so far.
 
 ## What's new
 
 ### 0.1.0
 
-- Project created. Older versions are listed in [CHANGELOG.md](CHANGELOG.md).
+- Project created, and the design for version 1.0 agreed
+  ([design document](docs/superpowers/specs/2026-12-17-simpleadmin-design.md)).
+
+Older versions are listed in [CHANGELOG.md](CHANGELOG.md).
+
+## Who it's for
+
+SimpleAdmin is for anyone who looks after a machine (a home server, a lab box, a family PC, a
+small office server) and sometimes wants to manage it from another device without setting up a full
+admin panel such as Cockpit, Webmin or Windows Admin Center. Those tools are installed services and
+work on one operating system. SimpleAdmin is one file that works the same on Windows, macOS and
+Linux, and runs only while you need it.
+
+## Features (planned for 1.0)
+
+| Area | What you can do |
+|---|---|
+| Dashboard | Live CPU, memory and disk graphs, plus uptime, hostname, OS and IP addresses |
+| Files | Browse, upload (drag and drop), download, new folder, rename, delete |
+| Editor | Open and save text files (UTF-8, up to 1 MB) in the browser |
+| Processes | Sortable, searchable list; end a process; start a command |
+| Terminal | A real terminal (bash/zsh, or PowerShell on Windows) with colours and full-screen programs |
+| Services | List services and start, stop or restart them (systemd, launchd, Windows services) |
+| Logs | Read system logs with a filter, a time range and live follow |
+| Updates | See pending OS and package updates and apply all or some of them |
+| Power | Restart or shut down the machine |
+
+The UI is built on the Låda Glass design system. It has dark and light themes, works on phones,
+tablets and desktops, and respects reduced-motion settings.
 
 ## Installation
 
+There is nothing to install. Copy the one file for your system to the machine:
+
+- macOS / Linux: `dist/simpleadmin.py`
+- Windows: `dist/simpleadmin.ps1`
+
+The same files will also be attached to each GitHub release. On a fresh Mac, the first run of
+`python3` asks to install Apple's Command Line Tools; that is the only exception to "nothing to
+install".
+
+### Supported systems
+
+- Linux with Python 3.9+: current Debian, Ubuntu 22.04+, Fedora, RHEL/Rocky 9, Arch, openSUSE
+- macOS with the Command Line Tools (Python 3.9+)
+- Windows 10 1809+ / Windows Server 2019+ (Windows PowerShell 5.1; PowerShell 7 also works)
+
+## Running it
+
+macOS / Linux:
+
 ```sh
-(add how to run the project here)
+python3 simpleadmin.py          # or: sudo python3 simpleadmin.py, for admin features
 ```
+
+Windows (in PowerShell; "Run as administrator" for admin features):
+
+```powershell
+Unblock-File .\simpleadmin.ps1   # once, for a downloaded copy
+powershell -ExecutionPolicy Bypass -File .\simpleadmin.ps1
+```
+
+It prints the address to open (for example `https://192.168.1.20:8443`) and the certificate
+fingerprint. Stop it with Ctrl+C, with the Stop button in the UI, or let the idle timeout stop it.
 
 ## Configuration
 
-(Every setting, what it does and its default, once there are any.)
+All settings are at the top of the file, in a clearly marked block. Edit them in any text editor.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `PASSWORD` | `""` (empty) | The login password, in plain text. You choose it; there are no rules. An empty password prints a warning. |
+| `PORT` | `8443` | The port to listen on |
+| `BIND` | `"0.0.0.0"` | The address to listen on |
+| `HTTPS` | `true` | Serve over HTTPS with a self-signed certificate made on first run. If it can't make one, it refuses to start rather than falling back to HTTP. |
+| `FILE_ROOT` | your home folder | Where the file browser starts; it can't go above this folder |
+| `IDLE_TIMEOUT_MINUTES` | `30` | Stop after this long with no activity; `0` means never |
+| `ALLOWED_NETWORKS` | `["private"]` | Who may connect: `private` means this machine and private LAN addresses; or list CIDRs |
+| `SHELL` | `""` | The terminal's shell; empty means your login shell, or PowerShell on Windows |
+| `FEATURES` | all on | Turn off individual areas, such as the terminal or power |
+| `STATE_DIR` | `~/.simpleadmin` or `%LOCALAPPDATA%\SimpleAdmin` | Where the generated certificate is kept |
 
 ## How to
 
-(A short how-to for each main task, once the app does something.)
+- **Get in from your phone:** start SimpleAdmin, open the printed address on the phone, accept the
+  certificate warning once (compare the fingerprint with the console), and log in.
+- **Use admin features:** shutdown, restart, other users' processes, most services and updates need
+  admin or root. Start SimpleAdmin with `sudo` or as administrator; the UI shows whether it runs
+  elevated and explains when an action needs it.
+- **Reach it through the Windows firewall:** run it as administrator. It then adds a temporary
+  firewall rule for its port and removes it when it stops.
+- **Keep it running while you watch:** open graphs and log follow don't count as activity. Two
+  minutes before the idle timeout, the UI shows a countdown with a "Keep running" button.
 
-## Tests
+## Security
 
-(add how to test the project here)
+Anyone who logs in controls the machine with the rights of the user who started SimpleAdmin. It is
+built for the local network only. It refuses connections from outside private address ranges, uses
+HTTPS by default, slows down repeated failed logins, and asks for confirmation before destructive
+actions. Don't expose it to the internet. See [SECURITY.md](SECURITY.md) for how to report a
+problem.
+
+## Roadmap
+
+1. **0.2 Foundation:** both servers, config block, network allow-list, HTTPS, login, idle timeout,
+   dashboard
+2. **0.3 Files and processes**, including the editor
+3. **0.4 Terminal**
+4. **0.5 Services and logs**
+5. **0.6 Updates and power**
+6. **1.0** Polish, accessibility and security review, screenshots
+
+## Screenshots
+
+Screenshots will be added here, in a grid with captions, once there is a UI.
+
+## Development
+
+The two single files are built from shared sources: `src/ui/` (the web app), `src/server.py`,
+`src/server.ps1` and `src/server_core.cs`. `build.py` embeds the UI into both and writes `dist/`. See
+[CLAUDE.md](CLAUDE.md) for the layout and commands, and the
+[design document](docs/superpowers/specs/2026-12-17-simpleadmin-design.md) for the full design.
 
 ## License
 
