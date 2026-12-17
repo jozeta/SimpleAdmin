@@ -1,5 +1,5 @@
 // The dashboard: a system card, three stat tiles (CPU, memory, the fullest disk) and three live
-// line charts over the last 5 minutes (CPU %, memory %, one series per disk %).
+// line charts over the last 5 minutes (CPU %, memory %, GPU %).
 //   mountDashboard(page, {system, stats}) -> {destroy()}
 // stats is the shell's stream: {frames, subscribe(fn), error, retry()}; fn gets {type: "frame" |
 // "error" | "recovered"}. Data only ever goes in as text (LadaGlass.number and chart labels use
@@ -109,10 +109,10 @@ export function mountDashboard(page, { system, stats }) {
   const charts = {
     cpu: chartCard("CPU", "% busy, last 5 minutes", "fjord"),
     mem: chartCard("Memory", "% used, last 5 minutes", "aurora-violet"),
-    disk: chartCard("Disks", "% full, last 5 minutes", "birch-gold", "arctic-teal"),
+    gpu: chartCard("GPU", "% busy, last 5 minutes", "arctic-teal"),
   };
   const tilesGrid = h("div", { class: "sa-tiles" }, [tiles.cpu.root, tiles.mem.root, tiles.disk.root]);
-  const chartsGrid = h("div", { class: "sa-charts" }, [charts.cpu.card, charts.mem.card, charts.disk.card]);
+  const chartsGrid = h("div", { class: "sa-charts" }, [charts.cpu.card, charts.mem.card, charts.gpu.card]);
   const chartsHost = h("div", { class: "sa-charts-host" }, [chartsGrid]);
   page.append(head, h("div", { class: "sa-top" }, [systemCard, tilesGrid]), chartsHost);
 
@@ -123,11 +123,15 @@ export function mountDashboard(page, { system, stats }) {
     c.chart = LadaGlass.chart.line(c.el, opts);
   }
 
-  function setDiskEmpty(c, empty) {
+  // The GPU card holds an empty state until a frame carries a reading (null = can't be read).
+  function setGpuEmpty(c, empty) {
     if (empty && !c.emptyState) {
       if (c.chart) c.chart.destroy();
       c.chart = null;
-      c.emptyState = state({ kind: "empty", iconName: "disk", title: "No disks found", text: "SimpleAdmin found no mounted disks to measure." });
+      c.emptyState = state({
+        kind: "empty", iconName: "gpu", title: "GPU usage isn't available on this machine",
+        text: "There is no graphics processor SimpleAdmin can read, or reading it needs administrator rights.",
+      });
       c.body.replaceChildren(c.emptyState);
     } else if (!empty && c.emptyState) {
       c.emptyState = null;
@@ -166,21 +170,13 @@ export function mountDashboard(page, { system, stats }) {
     charts.cpu.chart.update({ series: [{ name: "CPU", points: frames.map((f) => [t(f), f.cpu_pct]) }] });
     charts.mem.chart.update({ series: [{ name: "Memory", points: frames.map((f) => [t(f), pct(f.mem && f.mem.used, f.mem && f.mem.total)]) }] });
 
-    // One series per mount, in the order they were first seen, so a disk keeps its colour.
-    const mounts = [];
-    for (const f of frames) for (const d of f.disks || []) if (!mounts.includes(d.mount)) mounts.push(d.mount);
-    setDiskEmpty(charts.disk, !disks.length);
-    if (disks.length) {
-      ensureChart(charts.disk, { label: "Disks full, percent", x, y, series: [] });
-      charts.disk.chart.update({
-        series: mounts.map((m) => ({
-          name: String(m),
-          points: frames.map((f) => {
-            const d = (f.disks || []).find((x) => x.mount === m);
-            return [t(f), d ? pct(d.used, d.total) : null];
-          }),
-        })),
-      });
+    // A frame that couldn't read the GPU (null) is a gap in the line, not a zero.
+    const gpu = (f) => (Number.isFinite(f.gpu_pct) ? f.gpu_pct : null);
+    const anyGpu = frames.some((f) => gpu(f) !== null);
+    setGpuEmpty(charts.gpu, !anyGpu);
+    if (anyGpu) {
+      ensureChart(charts.gpu, { label: "GPU busy, percent", area: true, x, y, series: [] });
+      charts.gpu.chart.update({ series: [{ name: "GPU", points: frames.map((f) => [t(f), gpu(f)]) }] });
     }
 
     uptime.textContent = duration(system.uptime_s + (performance.now() - mountedAt) / 1000);

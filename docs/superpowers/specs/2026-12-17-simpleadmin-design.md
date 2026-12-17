@@ -22,7 +22,8 @@ services for one OS, or bare scripts with little or no login.
 - On-demand use: start, use from another device on the LAN, stop (Ctrl+C, a Stop button in the UI, or
   an idle timeout).
 - Features (v1.0):
-  1. **Dashboard:** live CPU, RAM and disk graphs (last few minutes), plus uptime, hostname, OS,
+  1. **Dashboard:** live CPU, RAM and GPU graphs (last few minutes; GPU per
+     `2026-12-17-gpu-card-design.md`), the fullest disk, plus uptime, hostname, OS,
      IP addresses.
   2. **Files:** browse, upload (drag and drop, several files), download, new folder, rename, delete.
   3. **Editor:** open and save text files in the browser.

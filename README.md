@@ -32,7 +32,7 @@ Linux, and runs only while you need it.
 
 | Area | What you can do |
 |---|---|
-| Dashboard | Live CPU, memory and disk graphs, plus uptime, hostname, OS and IP addresses |
+| Dashboard | Live CPU, memory and GPU graphs, the fullest disk, plus uptime, hostname, OS and IP addresses. GPU usage shows where the system reports it without administrator rights (macOS, AMD and NVIDIA on Linux, Windows) |
 | Files | Browse, upload (drag and drop), download, new folder, rename, delete |
 | Editor | Open and save text files (UTF-8, up to 1 MB) in the browser |
 | Processes | Sortable, searchable list; end a process; start a command |
@@ -132,7 +132,7 @@ problem.
 <table>
   <tr>
     <td width="50%"><img src="docs/screenshots/login-dark-1280.png" alt="Login screen, dark theme, on a computer"><br>Login on a computer (dark theme)</td>
-    <td width="50%"><img src="docs/screenshots/dashboard-light-1280.png" alt="Dashboard with CPU, memory and disk graphs, light theme, on a computer"><br>Live dashboard on a computer (light theme)</td>
+    <td width="50%"><img src="docs/screenshots/dashboard-light-1280.png" alt="Dashboard with CPU, memory and GPU graphs, light theme, on a computer"><br>Live dashboard on a computer (light theme)</td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/dashboard-dark-375.png" alt="Dashboard on a phone, dark theme"><br>Dashboard on a phone (dark theme)</td>

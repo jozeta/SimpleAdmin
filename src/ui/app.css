@@ -31,6 +31,7 @@ body { min-height: 100dvh; }
 .sa-i-cpu { --sa-icon: url("icons/cpu.svg"); }
 .sa-i-memory { --sa-icon: url("icons/memory.svg"); }
 .sa-i-disk { --sa-icon: url("icons/disk.svg"); }
+.sa-i-gpu { --sa-icon: url("icons/gpu.svg"); }
 .sa-i-service { --sa-icon: url("icons/service.svg"); }
 .sa-i-logout { --sa-icon: url("icons/logout.svg"); }
 

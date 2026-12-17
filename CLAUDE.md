@@ -10,7 +10,7 @@ file per platform** that the user copies to the machine and runs on demand:
 - `dist/simpleadmin.py`: macOS and Linux, Python ≥ 3.9, **standard library only**
 - `dist/simpleadmin.ps1`: Windows, built-in Windows PowerShell 5.1 (also runs in PowerShell 7), **no modules**
 
-It serves a web UI to other devices on the local network: dashboard (CPU/RAM/disk graphs), files
+It serves a web UI to other devices on the local network: dashboard (CPU/RAM/GPU graphs, fullest disk), files
 and a text editor, processes, a real terminal, services, logs, updates (view and apply only) and
 power. The full design, with goals, non-goals and every decision, is in
 `docs/superpowers/specs/2026-12-17-simpleadmin-design.md`. Read it before changing behaviour.
