@@ -57,6 +57,16 @@ class TlsTests(unittest.TestCase):
         for bad in ("bad", "trail", "$x", "nope", "[x]"):
             self.assertNotIn(bad, conf)
 
+    def test_scoped_ipv6_with_newline_not_in_config(self):
+        names = sa._names([], ["fe80::1%x\n[evil]", "fe80::2%en0"])
+        self.assertEqual(names, ["IP:fe80::1", "IP:fe80::2"])
+        conf = sa._config(names)
+        self.assertNotIn("evil", conf)
+        self.assertNotIn("%", conf)
+        self.assertNotIn("[evil", conf)
+        # the config itself drops any odd value, whatever reaches it
+        self.assertNotIn("oops", sa._config(["DNS:ok", "DNS:a\n[oops]"]))
+
     def test_failed_openssl_leaves_old_pair(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)

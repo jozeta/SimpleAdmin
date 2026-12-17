@@ -39,6 +39,7 @@ def _fingerprint(pem_path):
     return ":".join(digest[i:i + 2] for i in range(0, len(digest), 2))
 
 
+_CONF_VALUE = re.compile(r"[A-Za-z0-9.:_-]+")
 _HOST_RE = re.compile(r"[A-Za-z0-9._-]+")
 
 
@@ -50,21 +51,24 @@ def _names(hostnames, ips):
             out.add("DNS:" + host)
     for ip in ips:
         try:
-            out.add("IP:" + str(ipaddress.ip_address(ip)))
+            out.add("IP:" + ipaddress.ip_address(str(ip).split("%", 1)[0]).compressed)
         except ValueError:
             pass
     return sorted(out)
 
 
 def _still_valid(meta_path, pem_path, names):
-    """True while the certificate is unexpired, matches cert.json and covers every wanted name."""
+    """The certificate's fingerprint while it is unexpired, matches cert.json and covers every
+    wanted name; otherwise None."""
     try:
         meta = json.loads(meta_path.read_text())
         fresh = time.time() < meta["not_after"] - _RENEW_MARGIN_S
-        return (fresh and set(names) <= set(meta["names"])
-                and _fingerprint(pem_path) == meta["fingerprint"])
+        fingerprint = _fingerprint(pem_path)
+        if fresh and set(names) <= set(meta["names"]) and fingerprint == meta["fingerprint"]:
+            return fingerprint
     except (OSError, ValueError, KeyError, TypeError, ssl.SSLError):
-        return False
+        pass
+    return None
 
 
 def _config(names):
@@ -74,6 +78,8 @@ def _config(names):
     counts = {"DNS": 0, "IP": 0}
     for name in names:
         kind, value = name.split(":", 1)
+        if not _CONF_VALUE.fullmatch(value):
+            continue  # belt and braces: never write anything odd into the config
         counts[kind] += 1
         lines.append("%s.%d = %s" % (kind, counts[kind], value))
     return "\n".join(lines) + "\n"
@@ -91,8 +97,9 @@ def ensure_certificate(state_dir, hostnames, ips):
         raise _fail("the state folder %s is not usable (%s)" % (state_dir, exc)) from exc
     pem_path = state_dir / "server.pem"  # private key first, then certificate; one atomic swap
     meta_path = state_dir / "cert.json"
-    if _still_valid(meta_path, pem_path, names):
-        return CertInfo(pem_path, pem_path, _fingerprint(pem_path))
+    existing = _still_valid(meta_path, pem_path, names)
+    if existing:
+        return CertInfo(pem_path, pem_path, existing)
     openssl = shutil.which("openssl")
     if not openssl:
         raise _fail("openssl was not found")
