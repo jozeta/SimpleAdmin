@@ -174,8 +174,8 @@ def _gpu_drm():
 def _gpu_nvidia():
     # nvidia-smi wakes a sleeping card (e.g. a laptop's discrete GPU): when every NVIDIA device
     # is runtime-suspended, it is idle and not asked.
-    # nvidia-smi asks every card unless told which, so with any card asleep it is given the
-    # PCI bus IDs of the awake ones only (-i takes a comma-separated list).
+    # nvidia-smi asks every card unless told which, so with any card asleep each awake card is
+    # asked alone (-i with one PCI bus ID, which every version accepts) and the busiest kept.
     statuses = sorted(glob.glob(NVIDIA_PCI_GLOB))
     awake = [os.path.basename(os.path.dirname(os.path.dirname(p)))
              for p in statuses if not _runtime_suspended(p)]
@@ -183,8 +183,18 @@ def _gpu_nvidia():
         return 0.0
     cmd = [NVIDIA_SMI, "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]
     if len(awake) < len(statuses):
-        cmd += ["-i", ",".join(awake)]
+        value = _busiest_or_none(parse_nvidia_smi(_run(cmd + ["-i", bus], timeout=NVIDIA_TIMEOUT_S))
+                                 for bus in awake)
+        if value is not None:
+            return value
+        # None of the IDs answered (e.g. a container that sees only some of the host's cards):
+        # ask plainly; nvidia-smi can't wake a card it can't see.
     return parse_nvidia_smi(_run(cmd, timeout=NVIDIA_TIMEOUT_S))
+
+
+def _busiest_or_none(values):
+    good = [v for v in values if v is not None]
+    return max(good) if good else None
 
 
 def gpu_sources():

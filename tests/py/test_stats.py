@@ -203,19 +203,38 @@ class GpuTests(unittest.TestCase):
         self.assertEqual(srv.sample_stats()["gpu_pct"], 12.0)
         self.assertEqual(held, [False])
 
-    def test_nvidia_asks_only_awake_cards(self):
+    def _nvidia_cards(self, tmp, cards):
+        for bus, status in cards:
+            (Path(tmp) / bus / "power").mkdir(parents=True)
+            (Path(tmp) / bus / "power" / "runtime_status").write_text(status + "\n")
+        return str(Path(tmp) / "*" / "power" / "runtime_status")
+
+    def test_nvidia_asks_each_awake_card_alone(self):
+        cards = (("0000:01:00.0", "unsupported"), ("0000:02:00.0", "suspended"),
+                 ("0000:03:00.0", "active"))
+        answers = {"0000:01:00.0": "40\n", "0000:03:00.0": "75\n"}
         with tempfile.TemporaryDirectory() as tmp:
-            for bus, status in (("0000:01:00.0", "unsupported"), ("0000:02:00.0", "suspended")):
-                (Path(tmp) / bus / "power").mkdir(parents=True)
-                (Path(tmp) / bus / "power" / "runtime_status").write_text(status + "\n")
-            pattern = str(Path(tmp) / "*" / "power" / "runtime_status")
+            pattern = self._nvidia_cards(tmp, cards)
             with mock.patch.object(sa, "NVIDIA_PCI_GLOB", pattern), \
-                    mock.patch.object(sa, "_run", return_value="40\n") as run:
-                self.assertEqual(sa._gpu_nvidia(), 40.0)
-            cmd = run.call_args[0][0]
-            self.assertIn("-i", cmd)
-            # Only the awake card is asked; the sleeping one is left alone.
-            self.assertEqual(cmd[cmd.index("-i") + 1], "0000:01:00.0")
+                    mock.patch.object(sa, "_run",
+                                      side_effect=lambda cmd, timeout: answers[cmd[-1]]) as run:
+                self.assertEqual(sa._gpu_nvidia(), 75.0)
+        # One card per call (older nvidia-smi takes one -i id); the sleeping card is never asked.
+        asked = [c.args[0][-1] for c in run.call_args_list]
+        self.assertEqual(asked, ["0000:01:00.0", "0000:03:00.0"])
+        self.assertTrue(all(c.args[0][-2] == "-i" for c in run.call_args_list))
+
+    def test_nvidia_falls_back_when_ids_are_not_visible(self):
+        # In a container sysfs lists host cards nvidia-smi can't see: ask plainly instead.
+        def fake(cmd, timeout):
+            return "No devices were found\n" if "-i" in cmd else "33\n"
+
+        cards = (("0000:01:00.0", "active"), ("0000:02:00.0", "suspended"))
+        with tempfile.TemporaryDirectory() as tmp:
+            pattern = self._nvidia_cards(tmp, cards)
+            with mock.patch.object(sa, "NVIDIA_PCI_GLOB", pattern), \
+                    mock.patch.object(sa, "_run", side_effect=fake):
+                self.assertEqual(sa._gpu_nvidia(), 33.0)
 
     def test_nvidia_not_woken_when_suspended(self):
         with tempfile.TemporaryDirectory() as tmp:
