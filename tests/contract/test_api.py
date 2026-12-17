@@ -355,7 +355,10 @@ class ConnectionLimitTests(ContractCase):
         self.assertLess(closed_after, 20)
 
     def test_connection_burst_not_reset(self):
-        # A browser opens several connections at once; a short listen backlog resets them.
+        # A browser opens several connections at once; a short listen backlog (socketserver's
+        # default of 5) resets them. Each burst stays well under the 128 backlog, and the pause
+        # lets the accept loop drain, so the test checks the backlog, not flood throughput
+        # (back-to-back bursts of 300 overflow any backlog on a loaded machine).
         running = self.start()
         resets = 0
         for _ in range(5):
@@ -367,6 +370,7 @@ class ConnectionLimitTests(ContractCase):
                     resets += 1
             for sock in held:
                 sock.close()
+            time.sleep(0.3)
         self.assertEqual(resets, 0, "connections were reset while connecting")
 
     def test_connection_cap(self):
