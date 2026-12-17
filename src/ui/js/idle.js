@@ -57,7 +57,7 @@ export function startIdleWatch(getRemaining, onKeepRunning) {
     button.disabled = true;
     try {
       await onKeepRunning();
-      hide();
+      hide();   // a no-op when onKeepRunning already ended the watch (e.g. the session had ended)
     } catch {
       if (button) {
         button.disabled = false;

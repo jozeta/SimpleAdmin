@@ -81,14 +81,20 @@ def parse_mounts_linux(text):
 
 
 def parse_mounts_macos(text):
-    """Mount points from ``mount``: /, the Data volume and anything under /Volumes."""
+    """Mount points from ``mount``: /, the Data volume and the visible volumes under /Volumes.
+
+    Volumes flagged ``nobrowse`` (Recovery, Preboot, ...) are hidden system volumes and skipped;
+    / and the Data volume always stay (Data carries ``nobrowse`` too).
+    """
     out = []
     for line in text.splitlines():
-        m = re.match(r".+? on (.+) \(", line)
+        m = re.match(r".+? on (.+) \((.*)\)\s*$", line)
         if not m:
             continue
         mount = m.group(1)
-        if (mount in ("/", MACOS_DATA) or mount.startswith("/Volumes/")) and mount not in out:
+        flags = [f.strip() for f in m.group(2).split(",")]
+        visible = mount.startswith("/Volumes/") and "nobrowse" not in flags
+        if (mount in ("/", MACOS_DATA) or visible) and mount not in out:
             out.append(mount)
     return out
 

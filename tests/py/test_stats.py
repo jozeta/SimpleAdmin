@@ -32,6 +32,7 @@ class ParsingTests(unittest.TestCase):
                          ["/", "/home", "/boot/efi", "/mnt/remote"])
 
     def test_macos_mounts(self):
+        # /Volumes/Recovery is nobrowse (a hidden system volume) and is skipped; Data stays.
         self.assertEqual(sa.parse_mounts_macos(fx("mount_macos.txt")),
                          ["/", "/System/Volumes/Data", "/Volumes/Backup Disk"])
 

@@ -25,8 +25,10 @@ function startServer(settings) {
       const info = JSON.parse(line);
       resolve({ ...info, stop: () => new Promise((done) => {
         if (proc.exitCode !== null) return done();
-        proc.once("exit", () => done());
-        proc.stdin.end();          // the harness stops the server when stdin closes
+        // The harness stops the server when stdin closes; kill it if it hasn't exited 5 s later.
+        const killer = setTimeout(() => proc.kill("SIGKILL"), 5000);
+        proc.once("exit", () => { clearTimeout(killer); done(); });
+        proc.stdin.end();
       }) });
     });
     proc.once("exit", (code) => { clearTimeout(timer); reject(new Error(`harness exited (${code})\n${err}`)); });
@@ -43,7 +45,7 @@ export const test = base.extend({
   cspErrors: async ({ page }, use) => {
     const errors = [];
     page.on("console", (msg) => {
-      if (/Content Security Policy|Trusted Type|Refused to/i.test(msg.text())) errors.push(msg.text());
+      if (/Content Security Policy|Trusted ?Type|TrustedHTML|TrustedScript|Refused to/i.test(msg.text())) errors.push(msg.text());
     });
     page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
     await use(errors);

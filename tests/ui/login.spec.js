@@ -7,12 +7,14 @@ test("login with wrong password shows error text", async ({ page, server }) => {
   const alert = page.getByRole("alert");
   await expect(alert).toContainText("Wrong password");
   await expect(page.getByLabel("Password")).toBeFocused();
+  await expect(page.getByLabel("Password")).toHaveValue("");
   await expect(page.getByRole("heading", { name: "Dashboard" })).toHaveCount(0);
 });
 
 test("no console CSP violations", async ({ page, server, cspErrors }) => {
   await login(page, server);
-  await expect(page.locator(".sa-chart[data-lg-empty], .sa-chart svg path.lg-chart-line, .sa-chart circle.lg-chart-marker").first()).toBeAttached();
+  // Wait for a chart that has drawn data (two frames make a line), not an empty one.
+  await expect(page.locator(".sa-chart:not([data-lg-empty]) path.lg-chart-line").first()).toBeAttached({ timeout: 6000 });
   await page.getByRole("link", { name: "Files" }).first().click();
   await expect(page.getByText("Coming in a later version")).toBeVisible();
   await page.getByRole("link", { name: "Dashboard" }).first().click();
@@ -33,4 +35,30 @@ test("no horizontal scroll at 375 px", async ({ page, server }) => {
   // The bottom bar replaces the sidebar on phones.
   await expect(page.locator(".sa-tabbar")).toBeVisible();
   await expect(page.locator(".sa-sidebar")).toBeHidden();
+});
+
+test("bottom bar fits all 8 sections at 375 px", async ({ page, server }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await login(page, server);
+  const tabs = page.locator(".sa-tabbar a");
+  await expect(tabs).toHaveCount(8);
+  for (let i = 0; i < 8; i++) {
+    const tab = tabs.nth(i);
+    await expect(tab).toBeVisible();
+    await expect(tab).toHaveAttribute("aria-label", /\w/);
+    const box = await tab.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(375);
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+  }
+  const bar = page.locator(".sa-tabbar");
+  expect(await bar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  // Only the active section shows its text label.
+  const labels = page.locator(".sa-tabbar .sa-nav-label");
+  await expect(labels.filter({ visible: true })).toHaveCount(1);
+  await expect(page.locator('.sa-tabbar a[aria-current="page"] .sa-nav-label')).toBeVisible();
+  await page.getByRole("link", { name: "Services" }).last().click();
+  await expect(page.locator('.sa-tabbar a[aria-current="page"]')).toHaveAttribute("aria-label", "Services");
+  await expect(labels.filter({ visible: true })).toHaveCount(1);
 });

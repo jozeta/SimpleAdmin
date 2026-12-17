@@ -107,7 +107,7 @@ body { min-height: 100dvh; }
 .sa-footer-item { display: inline-flex; align-items: center; gap: var(--lg-space-xs); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .sa-footer-host .sa-mark-svg { width: 14px; height: 14px; }
 .sa-footer-actions { display: flex; flex-wrap: wrap; gap: var(--lg-space-s); }
-.sa-footer-btn { min-height: 36px; }
+.sa-footer-btn { min-height: var(--lg-touch); }
 
 @media (max-width: 767.98px) {
   .sa-app { grid-template-columns: minmax(0, 1fr); padding: max(var(--lg-space-s), env(safe-area-inset-top)) max(var(--lg-space-s), env(safe-area-inset-right))
@@ -116,7 +116,6 @@ body { min-height: 100dvh; }
   .sa-content { min-height: 0; }
   .sa-footer { flex-direction: column; align-items: stretch; }
   .sa-footer-actions { display: grid; grid-template-columns: 1fr 1fr; }
-  .sa-footer-btn { min-height: var(--lg-touch); }
   /* The bottom bar: every section, scrolling sideways inside the bar (never the page). */
   .sa-tabbar { position: fixed; z-index: 50; inset: auto 0 0 0; display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none;
                scroll-snap-type: x proximity; overscroll-behavior-x: contain;
@@ -131,6 +130,16 @@ body { min-height: 100dvh; }
   .sa-tab[aria-current="page"] { color: var(--lg-text); background: color-mix(in srgb, var(--lg-accent) 14%, transparent); }
   .sa-tab[aria-current="page"] .sa-i { color: var(--lg-accent); transform: translateY(-1px); }
   .sa-tab:focus-visible { outline-offset: -2px; }
+}
+
+/* Narrow phones: all 8 sections fit without scrolling as 44 px icon buttons (named by aria-label);
+   only the active one shows its text, in the room the others leave. */
+@media (max-width: 479.98px) {
+  .sa-tabbar { gap: 0; overflow-x: hidden; scroll-snap-type: none; padding-left: max(4px, env(safe-area-inset-left)); padding-right: max(4px, env(safe-area-inset-right)); }
+  .sa-tab { flex: 1 1 44px; min-width: 44px; min-height: 48px; padding: 4px 2px; }
+  .sa-tab:not([aria-current="page"]) .sa-nav-label { display: none; }
+  .sa-tab[aria-current="page"] { flex: 0 1 auto; padding-inline: 6px; }
+  .sa-tab[aria-current="page"] .sa-nav-label { font-size: 10px; white-space: nowrap; }
 }
 
 /* ---- section transition ----------------------------------------------------------------------- */
@@ -200,10 +209,9 @@ body { min-height: 100dvh; }
 .sa-idle-toast .lg-toast-icon { padding-top: 2px; }
 .sa-idle-time { font-variant-numeric: tabular-nums; }
 .sa-idle-actions { display: flex; margin-top: var(--lg-space-s); }
-.sa-idle-actions .lg-btn { min-height: 36px; }
+.sa-idle-actions .lg-btn { min-height: var(--lg-touch); }
 @media (max-width: 767.98px) {
   .sa-idle-toast { bottom: calc(var(--sa-tabbar-h) + var(--lg-space-s) + env(safe-area-inset-bottom)); right: var(--lg-space-s); left: var(--lg-space-s); width: auto; }
-  .sa-idle-actions .lg-btn { min-height: var(--lg-touch); }
 }
 
 /* ---- reduced motion: Låda Glass stops its own; these are ours -------------------------------- */

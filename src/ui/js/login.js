@@ -51,7 +51,7 @@ export function showLogin(root, { version, notice, onLoggedIn }) {
       input.setAttribute("aria-describedby", "sa-login-error");
       button.disabled = false;
       button.textContent = "Log in";
-      input.select();
+      input.value = "";
       input.focus();
     }
   });

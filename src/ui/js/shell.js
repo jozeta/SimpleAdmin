@@ -64,8 +64,21 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     }
     build();
     connect();
-    idle = startIdleWatch(idleRemaining, () => request("POST", "/api/keepalive"));
+    idle = startIdleWatch(idleRemaining, keepRunning);
     return undefined;
+  }
+
+  // "Keep running": a 401 means the session has already ended, so go back to login.
+  async function keepRunning() {
+    try {
+      await request("POST", "/api/keepalive");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        end(() => onLoggedOut("Your session ended. Log in again to continue."));
+        return;
+      }
+      throw err;
+    }
   }
 
   // ---- the idle estimate --------------------------------------------------------------------
@@ -193,7 +206,8 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   }
 
   function navItem(sec, cls) {
-    const link = h("a", { class: cls, attrs: { href: `#/${sec.id}`, "data-section": sec.id } }, [
+    // aria-label: on phones the bottom bar shows only icons (the active tab keeps its text).
+    const link = h("a", { class: cls, attrs: { href: `#/${sec.id}`, "data-section": sec.id, "aria-label": sec.label } }, [
       icon(sec.icon),
       h("span", { class: "sa-nav-label", text: sec.label }),
     ]);
