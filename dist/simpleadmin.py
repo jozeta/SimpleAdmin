@@ -5633,14 +5633,17 @@ class Sessions:
 
 # TLS: a self-signed certificate made with the system openssl and reused while it is valid.
 import hashlib
+import ipaddress
 import json
 import os
+import re
 import shutil
 import ssl
 import subprocess
 import tempfile
 import time
 from collections import namedtuple
+from pathlib import Path
 
 CertInfo = namedtuple("CertInfo", "cert_path key_path fingerprint_sha256")
 CERT_DAYS = 825
@@ -5662,16 +5665,31 @@ def _fingerprint(cert_path):
     return ":".join(digest[i:i + 2] for i in range(0, len(digest), 2))
 
 
+_HOST_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
 def _names(hostnames, ips):
-    return sorted(set(["DNS:" + h for h in hostnames if h] + ["IP:" + i for i in ips if i]))
+    """SAN entries ("DNS:x", "IP:y"); invalid hostnames and addresses are dropped."""
+    out = set()
+    for host in hostnames:
+        if isinstance(host, str) and _HOST_RE.match(host):
+            out.add("DNS:" + host)
+    for ip in ips:
+        try:
+            out.add("IP:" + str(ipaddress.ip_address(ip)))
+        except ValueError:
+            pass
+    return sorted(out)
 
 
 def _still_valid(meta_path, cert_path, key_path, names):
+    """True while the certificate is unexpired and its SANs include every wanted name."""
     try:
         meta = json.loads(meta_path.read_text())
         if not (cert_path.is_file() and key_path.is_file()):
             return False
-        return meta["names"] == names and time.time() < meta["not_after"] - _RENEW_MARGIN_S
+        fresh = time.time() < meta["not_after"] - _RENEW_MARGIN_S
+        return fresh and set(names) <= set(meta["names"])
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -5709,39 +5727,49 @@ def ensure_certificate(state_dir, hostnames, ips):
     openssl = shutil.which("openssl")
     if not openssl:
         raise _fail("openssl was not found")
-    fd, conf = tempfile.mkstemp(prefix="san-", suffix=".cnf", dir=str(state_dir))
+    temps = []
+
+    def temp(suffix):
+        fd, path = tempfile.mkstemp(prefix="new-", suffix=suffix, dir=str(state_dir))
+        os.close(fd)  # mkstemp creates the file with mode 0600
+        temps.append(path)
+        return path
+
     try:
-        with os.fdopen(fd, "w") as handle:
+        conf, new_key, new_cert, new_meta = temp(".cnf"), temp(".key"), temp(".crt"), temp(".json")
+        with open(conf, "w") as handle:
             handle.write(_config(names))
-        old = os.umask(0o077)
+        cmd = [
+            openssl, "req", "-x509", "-newkey", "ec",
+            "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", str(CERT_DAYS),
+            "-subj", "/CN=SimpleAdmin", "-config", conf,
+            "-keyout", new_key, "-out", new_cert,
+        ]
         try:
-            cmd = [
-                openssl, "req", "-x509", "-newkey", "ec",
-                "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", str(CERT_DAYS),
-                "-subj", "/CN=SimpleAdmin", "-config", conf,
-                "-keyout", str(key_path), "-out", str(cert_path),
-            ]
             proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
-        finally:
-            os.umask(old)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise _fail("openssl could not run (%s)" % exc) from exc
-    finally:
-        try:
-            os.unlink(conf)
-        except OSError:
-            pass
-    if proc.returncode != 0:
-        detail = proc.stderr.decode("utf-8", "replace").strip().splitlines()
-        raise _fail("openssl failed (%s)" % (detail[-1] if detail else "exit %d" % proc.returncode))
-    try:
-        os.chmod(str(key_path), 0o600)
-        os.chmod(str(cert_path), 0o644)
-        not_after = time.time() + CERT_DAYS * 86400
-        meta_path.write_text(json.dumps({"names": names, "not_after": not_after}))
-        return CertInfo(cert_path, key_path, _fingerprint(cert_path))
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise _fail("openssl could not run (%s)" % exc) from exc
+        if proc.returncode != 0:
+            detail = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+            raise _fail("openssl failed (%s)"
+                        % (detail[-1] if detail else "exit %d" % proc.returncode))
+        fingerprint = _fingerprint(Path(new_cert))
+        with open(new_meta, "w") as handle:
+            json.dump({"names": names, "not_after": time.time() + CERT_DAYS * 86400}, handle)
+        os.chmod(new_key, 0o600)
+        os.chmod(new_cert, 0o644)
+        os.replace(new_key, str(key_path))
+        os.replace(new_cert, str(cert_path))
+        os.replace(new_meta, str(meta_path))
+        return CertInfo(cert_path, key_path, fingerprint)
     except (OSError, ValueError, ssl.SSLError) as exc:
         raise _fail("the certificate files could not be written or read (%s)" % exc) from exc
+    finally:
+        for path in temps:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
 # System statistics (CPU, memory, disks) and host information. Linux reads /proc; macOS uses
 # host_statistics via ctypes, vm_stat and sysctl.
@@ -5760,6 +5788,7 @@ _LINUX_SKIP_FS = {
     "tracefs", "configfs", "fusectl", "mqueue", "hugetlbfs", "pstore", "bpf", "autofs",
     "binfmt_misc", "ramfs", "efivarfs", "nsfs", "rpc_pipefs",
 }
+_LINUX_SKIP_FUSE = {"fuse.portal", "fuse.gvfsd-fuse", "fuse.snapfuse"}
 MACOS_DATA = "/System/Volumes/Data"
 
 
@@ -5817,7 +5846,7 @@ def parse_mounts_linux(text):
         if len(parts) < 3:
             continue
         mount, fstype = _unescape_mount(parts[1]), parts[2]
-        if fstype in _LINUX_SKIP_FS or fstype.startswith("cgroup") or fstype.startswith("fuse."):
+        if fstype in _LINUX_SKIP_FS or fstype.startswith("cgroup") or fstype in _LINUX_SKIP_FUSE:
             continue
         if mount not in out:
             out.append(mount)
@@ -5842,15 +5871,19 @@ def _run(cmd):
     return proc.stdout.decode("utf-8", "replace")
 
 
-def _macos_cpu_ticks():
+def _macos_libc():
     libc = ctypes.CDLL("/usr/lib/libSystem.dylib")
     libc.mach_host_self.restype = ctypes.c_uint
+    return libc
+
+
+def _macos_cpu_ticks(libc, host):
     ticks = (ctypes.c_uint * 4)()
     count = ctypes.c_uint(4)
     libc.host_statistics.argtypes = [
         ctypes.c_uint, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)]
     host_cpu_load_info = 3
-    rc = libc.host_statistics(libc.mach_host_self(), host_cpu_load_info, ticks, ctypes.byref(count))
+    rc = libc.host_statistics(host, host_cpu_load_info, ticks, ctypes.byref(count))
     if rc != 0:
         raise OSError("host_statistics failed (%d)" % rc)
     user, system, idle, nice = list(ticks)
@@ -5866,10 +5899,17 @@ class StatsSampler:
     def __init__(self):
         self._mac = sys.platform == "darwin"
         self._prev = None
+        self._libc = None
+        self._host = None
+        self._last_mem = (0, 0)
 
     def _cpu_ticks(self):
         if self._mac:
-            return _macos_cpu_ticks()
+            if self._host is None:
+                # mach_host_self() adds a port reference per call, so ask for it once.
+                self._libc = _macos_libc()
+                self._host = self._libc.mach_host_self()
+            return _macos_cpu_ticks(self._libc, self._host)
         with open("/proc/stat") as handle:
             return parse_proc_stat(handle.read())
 
@@ -5885,19 +5925,27 @@ class StatsSampler:
         self._prev = cur
         return round(pct, 1)
 
-    def _memory(self):
+    def _read_memory(self):
         if self._mac:
-            total = int(_run(["sysctl", "-n", "hw.memsize"]).strip())
-            out = _run(["vm_stat"])
+            total = int(_run(["/usr/sbin/sysctl", "-n", "hw.memsize"]).strip())
+            out = _run(["/usr/bin/vm_stat"])
             m = re.search(r"page size of (\d+) bytes", out)
             return total, parse_vm_stat(out, int(m.group(1)) if m else 4096, total)
         with open("/proc/meminfo") as handle:
             return parse_meminfo(handle.read())
 
+    def _memory(self):
+        """(total, used); the last good value (zeros at first) when reading fails."""
+        try:
+            self._last_mem = self._read_memory()
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            pass
+        return self._last_mem
+
     def _mounts(self):
         try:
             if self._mac:
-                return parse_mounts_macos(_run(["mount"]))
+                return parse_mounts_macos(_run(["/sbin/mount"]))
             with open("/proc/mounts") as handle:
                 return parse_mounts_linux(handle.read())
         except (OSError, subprocess.SubprocessError):
@@ -5912,6 +5960,8 @@ class StatsSampler:
             usage_path = {"/": MACOS_DATA}
         else:
             usage_path = {}
+        if not mounts:
+            mounts = ["/"]  # e.g. a container whose root is an overlay
         disks, seen = [], set()
         for mount in mounts:
             path = usage_path.get(mount, mount)

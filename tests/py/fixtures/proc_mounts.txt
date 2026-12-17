@@ -8,3 +8,6 @@ cgroup2 /sys/fs/cgroup cgroup2 rw,nosuid,nodev,noexec,relatime 0 0
 overlay /var/lib/docker/overlay2/x/merged overlay rw,relatime 0 0
 /dev/sda3 /home ext4 rw,relatime 0 0
 /dev/sda1 /boot/efi vfat rw,relatime 0 0
+portal /run/user/1000/doc fuse.portal rw 0 0
+gvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw 0 0
+sshfs#me@h: /mnt/remote fuse.sshfs rw 0 0

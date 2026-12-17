@@ -1,5 +1,6 @@
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.helpers import load_built_python
 
@@ -27,7 +28,8 @@ class ParsingTests(unittest.TestCase):
                          (16384000 * 1024, (16384000 - 4096000) * 1024))
 
     def test_linux_mounts_filtered(self):
-        self.assertEqual(sa.parse_mounts_linux(fx("proc_mounts.txt")), ["/", "/home", "/boot/efi"])
+        self.assertEqual(sa.parse_mounts_linux(fx("proc_mounts.txt")),
+                         ["/", "/home", "/boot/efi", "/mnt/remote"])
 
     def test_macos_mounts(self):
         self.assertEqual(sa.parse_mounts_macos(fx("mount_macos.txt")),
@@ -52,6 +54,24 @@ class LiveTests(unittest.TestCase):
         for disk in d["disks"]:
             self.assertEqual(set(disk), {"mount", "total", "used"})
             self.assertLessEqual(disk["used"], disk["total"])
+
+    def test_sample_survives_memory_failure(self):
+        s = sa.StatsSampler()
+        with mock.patch.object(sa, "_run", side_effect=OSError("no vm_stat")), \
+                mock.patch.object(sa, "parse_meminfo", side_effect=OSError("no meminfo")):
+            d = s.sample()
+        self.assertEqual(d["mem"], {"total": 0, "used": 0})
+        self.assertEqual(set(d), {"ts", "cpu_pct", "mem", "disks"})
+        good = s.sample()
+        self.assertGreater(good["mem"]["total"], 0)
+        with mock.patch.object(sa, "_run", side_effect=OSError), \
+                mock.patch.object(sa, "parse_meminfo", side_effect=ValueError):
+            self.assertEqual(s.sample()["mem"], good["mem"])
+
+    def test_disks_fall_back_to_root(self):
+        s = sa.StatsSampler()
+        with mock.patch.object(s, "_mounts", return_value=[]):
+            self.assertEqual([d["mount"] for d in s._disks()], ["/"])
 
     def test_system_info_schema(self):
         settings = sa.load_settings({

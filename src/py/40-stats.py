@@ -15,6 +15,7 @@ _LINUX_SKIP_FS = {
     "tracefs", "configfs", "fusectl", "mqueue", "hugetlbfs", "pstore", "bpf", "autofs",
     "binfmt_misc", "ramfs", "efivarfs", "nsfs", "rpc_pipefs",
 }
+_LINUX_SKIP_FUSE = {"fuse.portal", "fuse.gvfsd-fuse", "fuse.snapfuse"}
 MACOS_DATA = "/System/Volumes/Data"
 
 
@@ -72,7 +73,7 @@ def parse_mounts_linux(text):
         if len(parts) < 3:
             continue
         mount, fstype = _unescape_mount(parts[1]), parts[2]
-        if fstype in _LINUX_SKIP_FS or fstype.startswith("cgroup") or fstype.startswith("fuse."):
+        if fstype in _LINUX_SKIP_FS or fstype.startswith("cgroup") or fstype in _LINUX_SKIP_FUSE:
             continue
         if mount not in out:
             out.append(mount)
@@ -97,15 +98,19 @@ def _run(cmd):
     return proc.stdout.decode("utf-8", "replace")
 
 
-def _macos_cpu_ticks():
+def _macos_libc():
     libc = ctypes.CDLL("/usr/lib/libSystem.dylib")
     libc.mach_host_self.restype = ctypes.c_uint
+    return libc
+
+
+def _macos_cpu_ticks(libc, host):
     ticks = (ctypes.c_uint * 4)()
     count = ctypes.c_uint(4)
     libc.host_statistics.argtypes = [
         ctypes.c_uint, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)]
     host_cpu_load_info = 3
-    rc = libc.host_statistics(libc.mach_host_self(), host_cpu_load_info, ticks, ctypes.byref(count))
+    rc = libc.host_statistics(host, host_cpu_load_info, ticks, ctypes.byref(count))
     if rc != 0:
         raise OSError("host_statistics failed (%d)" % rc)
     user, system, idle, nice = list(ticks)
@@ -121,10 +126,17 @@ class StatsSampler:
     def __init__(self):
         self._mac = sys.platform == "darwin"
         self._prev = None
+        self._libc = None
+        self._host = None
+        self._last_mem = (0, 0)
 
     def _cpu_ticks(self):
         if self._mac:
-            return _macos_cpu_ticks()
+            if self._host is None:
+                # mach_host_self() adds a port reference per call, so ask for it once.
+                self._libc = _macos_libc()
+                self._host = self._libc.mach_host_self()
+            return _macos_cpu_ticks(self._libc, self._host)
         with open("/proc/stat") as handle:
             return parse_proc_stat(handle.read())
 
@@ -140,19 +152,27 @@ class StatsSampler:
         self._prev = cur
         return round(pct, 1)
 
-    def _memory(self):
+    def _read_memory(self):
         if self._mac:
-            total = int(_run(["sysctl", "-n", "hw.memsize"]).strip())
-            out = _run(["vm_stat"])
+            total = int(_run(["/usr/sbin/sysctl", "-n", "hw.memsize"]).strip())
+            out = _run(["/usr/bin/vm_stat"])
             m = re.search(r"page size of (\d+) bytes", out)
             return total, parse_vm_stat(out, int(m.group(1)) if m else 4096, total)
         with open("/proc/meminfo") as handle:
             return parse_meminfo(handle.read())
 
+    def _memory(self):
+        """(total, used); the last good value (zeros at first) when reading fails."""
+        try:
+            self._last_mem = self._read_memory()
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            pass
+        return self._last_mem
+
     def _mounts(self):
         try:
             if self._mac:
-                return parse_mounts_macos(_run(["mount"]))
+                return parse_mounts_macos(_run(["/sbin/mount"]))
             with open("/proc/mounts") as handle:
                 return parse_mounts_linux(handle.read())
         except (OSError, subprocess.SubprocessError):
@@ -167,6 +187,8 @@ class StatsSampler:
             usage_path = {"/": MACOS_DATA}
         else:
             usage_path = {}
+        if not mounts:
+            mounts = ["/"]  # e.g. a container whose root is an overlay
         disks, seen = [], set()
         for mount in mounts:
             path = usage_path.get(mount, mount)

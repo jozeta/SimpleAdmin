@@ -38,6 +38,35 @@ class TlsTests(unittest.TestCase):
             self.assertEqual(one.fingerprint_sha256, same.fingerprint_sha256)
             self.assertNotEqual(one.fingerprint_sha256, new.fingerprint_sha256)
 
+    def test_certificate_reused_when_names_are_a_subset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            one = sa.ensure_certificate(state, ["a", "b"], ["10.0.0.1", "10.0.0.2"])
+            two = sa.ensure_certificate(state, ["a"], ["10.0.0.1"])
+            self.assertEqual(one.fingerprint_sha256, two.fingerprint_sha256)
+
+    def test_bad_hostname_not_in_config(self):
+        names = sa._names(["bad\nhost", "$x", "ok.local", "a b"], ["10.0.0.1", "nope\n[x]"])
+        self.assertEqual(names, ["DNS:ok.local", "IP:10.0.0.1"])
+        conf = sa._config(names)
+        for bad in ("bad", "$x", "nope", "[x]"):
+            self.assertNotIn(bad, conf)
+
+    def test_failed_openssl_leaves_old_pair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            one = sa.ensure_certificate(state, ["a"], [])
+            before = (one.cert_path.read_bytes(), one.key_path.read_bytes())
+            failed = mock.Mock(returncode=1, stderr=b"boom")
+            with mock.patch.object(sa.subprocess, "run", return_value=failed):
+                with self.assertRaises(sa.TlsError):
+                    sa.ensure_certificate(state, ["other"], [])
+            self.assertEqual((one.cert_path.read_bytes(), one.key_path.read_bytes()), before)
+            self.assertEqual(sorted(p.name for p in state.iterdir()),
+                             ["cert.json", "cert.pem", "key.pem"])
+            again = sa.ensure_certificate(state, ["a"], [])
+            self.assertEqual(again.fingerprint_sha256, one.fingerprint_sha256)
+
     def test_certificate_regenerated_when_expired(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)

@@ -1,13 +1,16 @@
 # TLS: a self-signed certificate made with the system openssl and reused while it is valid.
 import hashlib
+import ipaddress
 import json
 import os
+import re
 import shutil
 import ssl
 import subprocess
 import tempfile
 import time
 from collections import namedtuple
+from pathlib import Path
 
 CertInfo = namedtuple("CertInfo", "cert_path key_path fingerprint_sha256")
 CERT_DAYS = 825
@@ -29,16 +32,31 @@ def _fingerprint(cert_path):
     return ":".join(digest[i:i + 2] for i in range(0, len(digest), 2))
 
 
+_HOST_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
 def _names(hostnames, ips):
-    return sorted(set(["DNS:" + h for h in hostnames if h] + ["IP:" + i for i in ips if i]))
+    """SAN entries ("DNS:x", "IP:y"); invalid hostnames and addresses are dropped."""
+    out = set()
+    for host in hostnames:
+        if isinstance(host, str) and _HOST_RE.match(host):
+            out.add("DNS:" + host)
+    for ip in ips:
+        try:
+            out.add("IP:" + str(ipaddress.ip_address(ip)))
+        except ValueError:
+            pass
+    return sorted(out)
 
 
 def _still_valid(meta_path, cert_path, key_path, names):
+    """True while the certificate is unexpired and its SANs include every wanted name."""
     try:
         meta = json.loads(meta_path.read_text())
         if not (cert_path.is_file() and key_path.is_file()):
             return False
-        return meta["names"] == names and time.time() < meta["not_after"] - _RENEW_MARGIN_S
+        fresh = time.time() < meta["not_after"] - _RENEW_MARGIN_S
+        return fresh and set(names) <= set(meta["names"])
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -76,36 +94,46 @@ def ensure_certificate(state_dir, hostnames, ips):
     openssl = shutil.which("openssl")
     if not openssl:
         raise _fail("openssl was not found")
-    fd, conf = tempfile.mkstemp(prefix="san-", suffix=".cnf", dir=str(state_dir))
+    temps = []
+
+    def temp(suffix):
+        fd, path = tempfile.mkstemp(prefix="new-", suffix=suffix, dir=str(state_dir))
+        os.close(fd)  # mkstemp creates the file with mode 0600
+        temps.append(path)
+        return path
+
     try:
-        with os.fdopen(fd, "w") as handle:
+        conf, new_key, new_cert, new_meta = temp(".cnf"), temp(".key"), temp(".crt"), temp(".json")
+        with open(conf, "w") as handle:
             handle.write(_config(names))
-        old = os.umask(0o077)
+        cmd = [
+            openssl, "req", "-x509", "-newkey", "ec",
+            "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", str(CERT_DAYS),
+            "-subj", "/CN=SimpleAdmin", "-config", conf,
+            "-keyout", new_key, "-out", new_cert,
+        ]
         try:
-            cmd = [
-                openssl, "req", "-x509", "-newkey", "ec",
-                "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", str(CERT_DAYS),
-                "-subj", "/CN=SimpleAdmin", "-config", conf,
-                "-keyout", str(key_path), "-out", str(cert_path),
-            ]
             proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
-        finally:
-            os.umask(old)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise _fail("openssl could not run (%s)" % exc) from exc
-    finally:
-        try:
-            os.unlink(conf)
-        except OSError:
-            pass
-    if proc.returncode != 0:
-        detail = proc.stderr.decode("utf-8", "replace").strip().splitlines()
-        raise _fail("openssl failed (%s)" % (detail[-1] if detail else "exit %d" % proc.returncode))
-    try:
-        os.chmod(str(key_path), 0o600)
-        os.chmod(str(cert_path), 0o644)
-        not_after = time.time() + CERT_DAYS * 86400
-        meta_path.write_text(json.dumps({"names": names, "not_after": not_after}))
-        return CertInfo(cert_path, key_path, _fingerprint(cert_path))
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise _fail("openssl could not run (%s)" % exc) from exc
+        if proc.returncode != 0:
+            detail = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+            raise _fail("openssl failed (%s)"
+                        % (detail[-1] if detail else "exit %d" % proc.returncode))
+        fingerprint = _fingerprint(Path(new_cert))
+        with open(new_meta, "w") as handle:
+            json.dump({"names": names, "not_after": time.time() + CERT_DAYS * 86400}, handle)
+        os.chmod(new_key, 0o600)
+        os.chmod(new_cert, 0o644)
+        os.replace(new_key, str(key_path))
+        os.replace(new_cert, str(cert_path))
+        os.replace(new_meta, str(meta_path))
+        return CertInfo(cert_path, key_path, fingerprint)
     except (OSError, ValueError, ssl.SSLError) as exc:
         raise _fail("the certificate files could not be written or read (%s)" % exc) from exc
+    finally:
+        for path in temps:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
