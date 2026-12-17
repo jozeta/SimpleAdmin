@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import build
+from tests.helpers import ROOT, load_built_python
+
+START = "# ---- SimpleAdmin settings ----"
+END = "# ---- end of settings ----"
+
+
+def _block(text: str) -> str:
+    return text[text.index(START) : text.index(END)]
+
+
+def _copy_project(dest: Path) -> None:
+    for name in ("src", "vendor"):
+        shutil.copytree(ROOT / name, dest / name)
+    shutil.copy(ROOT / "VERSION", dest / "VERSION")
+
+
+class BuildTests(unittest.TestCase):
+    def test_python_output_starts_with_config_block(self) -> None:
+        out = build.assemble_python(ROOT)
+        self.assertEqual(out.splitlines()[0], "#!/usr/bin/env python3")
+        self.assertIn(START, out)
+        self.assertIn(END, out)
+        before_import = out.split("\nimport ")[0].split("\nfrom ")[0]
+        self.assertIn(END, before_import)
+        block = _block(out)
+        self.assertIn('PASSWORD = ""', block)
+        self.assertIn("PORT = 8443", block)
+
+    def test_powershell_config_uses_single_quotes(self) -> None:
+        block = _block(build.assemble_powershell(ROOT))
+        self.assertIn("$PASSWORD = ''", block)
+        self.assertIn("double any '", block)
+
+    def test_version_embedded(self) -> None:
+        version = (ROOT / "VERSION").read_text().strip()
+        self.assertEqual(load_built_python().__version__, version)
+        self.assertIn(f"$SaVersion = '{version}'", build.assemble_powershell(ROOT))
+
+    def test_assets_include_index_and_vendor(self) -> None:
+        assets = load_built_python().ASSETS
+        self.assertEqual(assets["/"][0], "text/html; charset=utf-8")
+        self.assertIn("/assets/vendor/lada-glass/2.5.0/lada-glass.css", assets)
+        self.assertIsInstance(assets["/"][1], bytes)
+
+    def test_powershell_here_string_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _copy_project(root)
+            (root / "src" / "cs").mkdir(exist_ok=True)
+            (root / "src" / "cs" / "10-bad.cs").write_text("class A {}\n'@\n")
+            with self.assertRaises(ValueError):
+                build.assemble_powershell(root)
+
+    def test_unknown_extension_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _copy_project(root)
+            (root / "src" / "ui" / "x.bin").write_bytes(b"x")
+            with self.assertRaises(ValueError):
+                build.assemble_python(root)
+
+    def test_check_detects_stale_dist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _copy_project(root)
+            self.assertEqual(build.main([], root=root), 0)
+            self.assertEqual(build.main(["--check"], root=root), 0)
+            (root / "dist" / "simpleadmin.py").write_text("# edited\n")
+            self.assertEqual(build.main(["--check"], root=root), 1)
+
+    def test_cli_version(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "simpleadmin.py"
+            script.write_text(build.assemble_python(ROOT))
+            proc = subprocess.run(
+                [sys.executable, str(script), "--version"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), (ROOT / "VERSION").read_text().strip())
+
+
+if __name__ == "__main__":
+    unittest.main()

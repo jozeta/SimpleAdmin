@@ -1,0 +1,13 @@
+[tool.ruff]
+target-version = "py39"
+line-length = 100
+extend-exclude = ["dist", "vendor"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# Parts are concatenated into one file: each starts with its own imports, and
+# annotations are not evaluated on 3.9, so `X | Y` is only allowed in build/tests; names defined in
+# other parts look undefined to a single-file check.
+"src/py/*.py" = ["E402", "F821", "UP"]
