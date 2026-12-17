@@ -13,11 +13,15 @@ SA_SERVER=ps python3 -m unittest tests.contract.test_api -v   # needs PowerShell
 - All JSON is UTF-8. Errors are `{"error": "<code>", "message": "<plain words>"}`.
 - The session cookie is `sa_session`, with `HttpOnly; SameSite=Strict; Path=/`, plus `Secure` when
   HTTPS is on. The session lives in memory only.
-- Requests that change state (every `POST`) need a valid session (except login), an `Origin` of
-  `<scheme>://<an allowed host>:<PORT>` (see "Allowed hosts"), and `X-SimpleAdmin: 1`. Failures give
-  `401 not_logged_in` or `403 bad_origin`.
-- **Activity rule:** every authenticated HTTP request resets the idle timer. WebSocket traffic never
-  does (terminal input will, in 0.4).
+- Requests that change state (every `POST`) need a valid session (except login), an `Origin` equal
+  to `<scheme>://` plus this request's own `Host` header (see "Allowed hosts"), and
+  `X-SimpleAdmin: 1`. Failures give `401 not_logged_in` or `403 bad_origin`.
+- **Activity rule:** only authenticated requests under `/api/` other than `GET /api/session` reset
+  the idle timer (a successful `POST /api/login` counts). `GET /api/session` (the UI's background
+  probe), the page and its assets (`/`, `/assets/*`) and all WebSocket traffic, handshakes included,
+  never do (terminal input will, in 0.4).
+- Other error codes: an unknown path under `/api/` gives `404 not_found`; a known path with the
+  wrong method gives `405 method_not_allowed`; other unknown paths give a plain-text 404.
 
 ## Allowed hosts
 
@@ -25,15 +29,22 @@ Every request, HTTP or a WebSocket handshake, is checked right after the network
 before routing: the `Host` header must name this server and carry its port. This stops DNS
 rebinding, where a foreign name resolves to the server's address.
 
-- Allowed names, compared case-insensitively with one trailing dot dropped: `localhost`,
-  `127.0.0.1`, `[::1]`, the machine's hostname, `<hostname>.local` (on macOS the short name before
-  the first dot plus `.local`), every LAN address the server found at start-up, and the `BIND`
-  address when it is a specific one. They are the names in the certificate and are worked out
-  once at start-up.
+- Exactly one `Host` header. More than one gives `400 bad_request` (plain-text 400 outside
+  `/api/`) and the connection is closed.
+- An IP literal is accepted whatever the address: IPv4, or bracketed IPv6 with an optional zone
+  (`[fe80::1%25en0]`). An address cannot be rebound, and this way a multi-homed machine, a VPN or an
+  address the server didn't detect still works.
+- A name must be one of `localhost`, the machine's hostname or `<hostname>.local` (on macOS the
+  short name before the first dot plus `.local`), compared case-insensitively with one trailing dot
+  dropped. These are the names in the certificate, worked out once at start-up.
 - The port must equal `PORT` (it may be left out only when `PORT` is the scheme's default).
-- A missing or other `Host` gets `403 {"error": "bad_host", ...}` under `/api/` and a plain-text 403
-  elsewhere, and the connection is closed.
-- `Origin`, where required, must be `<scheme>://` plus a host that passes the same check.
+- A missing or other `Host` gets `403 {"error": "bad_host", ...}` under `/api/` and, elsewhere, a
+  plain-text 403 that says: `This address isn't allowed. Open one of the addresses SimpleAdmin
+  printed when it started.` The connection is closed.
+- `Origin`, where required, must equal `<scheme>://` plus this request's own `Host` (compared after
+  the same normalisation, with a left-out port read as the scheme's default), and that `Host` must
+  pass the check above. A page on another address therefore cannot present an IP-literal `Origin`
+  for this server.
 
 ## Connection limits
 
@@ -58,7 +69,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | --- | --- | --- |
 | `GET /` and `GET /assets/<path>` | none | The embedded bundle, with the security headers. |
 | `GET /api/session` | none | `{authenticated, version}` |
-| `POST /api/login` `{password}` | origin + header | `200 {ok:true}` and sets the cookie; `401 wrong_password`; `429 too_many_attempts {retry_after}` |
+| `POST /api/login` `{password}` | origin + header | `200 {ok:true}` and sets the cookie; `401 wrong_password`; `429 too_many_attempts {retry_after}` with a `Retry-After` header (same seconds) |
 | `POST /api/logout` | session | `204` |
 | `GET /api/system` | session | `{hostname, os, os_version, uptime_s, ips[], elevated, version, idle_timeout_s, features{}}` |
 | `GET /api/stats` | session | `{ts, cpu_pct, mem:{total, used}, disks:[{mount, total, used}], idle_remaining_s}` |
@@ -70,8 +81,10 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 foreign `Origin`, it gives `403 bad_origin` even with the right password (login is only exempt from
 the session requirement).
 
-`/api/system` fields: `idle_timeout_s` is `IDLE_TIMEOUT_MINUTES * 60` (default 1800; 0 = never) and
-`features` is the `FEATURES` setting (keys `dashboard`, `files`, `editor`, `processes`, `terminal`,
+`/api/system` fields: `idle_timeout_s` is `IDLE_TIMEOUT_MINUTES * 60` (default 1800; 0 = never).
+`IDLE_TIMEOUT_MINUTES` accepts fractions, so `idle_timeout_s` is a number that need not be a whole
+one (it is sent as an integer when it is whole). `features`
+is the `FEATURES` setting (keys `dashboard`, `files`, `editor`, `processes`, `terminal`,
 `services`, `logs`, `updates`, `power`, each a boolean).
 
 `GET /api/*` without a session gives `401 not_logged_in`. A WebSocket handshake without a session or
@@ -84,8 +97,9 @@ The server calls the limiter before it compares the password, so parallel reques
 
 - The first 5 attempts from an address are allowed, right or wrong (`401 wrong_password` for a wrong
   one).
-- The 6th wrong attempt in a row gets `429 too_many_attempts` with `retry_after` (seconds, > 0; 30 at
-  first, doubling up to 900). While waiting, even the right password gets `429`.
+- The 6th wrong attempt in a row gets `429 too_many_attempts` with `retry_after` (whole seconds,
+  > 0; 30 at first, doubling up to 900) and the same value in a `Retry-After` header. While waiting,
+  even the right password gets `429`.
 - A successful login resets the count for that address.
 - Global fallback: more than 30 failures across all addresses within 15 minutes makes every attempt
   wait at least 60 s.
@@ -116,8 +130,9 @@ Both servers print these exact lines; the harness parses them.
 
 ## Idle timeout
 
-`IDLE_TIMEOUT_MINUTES` (0 = never) counts from the last authenticated HTTP request, or from the
-moment the server starts listening if there has been none. When it runs out
-the server stops, printing `SimpleAdmin stopped.`. `idle_remaining_s` in `/api/stats` is the time
-left; reading `/api/stats` is itself an authenticated request and resets the timer, while
-`WS /ws/stats` pushes do not.
+`IDLE_TIMEOUT_MINUTES` (0 = never; fractions allowed) counts from the last request that is activity
+under the rule in "General" (an authenticated `/api/` request other than `GET /api/session`), or
+from the moment the server starts listening if there has been none. When it runs out the server
+stops, printing `SimpleAdmin stopped.`. `idle_remaining_s` in `/api/stats` is the time left, or
+`null` when the timeout is 0. Reading `/api/stats` is itself activity and resets the timer;
+polling `GET /api/session`, loading the page or assets, and `WS /ws/stats` pushes do not.

@@ -3,7 +3,8 @@
 param([switch]$Version)
 
 # ---- SimpleAdmin settings ----
-# Login password, in plain text. Required: the server will not start without one.
+# Login password, in plain text. Set one.
+# If it is empty, anyone on the allowed networks can log in (a warning is printed at start).
 # It sits in single quotes, so double any ' you use (write it''s for it's).
 $PASSWORD = ''
 # Port to listen on.

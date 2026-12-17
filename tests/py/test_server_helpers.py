@@ -38,6 +38,14 @@ class HostTests(unittest.TestCase):
             self.assertIn(host, allowed)
         self.assertNotIn("evil.example", allowed)
 
+    def test_ip_literal_hosts_need_only_the_port(self):
+        allowed = sa.allowed_hosts(["localhost"], [])
+        for value in ("10.255.255.1:8443", "[fe80::1%25en0]:8443", "[2001:db8::1]:8443",
+                      "127.0.1.1:8443"):
+            self.assertTrue(sa.host_ok(value, allowed, 8443, "https"), value)
+        self.assertFalse(sa.host_ok("10.255.255.1:8444", allowed, 8443, "https"))
+        self.assertFalse(sa.host_ok("10.0.0:8443", allowed, 8443, "https"))  # a name, not an IP
+
     def test_host_ok_checks_name_and_port(self):
         allowed = sa.allowed_hosts(["localhost"], ["127.0.0.1"])
         self.assertTrue(sa.host_ok("localhost:8443", allowed, 8443, "https"))
@@ -49,13 +57,22 @@ class HostTests(unittest.TestCase):
         self.assertTrue(sa.host_ok("localhost", allowed, 443, "https"))
         self.assertTrue(sa.host_ok("localhost", allowed, 80, "http"))
 
-    def test_origin_ok_uses_allowed_set(self):
-        allowed = sa.allowed_hosts(["localhost"], ["127.0.0.1"])
-        self.assertTrue(sa.origin_ok("https://127.0.0.1:8443", allowed, 8443, "https"))
-        self.assertTrue(sa.origin_ok("https://localhost:8443", allowed, 8443, "https"))
-        for bad in ("http://127.0.0.1:8443", "https://evil.example:8443", "https://127.0.0.1:1",
-                    "https://127.0.0.1:8443/x", "null", "", None):
-            self.assertFalse(sa.origin_ok(bad, allowed, 8443, "https"), bad)
+    def test_origin_must_match_this_requests_host(self):
+        allowed = sa.allowed_hosts(["localhost"], [])
+        ok = sa.origin_ok
+        self.assertTrue(ok("https://127.0.0.1:8443", "127.0.0.1:8443", allowed, 8443, "https"))
+        self.assertTrue(ok("https://localhost:8443", "LocalHost:8443", allowed, 8443, "https"))
+        self.assertTrue(ok("https://10.9.9.9:8443", "10.9.9.9:8443", allowed, 8443, "https"))
+        # an attacker on another IP cannot pass an IP-literal Origin for a different Host
+        self.assertFalse(ok("https://10.9.9.9:8443", "127.0.0.1:8443", allowed, 8443, "https"))
+        self.assertFalse(ok("https://localhost:8443", "127.0.0.1:8443", allowed, 8443, "https"))
+        # the Host itself must be allowed
+        self.assertFalse(ok("https://evil.example:8443", "evil.example:8443", allowed, 8443,
+                            "https"))
+        for bad in ("http://127.0.0.1:8443", "https://127.0.0.1:1", "https://127.0.0.1:8443/x",
+                    "null", "", None):
+            self.assertFalse(ok(bad, "127.0.0.1:8443", allowed, 8443, "https"), bad)
+        self.assertFalse(ok("https://127.0.0.1:8443", None, allowed, 8443, "https"))
 
 
 class RefusalLogTests(unittest.TestCase):

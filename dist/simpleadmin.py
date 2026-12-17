@@ -3,7 +3,8 @@
 # Edit the settings below, then run:  python3 simpleadmin.py
 
 # ---- SimpleAdmin settings ----
-# Login password, in plain text. Required: the server will not start without one.
+# Login password, in plain text. Set one.
+# If it is empty, anyone on the allowed networks can log in (a warning is printed at start).
 PASSWORD = ""
 # Port to listen on.
 PORT = 8443
@@ -7341,6 +7342,8 @@ WS_PUSH_INTERVAL_S = 2.0
 WS_POLL_S = 0.25
 WS_SEND_TIMEOUT_S = 2.0
 JSON_TYPE = "application/json; charset=utf-8"
+BAD_HOST_TEXT = ("This address isn't allowed. Open one of the addresses SimpleAdmin printed "
+                 "when it started.")
 
 _print_lock = threading.Lock()
 
@@ -7413,6 +7416,10 @@ def split_host(value):
             host = host[:-1]
         if not _HOST_NAME_RE.fullmatch(host):
             return None
+        try:
+            host = str(ipaddress.IPv4Address(host))
+        except ValueError:
+            pass  # a name
     if not rest:
         return host, None
     if not _PORT_RE.fullmatch(rest) or int(rest[1:]) > 65535:
@@ -7436,21 +7443,44 @@ def allowed_hosts(names, ips):
     return frozenset(out)
 
 
-def host_ok(value, allowed, port, scheme):
-    parsed = split_host(value)
-    if parsed is None or parsed[0] not in allowed:
+def _is_ip_literal(host):
+    if host.startswith("["):
+        return True
+    try:
+        ipaddress.IPv4Address(host)
+    except ValueError:
         return False
-    if parsed[1] is None:
-        return port == (443 if scheme == "https" else 80)
-    return parsed[1] == port
+    return True
 
 
-def origin_ok(origin, allowed, port, scheme):
-    """Origin must be <scheme>://<an allowed host>[:port], nothing more."""
+def _with_port(parsed, scheme):
+    host, port = parsed
+    return host, (443 if scheme == "https" else 80) if port is None else port
+
+
+def host_ok(value, allowed, port, scheme):
+    """Ruling R16: an IP literal with our port is fine (it cannot be rebound); a name must be
+    one of ours. The port must be PORT (or left out when PORT is the scheme's default)."""
+    parsed = split_host(value)
+    if parsed is None:
+        return False
+    host, given = _with_port(parsed, scheme)
+    if given != port:
+        return False
+    return _is_ip_literal(host) or host in allowed
+
+
+def origin_ok(origin, host_header, allowed, port, scheme):
+    """Origin must be <scheme>://<this request's Host>, and that Host must be allowed, so a page
+    on another address cannot pass an IP-literal Origin."""
     prefix = scheme + "://"
     if not isinstance(origin, str) or not origin.startswith(prefix):
         return False
-    return host_ok(origin[len(prefix):], allowed, port, scheme)
+    if not host_ok(host_header, allowed, port, scheme):
+        return False
+    parsed = split_host(origin[len(prefix):])
+    return parsed is not None and (_with_port(parsed, scheme)
+                                   == _with_port(split_host(host_header), scheme))
 
 
 class RefusalLog:
@@ -7618,13 +7648,22 @@ class Handler(BaseHTTPRequestHandler):
         if not ok:
             return False
         server = self.server
+        api = self._path().startswith("/api/")
+        if len(self.headers.get_all("Host") or ()) > 1:
+            self.close_connection = True
+            if api:
+                self._error(400, "bad_request", "The request has more than one Host header.")
+            else:
+                self._respond(400, b"400 Bad Request\n", "text/plain; charset=utf-8")
+            return False
         if not host_ok(self.headers.get("Host"), server.allowed_hosts, server.settings.port,
                        server.scheme):
             self.close_connection = True
-            if self._path().startswith("/api/"):
-                self._error(403, "bad_host", "This server does not answer to that name.")
+            if api:
+                self._error(403, "bad_host", BAD_HOST_TEXT)
             else:
-                self._respond(403, b"403 Forbidden\n", "text/plain; charset=utf-8")
+                self._respond(403, (BAD_HOST_TEXT + "\n").encode("utf-8"),
+                              "text/plain; charset=utf-8")
             return False
         return True
 
@@ -7638,8 +7677,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _origin_ok(self):
         server = self.server
-        return origin_ok(self.headers.get("Origin"), server.allowed_hosts, server.settings.port,
-                         server.scheme)
+        return origin_ok(self.headers.get("Origin"), self.headers.get("Host"),
+                         server.allowed_hosts, server.settings.port, server.scheme)
 
     def _post_checks_ok(self):
         return self._origin_ok() and self.headers.get("X-SimpleAdmin") == "1"
@@ -7652,11 +7691,13 @@ class Handler(BaseHTTPRequestHandler):
                     return value
         return None
 
-    def _session(self):
-        """The valid session token, or None. A valid one counts as activity."""
+    def _session(self, activity=True):
+        """The valid session token, or None. With activity=True a valid one resets the idle
+        timer: only authenticated /api/* requests other than /api/session count."""
         token = self._token()
         if token and self.server.sessions.valid(token):
-            self.server.idle.touch()
+            if activity:
+                self.server.idle.touch()
             return token
         return None
 
@@ -7700,7 +7741,6 @@ class Handler(BaseHTTPRequestHandler):
     def _route(self, method):
         path = self._path()
         if method == "GET" and not path.startswith("/api/") and path != "/ws/stats":
-            self._session()  # an authenticated page load is activity too
             asset = ASSETS.get(path)
             if asset is None:
                 self._respond(404, b"404 Not Found\n", "text/plain; charset=utf-8")
@@ -7739,7 +7779,7 @@ class Handler(BaseHTTPRequestHandler):
         handler(token)
 
     def _api_session(self):
-        self._json(200, {"authenticated": self._session() is not None,
+        self._json(200, {"authenticated": self._session(activity=False) is not None,
                          "version": __version__})
 
     def _api_login(self):
@@ -7792,7 +7832,7 @@ class Handler(BaseHTTPRequestHandler):
     # ---- WebSocket
 
     def _ws_stats(self):
-        token = self._session()
+        token = self._session(activity=False)
         if token is None:
             self._error(401, "not_logged_in", "Log in first.")
             return
@@ -7869,6 +7909,9 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     block_on_close = False
+    # socketserver's default backlog of 5 makes macOS reset connections that arrive in a burst
+    # (a browser opens several at once); MAX_CONNECTIONS still limits how many are served.
+    request_queue_size = 128
 
     def __init__(self, settings, ssl_context, idle, host_names, host_ips, hostname, ips):
         """host_names and host_ips are the names given to the certificate; ips and hostname

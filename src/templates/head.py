@@ -3,7 +3,8 @@
 # Edit the settings below, then run:  python3 simpleadmin.py
 
 # ---- SimpleAdmin settings ----
-# Login password, in plain text. Required: the server will not start without one.
+# Login password, in plain text. Set one.
+# If it is empty, anyone on the allowed networks can log in (a warning is printed at start).
 PASSWORD = ""
 # Port to listen on.
 PORT = 8443

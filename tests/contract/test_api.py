@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import socket
 import sys
 import tempfile
@@ -242,6 +243,7 @@ class DataTests(ContractCase):
         self.assertEqual(client.post("/api/logout").status, 204)
         with self.assertRaises(ConnectionError):
             ws.recv_text(3.0)  # a stats frame here would mean the socket outlived the session
+        self.assertEqual(ws.close_code, 1008)
 
     def test_ws_refused_with_foreign_origin(self):
         running, client = self.logged_in()
@@ -253,7 +255,7 @@ class DataTests(ContractCase):
         running = self.start()
         ws = running.ws("/ws/stats")
         self.addCleanup(ws.close)
-        self.assertIn(ws.status, (401, 403))
+        self.assertEqual(ws.status, 401)
 
 
 class HostTests(ContractCase):
@@ -270,6 +272,43 @@ class HostTests(ContractCase):
         self.assertEqual(resp.status, 403)
         self.assertEqual(resp.json()["error"], "bad_host")
         self.assertFalse(client.cookies)
+
+    def test_unlisted_ip_literal_host_ok(self):
+        running = self.start()
+        client = running.client()
+        host = f"10.255.255.1:{running.port}"
+        origin = f"{running.scheme}://{host}"
+        resp = client.get("/api/system", headers={"Host": host}, origin=origin)
+        self.assertEqual(resp.status, 401)
+        self.assertEqual(resp.json()["error"], "not_logged_in")
+        resp = client.post("/api/login", {"password": running.password},
+                           headers={"Host": host}, origin=origin)
+        self.assertEqual(resp.status, 200)
+
+    def test_origin_must_match_request_host(self):
+        running = self.start()
+        client = running.client()
+        resp = client.post("/api/login", {"password": running.password},
+                           headers={"Host": f"127.0.0.1:{running.port}"},
+                           origin=f"{running.scheme}://localhost:{running.port}")
+        self.assertEqual(resp.status, 403)
+        self.assertEqual(resp.json()["error"], "bad_origin")
+        self.assertFalse(client.cookies)
+
+    def test_duplicate_host_400(self):
+        running = self.start()
+        conn = running.client()._connect()
+        try:
+            conn.putrequest("GET", "/api/session", skip_host=True)
+            conn.putheader("Host", f"127.0.0.1:{running.port}")
+            conn.putheader("Host", f"localhost:{running.port}")
+            conn.endheaders()
+            resp = conn.getresponse()
+            status, body = resp.status, resp.read()
+        finally:
+            conn.close()
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body)["error"], "bad_request")
 
     def test_localhost_host_ok(self):
         running = self.start()
@@ -314,6 +353,21 @@ class ConnectionLimitTests(ContractCase):
             self.fail(f"server answered a request that never finished: {data[:80]!r}")
         self.assertIsNotNone(closed_after, "slow client was never disconnected")
         self.assertLess(closed_after, 20)
+
+    def test_connection_burst_not_reset(self):
+        # A browser opens several connections at once; a short listen backlog resets them.
+        running = self.start()
+        resets = 0
+        for _ in range(5):
+            held = []
+            for _ in range(60):
+                try:
+                    held.append(socket.create_connection((running.host, running.port), timeout=5))
+                except ConnectionResetError:
+                    resets += 1
+            for sock in held:
+                sock.close()
+        self.assertEqual(resets, 0, "connections were reset while connecting")
 
     def test_connection_cap(self):
         running = self.start()
@@ -367,6 +421,30 @@ class StopTests(ContractCase):
         self.assertEqual(ws.status, 101)
         ws.recv_text(3.0)
         self.assertIsNotNone(running.wait_exit(10), "open WebSocket kept the server alive")
+
+    def test_session_polling_is_not_activity(self):  # SLOW (about 7 s)
+        running, client = self.logged_in(IDLE_TIMEOUT_MINUTES=0.1)
+        deadline = time.monotonic() + 12
+        while running.alive() and time.monotonic() < deadline:
+            try:
+                client.get("/api/session")
+                client.get("/")
+            except (OSError, ConnectionError, harness.HarnessError):
+                pass  # the server went away mid-request
+            time.sleep(1)
+        self.assertIsNotNone(running.wait_exit(1), "polling /api/session kept the server alive")
+        self.assertIn("SimpleAdmin stopped.", running.output())
+
+    @unittest.skipIf(KIND != "py" or os.name == "nt", "SIGINT is POSIX-only")
+    def test_sigint_with_open_ws_exits_within_3s(self):
+        running, client = self.logged_in()
+        ws = running.ws("/ws/stats", client=client)
+        self.addCleanup(ws.close)
+        self.assertEqual(ws.status, 101)
+        ws.recv_text(3.0)
+        running.proc.send_signal(signal.SIGINT)
+        self.assertEqual(running.wait_exit(3), 0, "not stopped with exit 0 within 3 s of SIGINT")
+        self.assertIn("SimpleAdmin stopped.", running.output())
 
     def test_stop_endpoint_exits(self):
         running, client = self.logged_in()

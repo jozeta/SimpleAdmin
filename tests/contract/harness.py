@@ -78,7 +78,7 @@ def ps_literal(value) -> str:
         return "@(" + ",".join(ps_literal(v) for v in value) + ")"
     if isinstance(value, dict):
         for k in value:
-            if not _PS_KEY_RE.match(str(k)):
+            if not _PS_KEY_RE.fullmatch(str(k)):
                 raise ValueError(f"bad PowerShell hashtable key: {k!r}")
         return "@{ " + "; ".join(f"{k} = {ps_literal(v)}" for k, v in value.items()) + " }"
     raise TypeError(f"cannot render {value!r} for PowerShell")
@@ -209,6 +209,7 @@ class WebSocket:
     def __init__(self, running: Running, path: str, *, origin="default", cookies=None):
         self.status = None
         self.headers = []
+        self.close_code = None
         if origin == "default":
             origin = running.base_url
         raw = socket.create_connection((running.host, running.port), timeout=10)
@@ -308,6 +309,8 @@ class WebSocket:
                 return payload.decode("utf-8")
             if opcode == 0x8:
                 self.closed = True
+                if len(payload) >= 2:
+                    self.close_code = struct.unpack(">H", payload[:2])[0]
                 raise ConnectionError("websocket closed by server")
             if opcode == 0x9:
                 self._send_frame(0xA, payload)
@@ -406,8 +409,13 @@ class Running:
                 self.proc.kill()
                 self.proc.wait(5)
         self._reader.join(2)
-        if self.proc.stdout:
-            self.proc.stdout.close()
+        # Closing the pipe under a reader that is still in readline() can raise; the reader is a
+        # daemon thread and ends on EOF, so leave the pipe to it in that case.
+        if self.proc.stdout and not self._reader.is_alive():
+            try:
+                self.proc.stdout.close()
+            except (OSError, ValueError, RuntimeError):
+                pass
         shutil.rmtree(self.tmp, ignore_errors=True)
 
 
@@ -418,6 +426,9 @@ def _command(kind, script):
     return [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)]
 
 
+PORT_IN_USE = "is already in use"
+
+
 def start_server(kind: str = "py", overrides: dict | None = None, *, env: dict | None = None,
                  expect: str = "listening") -> Running:
     """Start a configured server.
@@ -425,7 +436,19 @@ def start_server(kind: str = "py", overrides: dict | None = None, *, env: dict |
     ``expect="listening"`` waits for the first ``Listening on`` line (15 s) and fails with the
     captured output otherwise. ``expect="exit"`` waits for the process to exit instead (for start-up
     errors); it fails if it is still running after 15 s.
+
+    When the harness picked the port itself and another process took it between free_port() and
+    the bind, start-up is retried once with a new port.
     """
+    try:
+        return _start_once(kind, overrides, env=env, expect=expect)
+    except HarnessError as exc:
+        if expect != "listening" or "PORT" in (overrides or {}) or PORT_IN_USE not in str(exc):
+            raise
+    return _start_once(kind, overrides, env=env, expect=expect)
+
+
+def _start_once(kind, overrides, *, env, expect) -> Running:
     if kind not in DIST:
         raise ValueError("kind must be 'py' or 'ps'")
     tmp = Path(tempfile.mkdtemp(prefix="sa-contract-"))
@@ -512,8 +535,13 @@ def _serve(args) -> int:
     try:
         while not stop_event.is_set() and running.alive():
             stop_event.wait(0.2)
+        died = not stop_event.is_set()
     finally:
         running.stop()
+    if died:
+        print(f"server exited on its own (code {running.proc.returncode})\n{running.output()}",
+              file=sys.stderr)
+        return 1
     return 0
 
 
