@@ -118,9 +118,45 @@ class SecurityTests(unittest.TestCase):
         for _ in range(5):
             lim.attempt("1.2.3.4")
         self.assertGreater(lim.check("1.2.3.4"), 0)
-        clock.t += 901
+        clock.t += 30 + 899
+        self.assertEqual(lim.attempt("1.2.3.4"), 0)
+        self.assertGreater(lim.count("1.2.3.4"), 5)
+        clock.t += 60 + 901
         self.assertEqual(lim.attempt("1.2.3.4"), 0)
         self.assertEqual(lim.count("1.2.3.4"), 1)
+
+    def test_no_reset_right_after_cap_block(self):
+        clock = Clock()
+        lim = sa.LoginLimiter(now=clock)
+        for _ in range(5):
+            lim.attempt("1.2.3.4")
+        while True:
+            clock.t += lim.check("1.2.3.4")
+            lim.attempt("1.2.3.4")
+            if lim.check("1.2.3.4") == 900:
+                break
+        clock.t += 900
+        self.assertEqual(lim.attempt("1.2.3.4"), 0)
+        self.assertGreater(lim.count("1.2.3.4"), 5)
+        self.assertGreater(lim.attempt("1.2.3.4"), 0)
+
+    def test_good_key_expires_after_hour(self):
+        clock = Clock()
+        lim = sa.LoginLimiter(now=clock)
+        lim.attempt("10.1.1.1")
+        lim.succeeded("10.1.1.1")
+        clock.t += 3601
+        for i in range(31):
+            lim.attempt(f"10.2.{i // 200}.{i % 200 + 1}")
+        self.assertGreaterEqual(lim.attempt("10.1.1.1"), 60)
+
+    def test_good_key_loses_trust_on_failure(self):
+        lim = sa.LoginLimiter()
+        lim.succeeded("10.1.1.1")
+        self.assertEqual(lim.attempt("10.1.1.1"), 0)
+        for i in range(31):
+            lim.attempt(f"10.2.{i // 200}.{i % 200 + 1}")
+        self.assertGreaterEqual(lim.attempt("10.1.1.1"), 60)
 
     def test_state_cap(self):
         clock = Clock()

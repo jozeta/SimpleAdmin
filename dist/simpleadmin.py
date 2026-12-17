@@ -5537,6 +5537,7 @@ class LoginLimiter:
     GLOBAL_WINDOW = 900.0
     GLOBAL_WAIT = 60.0
     DECAY = 900.0
+    GOOD_TTL = 3600.0
     MAX_KEYS = 10000
 
     def __init__(self, now=time.monotonic):
@@ -5544,13 +5545,15 @@ class LoginLimiter:
         self._lock = threading.Lock()
         self._state = {}  # key -> [failures, blocked_until, last_failure]
         self._recent = []  # (timestamp, key) of recent failures, all keys
-        self._good = set()  # keys that logged in successfully during this run
+        self._good = {}  # key -> time of its last successful login
 
     def _prune(self, now):
         self._recent = [(t, k) for t, k in self._recent if now - t < self.GLOBAL_WINDOW]
         for key in [k for k, e in self._state.items()
-                    if e[1] <= now and now - e[2] >= self.DECAY]:
+                    if now - max(e[1], e[2]) >= self.DECAY]:
             del self._state[key]
+        for key in [k for k, t in self._good.items() if now - t >= self.GOOD_TTL]:
+            del self._good[key]
 
     def attempt(self, ip):
         """Return the wait in seconds (> 0, nothing changes), or 0 after counting a failure."""
@@ -5569,6 +5572,7 @@ class LoginLimiter:
             entry[0] += 1
             entry[2] = now
             self._recent.append((now, key))
+            self._good.pop(key, None)
             over = entry[0] - self.FREE
             if over > 0:
                 exponent = min(over - 1, 16)
@@ -5592,8 +5596,8 @@ class LoginLimiter:
         with self._lock:
             self._state.pop(key, None)
             self._recent = [(t, k) for t, k in self._recent if k != key]
-            if len(self._good) < self.MAX_KEYS:
-                self._good.add(key)
+            if key in self._good or len(self._good) < self.MAX_KEYS:
+                self._good[key] = self._now()
 
     def count(self, ip):
         with self._lock:
