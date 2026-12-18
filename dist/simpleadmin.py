@@ -7378,7 +7378,7 @@ def _extra_host(item):
     name = item.lower()
     if name.endswith("."):
         name = name[:-1]
-    if name and len(name) <= 253 and all(_LABEL.match(label) for label in name.split(".")):
+    if name and len(name) <= 253 and all(_LABEL.fullmatch(label) for label in name.split(".")):
         return name
     raise SettingsError(
         "EXTRA_HOSTS has an invalid entry %r: use a host name such as server.home.arpa or an IP "

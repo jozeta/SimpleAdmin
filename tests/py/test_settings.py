@@ -96,7 +96,8 @@ class ExtraHostsTests(unittest.TestCase):
         self.assertEqual(s.extra_hosts, ("nas",))
 
     def test_invalid_entries_refused(self):
-        for bad in ("*.example.com", "host:8443", "https://host", "a,b", "bad name", "-x.com",
+        for bad in ("nas\n", "10.0.0.1\n", " nas", "*.example.com", "host:8443", "https://host",
+                    "a,b", "bad name", "-x.com",
                     "x-.com", "", "a..b", "fe80::1%en0", "[fd00::5]", "a" * 64 + ".com",
                     ("a." * 127) + "com", "host/path", "é.com", 5, None):
             with self.assertRaises(sa.SettingsError, msg=repr(bad)) as cm:
