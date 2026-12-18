@@ -1,0 +1,5 @@
+# Min/max values for automatic uid selection in useradd
+#
+UID_MIN			 1000
+UID_MAX			60000
+#SYS_UID_MIN		  100

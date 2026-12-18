@@ -7649,6 +7649,223 @@ class Accounts:
         self._guard_last_admin(name)
         self.backend.delete_user(name, bool(keep_home))
 
+# Linux account backend: runs useradd, chpasswd, gpasswd, usermod, userdel, loginctl and pkill.
+import subprocess
+
+_TOOL_DIRS = ("/usr/sbin", "/usr/bin", "/sbin", "/bin")
+_LOGIN_DEFS = "/etc/login.defs"
+_NO_LOGIN_SHELLS = ("nologin", "false")
+
+
+class Runner:
+    """Runs one command as an argument list (never a shell) and returns (code, stdout, stderr)."""
+
+    def __call__(self, argv: List[str], input: Optional[str] = None,
+                 timeout: float = 30) -> Tuple[int, str, str]:
+        env = {"LC_ALL": "C", "PATH": ":".join(_TOOL_DIRS)}
+        p = subprocess.run(argv, input=input, capture_output=True, text=True,
+                           timeout=timeout, env=env, shell=False)
+        return p.returncode, p.stdout, p.stderr
+
+
+def find_tool(name: str) -> Optional[str]:
+    """Absolute path of a system tool from the fixed directories, or None."""
+    for d in _TOOL_DIRS:
+        path = os.path.join(d, name)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def read_uid_min(text: str) -> int:
+    """UID_MIN from login.defs text (default 1000)."""
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == "UID_MIN":
+            try:
+                return int(parts[1])
+            except ValueError:
+                return 1000
+    return 1000
+
+
+def _passwd_rows(text: str):
+    for line in text.splitlines():
+        f = line.split(":")
+        if len(f) < 7 or not f[0]:
+            continue
+        try:
+            uid, gid = int(f[2]), int(f[3])
+        except ValueError:
+            continue
+        yield f[0], uid, gid, f[4].split(",")[0], f[6]
+
+
+def parse_getent_passwd(text: str, uid_min: int) -> List[User]:
+    users = []
+    for name, uid, _gid, gecos, shell in _passwd_rows(text):
+        system = uid < uid_min or os.path.basename(shell.strip()) in _NO_LOGIN_SHELLS \
+            or uid == 65534
+        users.append(User(name=name, full_name=gecos, id=uid, groups=[], locked=None,
+                          admin=False, system=system, current=False))
+    return users
+
+
+def parse_passwd_gids(text: str) -> Dict[str, int]:
+    return {name: gid for name, _uid, gid, _g, _s in _passwd_rows(text)}
+
+
+def parse_getent_group(text: str, uid_min: int = 1000) -> List[Group]:
+    groups = []
+    for line in text.splitlines():
+        f = line.split(":")
+        if len(f) < 4 or not f[0]:
+            continue
+        try:
+            gid = int(f[2])
+        except ValueError:
+            continue
+        members = [m for m in f[3].split(",") if m]
+        groups.append(Group(name=f[0], id=gid, members=members,
+                            admin=f[0] in ADMIN_GROUPS["linux"], system=gid < uid_min))
+    return groups
+
+
+def parse_passwd_status(text: str) -> Optional[bool]:
+    """True when `passwd -S` reports the account locked (L/LK), None if unreadable."""
+    parts = text.split()
+    if len(parts) < 2:
+        return None
+    if parts[1] in ("L", "LK"):
+        return True
+    if parts[1] in ("P", "PS", "NP"):
+        return False
+    return None
+
+
+class LinuxBackend:
+    def __init__(self, runner=None, find=find_tool):
+        self.runner = runner if runner is not None else Runner()
+        self.find = find
+
+    # -- running tools ---------------------------------------------------
+    def _call(self, tool: str, args: List[str], input: Optional[str] = None,
+              secret: Optional[str] = None) -> Tuple[int, str, str]:
+        path = self.find(tool)
+        if not path:
+            raise AccountError(502, "system_refused", "The tool %s is not available." % tool)
+        try:
+            return self.runner([path] + list(args), input=input, timeout=30)
+        except subprocess.TimeoutExpired:
+            raise AccountError(
+                502, "system_refused", "%s took too long and was stopped." % tool) from None
+        except OSError as e:
+            raise AccountError(502, "system_refused", "%s could not run: %s" % (
+                tool, self._clean(str(e), secret))) from None
+
+    @staticmethod
+    def _clean(text: str, secret: Optional[str]) -> str:
+        text = text.strip()
+        if secret:
+            text = text.replace(secret, "***")
+        return text[:300]
+
+    def _run(self, tool: str, args: List[str], input: Optional[str] = None,
+             secret: Optional[str] = None) -> str:
+        code, out, err = self._call(tool, args, input, secret)
+        if code != 0:
+            detail = self._clean(err or out, secret)
+            raise AccountError(502, "system_refused", "%s failed%s" % (
+                tool, ": " + detail if detail else " (exit code %d)." % code))
+        return out
+
+    # -- reading ---------------------------------------------------------
+    def read_login_defs(self) -> str:
+        try:
+            with open(_LOGIN_DEFS, encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    def _load(self):
+        uid_min = read_uid_min(self.read_login_defs())
+        passwd_text = self._run("getent", ["passwd"])
+        users = parse_getent_passwd(passwd_text, uid_min)
+        gids = parse_passwd_gids(passwd_text)
+        groups = parse_getent_group(self._run("getent", ["group"]), uid_min)
+        by_gid = {g.id: g for g in groups}
+        for u in users:  # primary-group members are not listed in /etc/group
+            g = by_gid.get(gids.get(u.name))
+            if g is not None and u.name not in g.members:
+                g.members.append(u.name)
+        for u in users:
+            u.groups = [g.name for g in groups if u.name in g.members]
+            u.admin = any(g.admin for g in groups if u.name in g.members)
+        return users, groups
+
+    def list_users(self) -> List[User]:
+        users, _groups = self._load()
+        for u in users:
+            try:
+                code, out, _err = self._call("passwd", ["-S", u.name])
+            except AccountError:
+                break
+            if code != 0:  # not root: the status of other accounts is unreadable
+                break
+            u.locked = parse_passwd_status(out)
+        return users
+
+    def list_groups(self) -> List[Group]:
+        return self._load()[1]
+
+    # -- changing --------------------------------------------------------
+    def create_user(self, name: str, full_name: str, password: str) -> None:
+        self._run("useradd", ["-m", "-c", full_name, name])
+        try:
+            self.set_password(name, password)
+        except AccountError:
+            try:
+                self._run("userdel", ["-r", name])
+            except AccountError:
+                pass
+            raise
+
+    def set_password(self, name: str, password: str) -> None:
+        self._run("chpasswd", [], input="%s:%s\n" % (name, password), secret=password)
+
+    def add_to_group(self, name: str, group: str) -> None:
+        self._run("gpasswd", ["-a", name, group])
+
+    def remove_from_group(self, name: str, group: str) -> None:
+        self._run("gpasswd", ["-d", name, group])
+
+    def lock(self, name: str) -> None:
+        self._run("usermod", ["-L", "-e", "1", name])
+
+    def unlock(self, name: str) -> None:
+        self._run("usermod", ["-U", "-e", "", name])
+
+    def delete_user(self, name: str, keep_home: bool) -> None:
+        self._run("userdel", ([] if keep_home else ["-r"]) + [name])
+
+    def end_sessions(self, name: str) -> None:
+        try:
+            code, _out, _err = self._call("loginctl", ["terminate-user", name])
+        except AccountError:
+            code = 1
+        if code == 0:
+            return
+        code, _out, err = self._call("pkill", ["-KILL", "-u", name])
+        if code not in (0, 1):  # 1 means there were no processes to end
+            raise AccountError(502, "system_refused",
+                               "pkill failed: %s" % self._clean(err, None))
+
+    def filevault_on(self) -> bool:
+        return False
+
+    def has_secure_token(self, name: str) -> bool:
+        return False
+
 # WebSocket framing (RFC 6455): handshake key, server frames, reading masked client frames.
 import base64
 import hashlib
