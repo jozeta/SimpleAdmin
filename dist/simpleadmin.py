@@ -8346,7 +8346,8 @@ class Accounts:
         self._guard_last_admin(name)
         self.backend.delete_user(name, bool(keep_home))
 
-# Linux account backend: reads getent and runs useradd, chpasswd, gpasswd, usermod, userdel, loginctl and pkill.
+# Linux account backend: reads getent; runs useradd, chpasswd, gpasswd, usermod, userdel, loginctl
+# and pkill.
 import subprocess
 
 _TOOL_DIRS = ("/usr/sbin", "/usr/bin", "/sbin", "/bin")

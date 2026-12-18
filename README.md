@@ -110,18 +110,26 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
 - **Manage users and groups:** open **Users**. Without administrator rights a banner says so and
   every change is greyed with a lock icon; start SimpleAdmin with `sudo` (or as root) to use them.
   - *Create:* **New user**, then a name (lowercase letters, digits, `_` and `-`, at most 32), an
-    optional full name and a password; pick groups if you like.
+    optional full name and a password; pick groups if you like (other users' personal groups
+    aren't offered). Joining an administrator group asks first, and so does, on Linux, a group
+    that amounts to root: `docker`, `lxd`, `disk`, `shadow`, `libvirt` or `root`.
   - *Groups:* open a user (the whole row is clickable) and tick or untick groups. The primary group
     is shown as fixed and can't be removed here.
   - *Reset password:* 1 to 256 characters, no control characters (such as tab), at most 512 bytes
     of UTF-8, because the macOS password prompt can't carry more faithfully. This does not apply
     to SimpleAdmin's own login `PASSWORD`, which has no rules. Passwords need HTTPS unless the
     request comes from the same computer.
-  - *Lock or unlock:* locking can also end the user's open sessions.
-  - *Delete:* type the name to confirm and choose to keep or delete the home folder.
+  - *Lock or unlock:* locking can also end the user's open sessions. On Linux, locking expires the
+    account and locks its password (`usermod -L -e 1`), so SSH keys stop working too; an account is
+    shown as locked when it has expired. An account whose password is only `!` or `*` (an
+    SSH-key-only account, such as `ubuntu` on a cloud server) is not locked. Unlocking clears the
+    expiry and undoes only the password lock that Lock added, never leaving an empty password.
+    On a Mac, locking disables the user (`pwpolicy disableuser`).
+  - *Delete:* type the name to confirm and choose to keep or delete the home folder (the API keeps
+    it unless told otherwise).
   - *Safeguards:* you can't lock or delete the account SimpleAdmin runs as (or the `sudo` user who
     started it); you can't lock, delete or remove from the admin group the last enabled
-    administrator; on a Mac, password resets are refused for users with a secure token
+    administrator (SSH-key-only administrators count as enabled); on a Mac, password resets are refused for users with a secure token
     (FileVault), and new users can't unlock FileVault at startup. Accounts whose names fall
     outside `^[a-z_][a-z0-9_-]{0,31}$` (such as a macOS name with a dot or capitals) are listed
     read-only.

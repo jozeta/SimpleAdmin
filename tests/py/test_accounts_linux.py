@@ -117,8 +117,8 @@ class KeyOnlyAdminTests(unittest.TestCase):
 
     def service(self, hash_, expire=""):
         shadow = ("root:*:19800:0:99999:7:::\n"
-                  "ubuntu:%s:19800:0:99999:7::%s:\n"
-                  "dev:$6$fakesalt$fakehash:19800:0:99999:7:::\n" % (hash_, expire))
+                  f"ubuntu:{hash_}:19800:0:99999:7::{expire}:\n"
+                  "dev:$6$fakesalt$fakehash:19800:0:99999:7:::\n")
         r = listing_runner(shadow=shadow, passwd=KEY_ONLY_PASSWD, group=KEY_ONLY_GROUP)
         return r, sa.Accounts(rooted(r), platform="linux", current={"someone"})
 
@@ -128,11 +128,11 @@ class KeyOnlyAdminTests(unittest.TestCase):
             ubuntu = next(u for u in acc.snapshot()["users"] if u["name"] == "ubuntu")
             self.assertIs(ubuntu["locked"], False)
             self.assertTrue(ubuntu["admin"])
-            for call in (lambda: acc.set_locked("ubuntu", True, False),
-                         lambda: acc.delete("ubuntu", True),
-                         lambda: acc.change_groups("ubuntu", [], ["sudo"])):
+            for method, args in ((acc.set_locked, ("ubuntu", True, False)),
+                                 (acc.delete, ("ubuntu", True)),
+                                 (acc.change_groups, ("ubuntu", [], ["sudo"]))):
                 with self.assertRaises(sa.AccountError) as cm:
-                    call()
+                    method(*args)
                 self.assertEqual((cm.exception.status, cm.exception.code), (409, "last_admin"))
             tools = {a[0].rsplit("/", 1)[-1] for a in r.argvs()}
             self.assertEqual(tools, {"getent"}, hash_)
@@ -147,7 +147,7 @@ class KeyOnlyAdminTests(unittest.TestCase):
 
 class UnlockTests(unittest.TestCase):
     def unlock(self, hash_, shadow_rc=0):
-        r = listing_runner(shadow="alice:%s:19800:0:99999:7::1:\n" % hash_, shadow_rc=shadow_rc)
+        r = listing_runner(shadow=f"alice:{hash_}:19800:0:99999:7::1:\n", shadow_rc=shadow_rc)
         rooted(r).unlock("alice")
         return [a for a in r.argvs() if a[0].endswith("/usermod")]
 

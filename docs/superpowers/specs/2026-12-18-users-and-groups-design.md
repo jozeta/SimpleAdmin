@@ -112,11 +112,11 @@ message (passwords never included).
 
 | Action | Linux | macOS | Windows |
 |---|---|---|---|
-| List | `getent passwd`, `getent group`; locked from `passwd -S` (root) | `dscl . -list /Users UniqueID`, `dscl . -read /Users/<n>`, `dscl . -list /Groups GroupMembership` | `Get-LocalUser`, `Get-LocalGroup`, `Get-LocalGroupMember` |
+| List | `getent passwd`, `getent group`; locked = account expired, from one `getent shadow` (root; Ruling R19) | `dscl . -list /Users UniqueID`, `dscl . -read /Users/<n>`, `dscl . -list /Groups GroupMembership` | `Get-LocalUser`, `Get-LocalGroup`, `Get-LocalGroupMember` |
 | Create | `useradd -m -c <full> <name>`, then `chpasswd`, then group adds | `sysadminctl -addUser <name> -fullName <full> -password -` | `New-LocalUser`, then `Add-LocalGroupMember`, always including `Users` (needed to sign in); the profile folder appears at first sign-in |
 | Add / remove group | `gpasswd -a` / `gpasswd -d` | `dseditgroup -o edit -a` / `-d <user> -t user <group>` | `Add-` / `Remove-LocalGroupMember` |
 | Reset password | `chpasswd` | `sysadminctl -resetPasswordFor <name> -newPassword -` | `Set-LocalUser -Password` |
-| Lock / unlock | `usermod -L -e 1` / `usermod -U -e ''` (the expiry also blocks SSH keys) | `pwpolicy -u <name> disableuser` / `enableuser` | `Disable-` / `Enable-LocalUser` |
+| Lock / unlock | `usermod -L -e 1` / `usermod -e ''`, plus `-U` only over `!`+real hash (the expiry also blocks SSH keys; Ruling R19) | `pwpolicy -u <name> disableuser` / `enableuser` | `Disable-` / `Enable-LocalUser` |
 | End sessions (with lock) | `loginctl terminate-user`, else `pkill -KILL -u` | `pkill -KILL -u` (`launchctl bootout user/<uid>` for a GUI login) | `quser` / `logoff <id>` for their sessions |
 | Delete | `userdel [-r]` | `sysadminctl -deleteUser <name> [-keepHome]` | `Remove-LocalUser`, plus the profile (`Win32_UserProfile`) when the home goes |
 | Admin groups | `sudo`, `wheel`, `admin` | `admin` | `Administrators` |
@@ -153,8 +153,8 @@ message (passwords never included).
 ### Testing
 
 - Unit tests per OS with a fake command runner: the exact argument lists, that no password reaches
-  an argument list, validation, safeguards, and the parsers (fixtures of real `getent`, `dscl`,
-  `passwd -S` output).
+  an argument list, validation, safeguards, and the parsers (fixtures of real `getent`, `getent shadow`,
+  `dscl` output).
 - Contract tests for the API shape and the refusals (not elevated, feature off, bad names, needs
   HTTPS, last admin, current user) run everywhere.
 - A live suite, only when `SA_USERS_LIVE=1` and elevated (the CI runners have passwordless sudo),

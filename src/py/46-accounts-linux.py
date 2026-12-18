@@ -1,4 +1,5 @@
-# Linux account backend: reads getent and runs useradd, chpasswd, gpasswd, usermod, userdel, loginctl and pkill.
+# Linux account backend: reads getent; runs useradd, chpasswd, gpasswd, usermod, userdel, loginctl
+# and pkill.
 import subprocess
 
 _TOOL_DIRS = ("/usr/sbin", "/usr/bin", "/sbin", "/bin")
