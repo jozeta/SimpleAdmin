@@ -372,6 +372,58 @@ class ReachabilityTests(unittest.TestCase):
         r = sa.reachability(cfg(), ["fe80::1", "fd00::5"])
         self.assertEqual(r["lan"]["url"], "https://[fd00::5]:8443")
 
+    def test_specific_public_bind_counts_as_exposed(self):
+        r = sa.reachability(cfg(bind="203.0.113.7", nets=["0.0.0.0/0"]), ["192.168.0.5"])
+        self.assertEqual(r["internet"], "exposed")
+
+    def test_ipv6_wildcard_bind_without_known_ipv6_is_exposed(self):
+        r = sa.reachability(cfg(bind="::", nets=["::/0"]), ["192.168.0.5"])
+        self.assertEqual(r["internet"], "exposed")
+        r = sa.reachability(cfg(bind="::", nets=["::/0"]), ["192.168.0.5", "fd00::5"])
+        self.assertEqual(r["internet"], "port_forward_only")
+        r = sa.reachability(cfg(bind="::", nets=["0.0.0.0/0"]), ["192.168.0.5"])
+        self.assertEqual(r["internet"], "port_forward_only")
+
+    def test_loopback_bind_variants(self):
+        for bind in ("127.0.0.2", "::ffff:127.0.0.1", "localhost", "::1"):
+            r = sa.reachability(cfg(bind=bind), ["192.168.0.195"])
+            self.assertEqual(r, {"lan": {"reachable": False, "url": None},
+                                 "internet": "blocked"}, bind)
+
+    def test_url_prefers_address_inside_allowed_network(self):
+        r = sa.reachability(cfg(nets=["10.0.0.0/8"]), ["192.168.0.5", "10.0.0.5"])
+        self.assertEqual(r["lan"]["url"], "https://10.0.0.5:8443")
+
+    def test_partial_overlaps(self):
+        self.assertEqual(sa.reachability(cfg(nets=["192.0.0.0/2"]), ["8.8.8.8"])["internet"],
+                         "exposed")
+        self.assertEqual(sa.reachability(cfg(nets=["private", "0.0.0.0/0"]),
+                                         ["8.8.8.8"])["internet"], "exposed")
+        self.assertEqual(sa.reachability(cfg(nets=["100.64.0.0/10"]),
+                                         ["8.8.8.8"])["internet"], "blocked")
+
+    def test_local_ips_probes_ipv6(self):
+        class FakeSock:
+            def __init__(self, family=None, *a, **k):
+                self.family = family
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def connect(self, addr):
+                pass
+
+            def getsockname(self):
+                return ("192.168.0.5", 1) if self.family == sa.socket.AF_INET \
+                    else ("2a01:4f8::1", 1, 0, 0)
+
+        with mock.patch.object(sa.socket, "socket", FakeSock), \
+                mock.patch.object(sa.socket, "getaddrinfo", side_effect=OSError):
+            self.assertEqual(sa.local_ips(), ["192.168.0.5", "2a01:4f8::1"])
+
     def test_system_info_carries_reach(self):
         body = sa.system_info(cfg(), ips=["192.168.0.195"], hostname="h")
         self.assertEqual(body["reach"], sa.reachability(cfg(), ["192.168.0.195"]))

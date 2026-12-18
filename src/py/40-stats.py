@@ -419,6 +419,12 @@ def local_ips():
     except OSError:
         pass
     try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
+            sock.connect(("2001:db8::1", 9))  # sends nothing; picks the outbound IPv6 address
+            add(sock.getsockname()[0])
+    except OSError:
+        pass
+    try:
         for info in socket.getaddrinfo(socket.gethostname(), None):
             add(info[4][0])
     except OSError:
@@ -477,16 +483,24 @@ def reachability(settings, ips):
     """
     no_lan = {"lan": {"reachable": False, "url": None}, "internet": "blocked"}
     bind = (settings.bind or "").strip().lower()
-    if bind in ("127.0.0.1", "::1", "localhost"):
+    wildcard = bind in ("", "0.0.0.0", "::")
+    if bind == "localhost":
         return no_lan
+    if not wildcard:
+        try:
+            if normalize_ip(bind).is_loopback:
+                return no_lan
+        except ValueError:
+            pass
     nets = settings.allowed_networks
     if all(_within(net, _LOOPBACK) for net in nets):
         return no_lan
 
     host = None
-    if bind not in ("", "0.0.0.0", "::"):
+    if not wildcard:
         host = bind
     else:
+        cands = []
         for want in (4, 6):
             for text in ips:
                 try:
@@ -494,20 +508,27 @@ def reachability(settings, ips):
                 except ValueError:
                     continue
                 if addr.version == want and not addr.is_link_local:
-                    host = str(addr)
-                    break
-            if host:
-                break
+                    cands.append(addr)
+        inside = [a for a in cands
+                  if any(a.version == n.version and a in n and not _within(n, _LOOPBACK)
+                         for n in nets)]
+        pick = (inside or cands or [None])[0]
+        host = str(pick) if pick is not None else None
     url = None
     if host:
         if ":" in host:
             host = "[%s]" % host
         url = "%s://%s:%d" % ("https" if settings.https else "http", host, settings.port)
 
+    seen = list(ips) + ([] if wildcard else [bind])
     if all(_within(net, _NON_PUBLIC) for net in nets):
         internet = "blocked"
-    elif any(_is_public(text) for text in ips):
+    elif any(_is_public(text) for text in seen):
         internet = "exposed"
+    elif (bind in ("", "::")
+          and any(n.version == 6 and not _within(n, _NON_PUBLIC) for n in nets)
+          and not any(":" in text for text in ips)):
+        internet = "exposed"  # a global IPv6 address may exist that we could not see
     else:
         internet = "port_forward_only"
     return {"lan": {"reachable": True, "url": url}, "internet": internet}

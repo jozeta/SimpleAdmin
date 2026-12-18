@@ -117,7 +117,7 @@ non-link-local IPv6; `null` when none is known; IPv6 in brackets). `internet` is
 `ALLOWED_NETWORKS` admits no public address, `"exposed"` when it does and this computer has a public
 address (outside the private, loopback, link-local and `100.64.0.0/10` ranges), and
 `"port_forward_only"` when it does but every address is non-public. The server works this out from
-its own settings and addresses; it sends no request to any outside host. (The Windows server will
+its own settings and addresses; it sends no request to any outside host. It sees direct connections only: a tunnel (cloudflared, ngrok), a reverse proxy, or a router port forward that rewrites the client address can expose SimpleAdmin without it showing here. (The Windows server will
 implement it when it is built.) `idle_timeout_s` is `IDLE_TIMEOUT_MINUTES * 60` (default 1800; 0 = never).
 `IDLE_TIMEOUT_MINUTES` accepts fractions, so `idle_timeout_s` is a number that need not be a whole
 one (it is sent as an integer when it is whole). `features`
