@@ -122,9 +122,9 @@ with a foreign `Origin` is refused before the upgrade: `401` without a session, 
 
 ## Users and groups
 
-Implemented by the Python server (macOS and Linux). The Windows server does not have these routes
-yet (they answer `404 not_found`); it will answer `501 not_supported` until its users backend is
-built.
+Implemented by the Python server (macOS and Linux). Until its users backend is built, the Windows
+server answers every users route with `501 not_supported`, after the session, `Origin` and feature
+checks.
 
 `GET /api/users` works without administrator rights (listing is read-only). If the system
 tools can't list the accounts it answers `502 system_refused` with their message:

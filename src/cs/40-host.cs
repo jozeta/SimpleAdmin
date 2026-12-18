@@ -22,7 +22,12 @@ namespace SimpleAdmin
         public RunspaceActions(InitialSessionState state, Hashtable commands, int maxRunspaces)
         {
             foreach (DictionaryEntry entry in commands) this.commands[(string)entry.Key] = (string)entry.Value;
-            pool = RunspaceFactory.CreateRunspacePool(1, maxRunspaces, state, null);
+            // Every runspace is opened (and imports CimCmdlets) up front: one made on demand
+            // would make that request wait for it.
+            int size = Math.Max(1, maxRunspaces);
+            pool = RunspaceFactory.CreateRunspacePool(state);
+            pool.SetMaxRunspaces(size);
+            pool.SetMinRunspaces(size);
             pool.Open();
         }
 
@@ -116,6 +121,57 @@ namespace SimpleAdmin
                 first.Set();
                 if (stopped.WaitOne(IntervalMs)) { lock (gate) { running = false; } return; }
             }
+        }
+    }
+
+    // Removes a certificate from the current user's store together with its private key.
+    // (PowerShell 7's certificate provider has no Remove-Item -DeleteKey.)
+    public static class CertStore
+    {
+        public static bool Delete(string thumbprint)
+        {
+            System.Security.Cryptography.X509Certificates.X509Store store = new System.Security.Cryptography.X509Certificates.X509Store(
+                System.Security.Cryptography.X509Certificates.StoreName.My, System.Security.Cryptography.X509Certificates.StoreLocation.CurrentUser);
+            store.Open(System.Security.Cryptography.X509Certificates.OpenFlags.ReadWrite);
+            try
+            {
+                System.Security.Cryptography.X509Certificates.X509Certificate2Collection found = store.Certificates.Find(
+                    System.Security.Cryptography.X509Certificates.X509FindType.FindByThumbprint, thumbprint, false);
+                foreach (System.Security.Cryptography.X509Certificates.X509Certificate2 cert in found)
+                {
+                    try
+                    {
+                        using (System.Security.Cryptography.ECDsa ec = System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions.GetECDsaPrivateKey(cert))
+                        {
+                            System.Security.Cryptography.ECDsaCng cng = ec as System.Security.Cryptography.ECDsaCng;
+                            if (cng != null) cng.Key.Delete();
+                        }
+                        using (System.Security.Cryptography.RSA rsa = System.Security.Cryptography.X509Certificates.RSACertificateExtensions.GetRSAPrivateKey(cert))
+                        {
+                            System.Security.Cryptography.RSACng cng = rsa as System.Security.Cryptography.RSACng;
+                            if (cng != null) cng.Key.Delete();
+                        }
+                    }
+                    catch (Exception) { }  // no key, or not one this user can delete: drop the certificate anyway
+                    store.Remove(cert);
+                }
+                return found.Count > 0;
+            }
+            finally { store.Close(); }
+        }
+    }
+
+    public static class ProcessExit
+    {
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern void ExitProcess(uint exitCode);
+
+        // Ends the process at once once the console is flushed. Environment.Exit spends about 2 s
+        // shutting the PowerShell engine and the runspace pool down, and a stop must finish within 3 s.
+        public static void ExitNow(int code)
+        {
+            try { Console.Out.Flush(); Console.Error.Flush(); } catch (Exception) { }
+            ExitProcess((uint)code);
         }
     }
 

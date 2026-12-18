@@ -1,0 +1,102 @@
+# Settings: validates the config block values (same rules and messages as the Python server).
+$SaFeatureNames = @('dashboard', 'files', 'editor', 'processes', 'terminal', 'services', 'logs', 'updates', 'power', 'users')
+$SaSettingNames = @('PASSWORD', 'PORT', 'BIND', 'HTTPS', 'FILE_ROOT', 'IDLE_TIMEOUT_MINUTES', 'ALLOWED_NETWORKS', 'SHELL', 'FEATURES', 'STATE_DIR')
+
+function Test-SaWholeNumber($Value) {
+    return $Value -is [int] -or $Value -is [long] -or $Value -is [int16] -or $Value -is [byte]
+}
+
+function Test-SaNumber($Value) {
+    return (Test-SaWholeNumber $Value) -or $Value -is [double] -or $Value -is [single] -or $Value -is [decimal]
+}
+
+# Takes the config values (name -> value) and returns the checked settings, or throws with the
+# message to print after "Error: ".
+function Get-SaSettings {
+    param([Parameter(Mandatory = $true)][hashtable]$Config)
+    $need = {
+        param($Name, $Test, $Label)
+        $value = $Config[$Name]
+        if ($null -eq $value -or -not (& $Test $value)) { throw "$Name must be $Label" }
+        $value
+    }
+    $text = { param($v) $v -is [string] }
+    $password = & $need 'PASSWORD' $text 'text'
+    $port = & $need 'PORT' { param($v) Test-SaWholeNumber $v } 'a whole number'
+    if ($port -lt 1 -or $port -gt 65535) { throw 'PORT must be between 1 and 65535' }
+    $bind = & $need 'BIND' $text 'text'
+    $https = & $need 'HTTPS' { param($v) $v -is [bool] } 'true or false ($true or $false)'
+    $fileRoot = & $need 'FILE_ROOT' $text 'text'
+    $idle = & $need 'IDLE_TIMEOUT_MINUTES' { param($v) Test-SaNumber $v } 'a number'
+    if ($idle -lt 0) { throw 'IDLE_TIMEOUT_MINUTES must not be negative' }
+    $networksIn = $Config['ALLOWED_NETWORKS']
+    if ($null -eq $networksIn -or -not ($networksIn -is [array] -or $networksIn -is [Collections.IList])) {
+        throw "ALLOWED_NETWORKS must be a list of CIDR strings, such as @('private')"
+    }
+    foreach ($item in $networksIn) {
+        if ($item -isnot [string]) { throw "ALLOWED_NETWORKS entries must be text, got $item" }
+    }
+    try { $networks = [SimpleAdmin.Net]::ParseNetworks([string[]]@($networksIn)) }
+    catch { throw $_.Exception.InnerException.Message }
+    $shell = & $need 'SHELL' $text 'text'
+    $featuresIn = & $need 'FEATURES' { param($v) $v -is [Collections.IDictionary] } 'a hashtable, such as @{ dashboard = $true }'
+    $stateDir = & $need 'STATE_DIR' $text 'text'
+
+    $unknown = @($featuresIn.Keys | Where-Object { $SaFeatureNames -notcontains [string]$_ } | Sort-Object)
+    if ($unknown.Count -gt 0) { throw ('FEATURES has unknown keys: ' + ($unknown -join ', ')) }
+    $features = [ordered]@{}
+    foreach ($name in $SaFeatureNames) {
+        $value = $true
+        foreach ($key in $featuresIn.Keys) { if ([string]$key -eq $name) { $value = $featuresIn[$key] } }
+        if ($value -isnot [bool]) { throw "FEATURES['$name'] must be true or false (`$true or `$false)" }
+        $features[$name] = $value
+    }
+
+    if ($fileRoot -eq '') { $fileRoot = [Environment]::GetFolderPath('UserProfile') }
+    if ($stateDir -eq '') { $stateDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SimpleAdmin' }
+    @{
+        Password           = $password
+        Port               = [int]$port
+        Bind               = $bind
+        Https              = $https
+        FileRoot           = [Environment]::ExpandEnvironmentVariables($fileRoot)
+        IdleTimeoutSeconds = [double]$idle * 60
+        Networks           = $networks
+        Shell              = $shell
+        Features           = $features
+        StateDir           = [Environment]::ExpandEnvironmentVariables($stateDir)
+    }
+}
+
+# Windows PowerShell 5.1 reads a script without a byte order mark in the ANSI code page, so a
+# password with an a-ring saved as UTF-8 by Notepad would arrive garbled. If the file is UTF-8
+# without a BOM, read the text settings again from its UTF-8 text. Returns name -> value for the
+# text settings assigned in the settings block (the last assignment wins), or an empty table.
+function Read-SaUtf8TextSettings {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $found = @{}
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { return $found }
+    $ascii = $true
+    foreach ($b in $bytes) { if ($b -gt 0x7F) { $ascii = $false; break } }
+    if ($ascii) { return $found }
+    try { $text = (New-Object Text.UTF8Encoding($false, $true)).GetString($bytes) }
+    catch { return $found }  # not UTF-8: the ANSI reading was right
+    $begin = $text.IndexOf('# ---- SimpleAdmin settings ----')
+    $end = $text.IndexOf('# ---- end of settings ----')
+    if ($begin -lt 0 -or $end -lt $begin) { return $found }
+    $tokens = $null; $errors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseInput($text.Substring($begin, $end - $begin), [ref]$tokens, [ref]$errors)
+    $assignments = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] }, $false)
+    foreach ($a in $assignments) {
+        $left = $a.Left -as [Management.Automation.Language.VariableExpressionAst]
+        $right = $a.Right -as [Management.Automation.Language.CommandExpressionAst]
+        if ($null -eq $left -or $null -eq $right) { continue }
+        $name = $left.VariablePath.UserPath.ToUpperInvariant()
+        $value = $right.Expression -as [Management.Automation.Language.StringConstantExpressionAst]
+        if ($null -ne $value -and @('PASSWORD', 'BIND', 'FILE_ROOT', 'SHELL', 'STATE_DIR') -contains $name) {
+            $found[$name] = $value.Value
+        }
+    }
+    $found
+}

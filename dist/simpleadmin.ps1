@@ -9180,7 +9180,12 @@ namespace SimpleAdmin
         public RunspaceActions(InitialSessionState state, Hashtable commands, int maxRunspaces)
         {
             foreach (DictionaryEntry entry in commands) this.commands[(string)entry.Key] = (string)entry.Value;
-            pool = RunspaceFactory.CreateRunspacePool(1, maxRunspaces, state, null);
+            // Every runspace is opened (and imports CimCmdlets) up front: one made on demand
+            // would make that request wait for it.
+            int size = Math.Max(1, maxRunspaces);
+            pool = RunspaceFactory.CreateRunspacePool(state);
+            pool.SetMaxRunspaces(size);
+            pool.SetMinRunspaces(size);
             pool.Open();
         }
 
@@ -9274,6 +9279,57 @@ namespace SimpleAdmin
                 first.Set();
                 if (stopped.WaitOne(IntervalMs)) { lock (gate) { running = false; } return; }
             }
+        }
+    }
+
+    // Removes a certificate from the current user's store together with its private key.
+    // (PowerShell 7's certificate provider has no Remove-Item -DeleteKey.)
+    public static class CertStore
+    {
+        public static bool Delete(string thumbprint)
+        {
+            System.Security.Cryptography.X509Certificates.X509Store store = new System.Security.Cryptography.X509Certificates.X509Store(
+                System.Security.Cryptography.X509Certificates.StoreName.My, System.Security.Cryptography.X509Certificates.StoreLocation.CurrentUser);
+            store.Open(System.Security.Cryptography.X509Certificates.OpenFlags.ReadWrite);
+            try
+            {
+                System.Security.Cryptography.X509Certificates.X509Certificate2Collection found = store.Certificates.Find(
+                    System.Security.Cryptography.X509Certificates.X509FindType.FindByThumbprint, thumbprint, false);
+                foreach (System.Security.Cryptography.X509Certificates.X509Certificate2 cert in found)
+                {
+                    try
+                    {
+                        using (System.Security.Cryptography.ECDsa ec = System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions.GetECDsaPrivateKey(cert))
+                        {
+                            System.Security.Cryptography.ECDsaCng cng = ec as System.Security.Cryptography.ECDsaCng;
+                            if (cng != null) cng.Key.Delete();
+                        }
+                        using (System.Security.Cryptography.RSA rsa = System.Security.Cryptography.X509Certificates.RSACertificateExtensions.GetRSAPrivateKey(cert))
+                        {
+                            System.Security.Cryptography.RSACng cng = rsa as System.Security.Cryptography.RSACng;
+                            if (cng != null) cng.Key.Delete();
+                        }
+                    }
+                    catch (Exception) { }  // no key, or not one this user can delete: drop the certificate anyway
+                    store.Remove(cert);
+                }
+                return found.Count > 0;
+            }
+            finally { store.Close(); }
+        }
+    }
+
+    public static class ProcessExit
+    {
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern void ExitProcess(uint exitCode);
+
+        // Ends the process at once once the console is flushed. Environment.Exit spends about 2 s
+        // shutting the PowerShell engine and the runspace pool down, and a stop must finish within 3 s.
+        public static void ExitNow(int code)
+        {
+            try { Console.Out.Flush(); Console.Error.Flush(); } catch (Exception) { }
+            ExitProcess((uint)code);
         }
     }
 
@@ -9371,13 +9427,463 @@ function Import-SaCore {
         Add-Type -TypeDefinition $Source -Language CSharp -ErrorAction Stop
     } else {
         # Windows PowerShell 5.1: the core hosts runspaces for the system actions, so it needs
-        # this engine's assembly on top of the defaults.
-        Add-Type -TypeDefinition $Source -Language CSharp -ReferencedAssemblies @([psobject].Assembly.Location) -ErrorAction Stop
+        # this engine's assembly on top of the defaults, and System.Core for the CNG key types.
+        Add-Type -TypeDefinition $Source -Language CSharp -ReferencedAssemblies @([psobject].Assembly.Location, 'System.Core') -ErrorAction Stop
     }
+}
+
+# Settings: validates the config block values (same rules and messages as the Python server).
+$SaFeatureNames = @('dashboard', 'files', 'editor', 'processes', 'terminal', 'services', 'logs', 'updates', 'power', 'users')
+$SaSettingNames = @('PASSWORD', 'PORT', 'BIND', 'HTTPS', 'FILE_ROOT', 'IDLE_TIMEOUT_MINUTES', 'ALLOWED_NETWORKS', 'SHELL', 'FEATURES', 'STATE_DIR')
+
+function Test-SaWholeNumber($Value) {
+    return $Value -is [int] -or $Value -is [long] -or $Value -is [int16] -or $Value -is [byte]
+}
+
+function Test-SaNumber($Value) {
+    return (Test-SaWholeNumber $Value) -or $Value -is [double] -or $Value -is [single] -or $Value -is [decimal]
+}
+
+# Takes the config values (name -> value) and returns the checked settings, or throws with the
+# message to print after "Error: ".
+function Get-SaSettings {
+    param([Parameter(Mandatory = $true)][hashtable]$Config)
+    $need = {
+        param($Name, $Test, $Label)
+        $value = $Config[$Name]
+        if ($null -eq $value -or -not (& $Test $value)) { throw "$Name must be $Label" }
+        $value
+    }
+    $text = { param($v) $v -is [string] }
+    $password = & $need 'PASSWORD' $text 'text'
+    $port = & $need 'PORT' { param($v) Test-SaWholeNumber $v } 'a whole number'
+    if ($port -lt 1 -or $port -gt 65535) { throw 'PORT must be between 1 and 65535' }
+    $bind = & $need 'BIND' $text 'text'
+    $https = & $need 'HTTPS' { param($v) $v -is [bool] } 'true or false ($true or $false)'
+    $fileRoot = & $need 'FILE_ROOT' $text 'text'
+    $idle = & $need 'IDLE_TIMEOUT_MINUTES' { param($v) Test-SaNumber $v } 'a number'
+    if ($idle -lt 0) { throw 'IDLE_TIMEOUT_MINUTES must not be negative' }
+    $networksIn = $Config['ALLOWED_NETWORKS']
+    if ($null -eq $networksIn -or -not ($networksIn -is [array] -or $networksIn -is [Collections.IList])) {
+        throw "ALLOWED_NETWORKS must be a list of CIDR strings, such as @('private')"
+    }
+    foreach ($item in $networksIn) {
+        if ($item -isnot [string]) { throw "ALLOWED_NETWORKS entries must be text, got $item" }
+    }
+    try { $networks = [SimpleAdmin.Net]::ParseNetworks([string[]]@($networksIn)) }
+    catch { throw $_.Exception.InnerException.Message }
+    $shell = & $need 'SHELL' $text 'text'
+    $featuresIn = & $need 'FEATURES' { param($v) $v -is [Collections.IDictionary] } 'a hashtable, such as @{ dashboard = $true }'
+    $stateDir = & $need 'STATE_DIR' $text 'text'
+
+    $unknown = @($featuresIn.Keys | Where-Object { $SaFeatureNames -notcontains [string]$_ } | Sort-Object)
+    if ($unknown.Count -gt 0) { throw ('FEATURES has unknown keys: ' + ($unknown -join ', ')) }
+    $features = [ordered]@{}
+    foreach ($name in $SaFeatureNames) {
+        $value = $true
+        foreach ($key in $featuresIn.Keys) { if ([string]$key -eq $name) { $value = $featuresIn[$key] } }
+        if ($value -isnot [bool]) { throw "FEATURES['$name'] must be true or false (`$true or `$false)" }
+        $features[$name] = $value
+    }
+
+    if ($fileRoot -eq '') { $fileRoot = [Environment]::GetFolderPath('UserProfile') }
+    if ($stateDir -eq '') { $stateDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SimpleAdmin' }
+    @{
+        Password           = $password
+        Port               = [int]$port
+        Bind               = $bind
+        Https              = $https
+        FileRoot           = [Environment]::ExpandEnvironmentVariables($fileRoot)
+        IdleTimeoutSeconds = [double]$idle * 60
+        Networks           = $networks
+        Shell              = $shell
+        Features           = $features
+        StateDir           = [Environment]::ExpandEnvironmentVariables($stateDir)
+    }
+}
+
+# Windows PowerShell 5.1 reads a script without a byte order mark in the ANSI code page, so a
+# password with an a-ring saved as UTF-8 by Notepad would arrive garbled. If the file is UTF-8
+# without a BOM, read the text settings again from its UTF-8 text. Returns name -> value for the
+# text settings assigned in the settings block (the last assignment wins), or an empty table.
+function Read-SaUtf8TextSettings {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $found = @{}
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { return $found }
+    $ascii = $true
+    foreach ($b in $bytes) { if ($b -gt 0x7F) { $ascii = $false; break } }
+    if ($ascii) { return $found }
+    try { $text = (New-Object Text.UTF8Encoding($false, $true)).GetString($bytes) }
+    catch { return $found }  # not UTF-8: the ANSI reading was right
+    $begin = $text.IndexOf('# ---- SimpleAdmin settings ----')
+    $end = $text.IndexOf('# ---- end of settings ----')
+    if ($begin -lt 0 -or $end -lt $begin) { return $found }
+    $tokens = $null; $errors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseInput($text.Substring($begin, $end - $begin), [ref]$tokens, [ref]$errors)
+    $assignments = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] }, $false)
+    foreach ($a in $assignments) {
+        $left = $a.Left -as [Management.Automation.Language.VariableExpressionAst]
+        $right = $a.Right -as [Management.Automation.Language.CommandExpressionAst]
+        if ($null -eq $left -or $null -eq $right) { continue }
+        $name = $left.VariablePath.UserPath.ToUpperInvariant()
+        $value = $right.Expression -as [Management.Automation.Language.StringConstantExpressionAst]
+        if ($null -ne $value -and @('PASSWORD', 'BIND', 'FILE_ROOT', 'SHELL', 'STATE_DIR') -contains $name) {
+            $found[$name] = $value.Value
+        }
+    }
+    $found
+}
+
+# TLS: a self-signed certificate in the current user's store (no admin rights, no netsh binding),
+# reused while it is valid and covers every name. StateDir\cert.json records which one it is.
+$SaCertDays = 825
+$SaCertFriendlyName = 'SimpleAdmin'
+
+function Get-SaCertificateNames {
+    param([string[]]$Hostnames, [string[]]$IPs)
+    $names = New-Object Collections.Generic.List[string]
+    foreach ($h in $Hostnames) {
+        if ($h -match '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$' -and -not $names.Contains("DNS=$h")) { $names.Add("DNS=$h") }
+    }
+    foreach ($ip in $IPs) {
+        $address = $null
+        if ([SimpleAdmin.Net]::TryNormalize($ip, [ref]$address)) {
+            $entry = "IPAddress=$address"
+            if (-not $names.Contains($entry)) { $names.Add($entry) }
+        }
+    }
+    if ($names.Count -eq 0) { $names.Add('DNS=localhost') }
+    , $names.ToArray()
+}
+
+function Get-SaStoredCertificate {
+    param([string]$MetaPath, [string[]]$Names)
+    if (-not (Test-Path -LiteralPath $MetaPath)) { return $null }
+    try {
+        $meta = [SimpleAdmin.Json]::Parse([IO.File]::ReadAllText($MetaPath))
+        $thumbprint = [string]$meta['thumbprint']
+        if ($thumbprint -notmatch '^[0-9A-F]{40}$') { return $null }
+        foreach ($name in $Names) { if (@($meta['names']) -notcontains $name) { return $null } }
+        $cert = Get-Item -LiteralPath "Cert:\CurrentUser\My\$thumbprint" -ErrorAction Stop
+        if (-not $cert.HasPrivateKey -or $cert.NotAfter -lt (Get-Date).AddDays(1)) { return $null }
+        return $cert
+    } catch {
+        return $null
+    }
+}
+
+# Returns the X509Certificate2 to serve; throws with a message on how to turn HTTPS off.
+function Get-SaCertificate {
+    param(
+        [Parameter(Mandatory = $true)][string]$StateDir,
+        [string[]]$Hostnames = @(),
+        [string[]]$IPs = @()
+    )
+    $names = Get-SaCertificateNames -Hostnames $Hostnames -IPs $IPs
+    $metaPath = Join-Path $StateDir 'cert.json'
+    $existing = Get-SaStoredCertificate -MetaPath $metaPath -Names $names
+    if ($null -ne $existing) { return $existing }
+    try {
+        if (-not (Test-Path -LiteralPath $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
+        $old = $null
+        if (Test-Path -LiteralPath $metaPath) {
+            try { $old = [string]([SimpleAdmin.Json]::Parse([IO.File]::ReadAllText($metaPath))['thumbprint']) } catch { $old = $null }
+        }
+        $san = '2.5.29.17={text}' + ($names -join '&')
+        $cert = New-SelfSignedCertificate -CertStoreLocation 'Cert:\CurrentUser\My' -Subject 'CN=SimpleAdmin' `
+            -FriendlyName $SaCertFriendlyName -KeyAlgorithm 'ECDSA_nistP256' -KeyExportPolicy NonExportable `
+            -NotAfter (Get-Date).AddDays($SaCertDays) -TextExtension @($san) -ErrorAction Stop
+        $meta = [ordered]@{ thumbprint = $cert.Thumbprint; names = $names }
+        [IO.File]::WriteAllText($metaPath, [SimpleAdmin.Json]::Write($meta))
+        if ($old -match '^[0-9A-F]{40}$' -and $old -ne $cert.Thumbprint) {
+            [void][SimpleAdmin.CertStore]::Delete($old)
+        }
+        # Expired ones this program made earlier (for example with another STATE_DIR) go too.
+        Get-ChildItem -Path 'Cert:\CurrentUser\My' -ErrorAction SilentlyContinue |
+            Where-Object { $_.FriendlyName -eq $SaCertFriendlyName -and $_.Subject -eq 'CN=SimpleAdmin' -and $_.NotAfter -lt (Get-Date) } |
+            ForEach-Object { [void][SimpleAdmin.CertStore]::Delete($_.Thumbprint) }
+        return $cert
+    } catch {
+        throw ("HTTPS is on, but no certificate could be made (" + $_.Exception.Message + "). " +
+            'To run without HTTPS on a network you fully trust, set $HTTPS = $false in the settings at the top of this file.')
+    }
+}
+
+# Windows Defender Firewall: a temporary inbound rule for the port (private profile only) while
+# SimpleAdmin runs as administrator. Without admin rights the caller prints guidance instead.
+$SaFirewallRuleName = 'SimpleAdmin (temporary)'
+# Test-SaElevated is in 40-stats.ps1 (the stats runspaces need it too).
+
+# Removes every rule with the temporary rule's name (also ones left by a run that was killed).
+function Remove-SaFirewallRule {
+    if (-not (Test-SaElevated)) { return }
+    Get-NetFirewallRule -DisplayName $SaFirewallRuleName -ErrorAction SilentlyContinue |
+        Remove-NetFirewallRule -ErrorAction SilentlyContinue
+}
+
+# Adds the rule; returns $true when it was added. Leftover rules are removed first.
+function Add-SaFirewallRule {
+    param([Parameter(Mandatory = $true)][int]$Port)
+    if (-not (Test-SaElevated)) { return $false }
+    Remove-SaFirewallRule
+    New-NetFirewallRule -DisplayName $SaFirewallRuleName -Direction Inbound -Protocol TCP -LocalPort $Port `
+        -Profile Private -Action Allow -ErrorAction Stop | Out-Null
+    $true
+}
+
+# Stats and system info for /api/stats and /api/system, and the runspace pool the core calls them
+# through. The functions run in that pool, so they may only use each other and $SaShared.
+$SaShared = [hashtable]::Synchronized(@{})
+
+function Get-SaCpuSample {
+    $p = Get-CimInstance -ClassName Win32_PerfRawData_PerfOS_Processor -Filter "Name='_Total'" `
+        -Property PercentProcessorTime, Timestamp_Sys100NS -ErrorAction Stop
+    @{ Idle = [double]$p.PercentProcessorTime; Ts = [double]$p.Timestamp_Sys100NS }
+}
+
+# Busy % of all processors since the previous sample (the raw counter is idle time in 100 ns
+# units). The first call takes a 0.2 s baseline; calls closer than 0.5 s reuse the last value.
+function Get-SaCpuPercent {
+    [Threading.Monitor]::Enter($SaShared.SyncRoot)
+    try {
+        $cur = Get-SaCpuSample
+        $prev = $SaShared['CpuPrev']
+        if ($null -eq $prev) {
+            Start-Sleep -Milliseconds 200
+            $prev = $cur
+            $cur = Get-SaCpuSample
+        } elseif ($cur.Ts - $prev.Ts -lt 5000000 -and $null -ne $SaShared['CpuPct']) {
+            return $SaShared['CpuPct']
+        }
+        $span = $cur.Ts - $prev.Ts
+        $pct = 0.0
+        if ($span -gt 0) { $pct = 100 * (1 - ($cur.Idle - $prev.Idle) / $span) }
+        $pct = [math]::Round([math]::Max(0, [math]::Min(100, $pct)), 1)
+        $SaShared['CpuPrev'] = $cur
+        $SaShared['CpuPct'] = $pct
+        $pct
+    } catch {
+        0.0
+    } finally {
+        [Threading.Monitor]::Exit($SaShared.SyncRoot)
+    }
+}
+
+function Get-SaStats {
+    $cpu = Get-SaCpuPercent
+    try {
+        $os = Get-CimInstance -ClassName Win32_OperatingSystem -Property TotalVisibleMemorySize, FreePhysicalMemory -ErrorAction Stop
+        $total = [long]$os.TotalVisibleMemorySize * 1024
+        $mem = [ordered]@{ total = $total; used = [math]::Max([long]0, $total - [long]$os.FreePhysicalMemory * 1024) }
+        $SaShared['Mem'] = $mem
+    } catch {
+        $mem = $SaShared['Mem']  # the last good value (zeros until there is one)
+        if ($null -eq $mem) { $mem = [ordered]@{ total = 0; used = 0 } }
+    }
+    $disks = New-Object Collections.ArrayList
+    try {
+        foreach ($d in Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType=3' -Property DeviceID, Size, FreeSpace -ErrorAction Stop) {
+            if ($d.Size -gt 0) {
+                [void]$disks.Add([ordered]@{ mount = $d.DeviceID + '\'; total = [long]$d.Size; used = [long]$d.Size - [long]$d.FreeSpace })
+            }
+        }
+    } catch {
+        foreach ($d in [IO.DriveInfo]::GetDrives()) {
+            if ($d.DriveType -eq 'Fixed' -and $d.IsReady -and $d.TotalSize -gt 0) {
+                [void]$disks.Add([ordered]@{ mount = $d.Name; total = $d.TotalSize; used = $d.TotalSize - $d.TotalFreeSpace })
+            }
+        }
+    }
+    [ordered]@{
+        ts      = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0
+        cpu_pct = $cpu
+        mem     = $mem
+        disks   = $disks
+    }
+}
+
+function Test-SaElevated {
+    $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+    $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Get-SaSystemInfo {
+    $os = Get-CimInstance -ClassName Win32_OperatingSystem -Property Caption, BuildNumber, LastBootUpTime -ErrorAction Stop
+    $edition = ($os.Caption -replace '^\s*Microsoft\s+', '' -replace '^Windows\s+', '').Trim()
+    [ordered]@{
+        os         = 'Windows'
+        os_version = "$edition (build $($os.BuildNumber))"
+        uptime_s   = [long]((Get-Date) - $os.LastBootUpTime).TotalSeconds
+        elevated   = [bool](Test-SaElevated)
+    }
+}
+
+# The busiest GPU's busy %: per engine, the utilisation summed over processes; the busiest engine
+# of any adapter wins (as Task Manager shows it). $null when there are no GPU counters.
+function Get-SaGpu {
+    $engines = Get-CimInstance -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine `
+        -Property Name, UtilizationPercentage -ErrorAction Stop
+    $sums = @{}
+    foreach ($e in $engines) {
+        if ($e.Name -match 'luid_(0x[0-9A-Fa-f]+_0x[0-9A-Fa-f]+)_phys_([0-9]+)_eng_([0-9]+)') {
+            $key = $Matches[1] + '/' + $Matches[2] + '/' + $Matches[3]
+            $sums[$key] = [double]$sums[$key] + [double]$e.UtilizationPercentage
+        }
+    }
+    if ($sums.Count -eq 0) { return $null }
+    $busiest = ($sums.Values | Measure-Object -Maximum).Maximum
+    [double][math]::Min(100, [math]::Max(0, $busiest))
+}
+
+# The action host the core calls: "stats", "system" and "gpu", each in a pooled runspace.
+function New-SaActions {
+    param([int]$MaxRunspaces = 4)
+    $state = [Management.Automation.Runspaces.InitialSessionState]::CreateDefault2()
+    $state.ExecutionPolicy = [Microsoft.PowerShell.ExecutionPolicy]::Bypass
+    $state.ImportPSModule(@('CimCmdlets'))
+    foreach ($name in 'Get-SaCpuSample', 'Get-SaCpuPercent', 'Get-SaStats', 'Test-SaElevated', 'Get-SaSystemInfo', 'Get-SaGpu') {
+        $definition = (Get-Item -LiteralPath "function:$name").ScriptBlock.ToString()
+        $state.Commands.Add((New-Object Management.Automation.Runspaces.SessionStateFunctionEntry($name, $definition)))
+    }
+    $state.Variables.Add((New-Object Management.Automation.Runspaces.SessionStateVariableEntry('SaShared', $SaShared, 'Samples shared by the runspaces')))
+    $commands = @{ stats = 'Get-SaStats'; system = 'Get-SaSystemInfo'; gpu = 'Get-SaGpu' }
+    New-Object SimpleAdmin.RunspaceActions($state, $commands, $MaxRunspaces)
+}
+
+# Start-up: settings, certificate, the core server, the firewall rule, Ctrl+C and clean-up.
+
+# One console line. The core's Log keeps lines from its threads and from here in one order.
+function Write-SaLine {
+    param([string]$Line)
+    if ('SimpleAdmin.Log' -as [type]) { [SimpleAdmin.Log]::Say($Line) } else { [Console]::Out.WriteLine($Line) }
+}
+
+# Windows PowerShell 5.1 started from inside PowerShell 7 inherits PowerShell 7's module paths and
+# then loads the wrong built-in modules (the Cert: drive goes missing). Keep only its own paths.
+function Repair-SaModulePath {
+    if ($PSVersionTable.PSEdition -eq 'Core') { return }
+    $kept = @($env:PSModulePath -split ';' | Where-Object { $_ -and $_ -notmatch '\\PowerShell\\' })
+    $env:PSModulePath = $kept -join ';'
+}
+
+function Get-SaInnermostMessage {
+    param($ErrorRecord)
+    $e = $ErrorRecord.Exception
+    while ($null -ne $e.InnerException) { $e = $e.InnerException }
+    $e.Message
+}
+
+# Runs the server until it is stopped; returns the exit code.
+function Invoke-SaMain {
+    param([string]$ScriptPath, [hashtable]$Config)
+    Repair-SaModulePath
+    try {
+        Import-SaCore -Source $SaCoreSource
+    } catch {
+        Write-SaLine ('Error: the network core could not be compiled: ' + (Get-SaInnermostMessage $_))
+        return 1
+    }
+    if ($ScriptPath -and $PSVersionTable.PSEdition -ne 'Core') {
+        $utf8 = Read-SaUtf8TextSettings -Path $ScriptPath
+        foreach ($key in $utf8.Keys) { $Config[$key] = $utf8[$key] }
+    }
+    try {
+        $settings = Get-SaSettings -Config $Config
+    } catch {
+        Write-SaLine ('Error: ' + $_.Exception.Message)
+        return 1
+    }
+    if ($settings.Password -eq '') {
+        Write-SaLine 'Warning: PASSWORD is empty. Anyone on the allowed networks can log in.'
+    }
+    $hostname = [Net.Dns]::GetHostName()
+    $ips = [SimpleAdmin.Addresses]::LocalIps($hostname)
+    $names = [SimpleAdmin.Addresses]::ServerNames($hostname)
+    $addresses = [SimpleAdmin.Addresses]::ServerAddresses($settings.Bind, $ips)
+    $cert = $null
+    if ($settings.Https) {
+        try {
+            $cert = Get-SaCertificate -StateDir $settings.StateDir -Hostnames $names -IPs $addresses
+        } catch {
+            Write-SaLine ('Error: ' + $_.Exception.Message)
+            return 1
+        }
+    }
+
+    $options = New-Object SimpleAdmin.ServerOptions
+    $options.Password = $settings.Password
+    $options.Port = $settings.Port
+    $options.Bind = $settings.Bind
+    $options.Certificate = $cert
+    $options.IdleTimeoutSeconds = $settings.IdleTimeoutSeconds
+    $options.Networks = $settings.Networks
+    $options.Version = $SaVersion
+    $options.Hostname = $hostname
+    $options.Ips = $ips
+    $options.HostNames = $names
+    $options.HostAddresses = $addresses
+    foreach ($name in $settings.Features.Keys) { $options.SetFeature($name, $settings.Features[$name]) }
+    foreach ($url in $SaAssets.Keys) { $options.AddAsset($url, $SaAssets[$url].Type, $SaAssets[$url].Base64) }
+
+    $actions = New-SaActions
+    $server = New-Object SimpleAdmin.Server($options, $actions)
+    try {
+        $server.Start()
+    } catch {
+        Write-SaLine ('Error: ' + (Get-SaInnermostMessage $_))
+        return 1
+    }
+
+    $firewall = $false
+    $keys = $false
+    try {
+        $loopback = $settings.Bind -match '^127\.' -or $settings.Bind -eq '::1'
+        if (-not $loopback) {
+            if (Test-SaElevated) {
+                try { $firewall = Add-SaFirewallRule -Port $settings.Port }
+                catch { Write-SaLine ('Warning: the temporary firewall rule could not be added (' + $_.Exception.Message + '). Other devices may be blocked.') }
+            } else {
+                Write-SaLine ('Warning: SimpleAdmin is not running as administrator, so Windows Firewall may block other devices. ' +
+                    'To let them in, start it as administrator: it then adds a temporary rule for port ' + $settings.Port + ' and removes it on stop.')
+            }
+        }
+        foreach ($ip in [SimpleAdmin.Addresses]::ListenAddresses($settings.Bind, $ips)) {
+            Write-SaLine ('Listening on ' + $server.Scheme + '://' + [SimpleAdmin.Addresses]::UrlHost($ip) + ':' + $settings.Port)
+        }
+        if ($null -ne $cert) {
+            Write-SaLine ('Certificate fingerprint (SHA-256): ' + [SimpleAdmin.Addresses]::Fingerprint($cert.RawData))
+        }
+        Write-SaLine 'Ctrl+C to stop'
+        try {
+            if (-not [Console]::IsInputRedirected) {
+                [Console]::TreatControlCAsInput = $true
+                $keys = $true
+            }
+        } catch {
+            $keys = $false
+        }
+        $stop = $false
+        while (-not $stop -and -not $server.WaitForStop(250)) {
+            while ($keys -and [Console]::KeyAvailable) {
+                $key = [Console]::ReadKey($true)
+                if ($key.Key -eq [ConsoleKey]::C -and ($key.Modifiers -band [ConsoleModifiers]::Control)) { $stop = $true }
+            }
+        }
+    } finally {
+        $server.Stop()
+        if ($keys) { try { [Console]::TreatControlCAsInput = $false } catch { $keys = $false } }
+        if ($firewall) { Remove-SaFirewallRule }
+        Write-SaLine 'SimpleAdmin stopped.'
+    }
+    return 0
 }
 
 # Dot-sourcing (for tests) loads everything above and starts nothing.
 if ($MyInvocation.InvocationName -eq '.') { return }
 if ($Version) { Write-Output $SaVersion; exit 0 }
-Write-Output 'Server not implemented yet'
-exit 1
+$SaConfig = @{}
+foreach ($SaName in $SaSettingNames) { $SaConfig[$SaName] = Get-Variable -Name $SaName -ValueOnly -ErrorAction SilentlyContinue }
+$SaExitCode = @(Invoke-SaMain -ScriptPath $PSCommandPath -Config $SaConfig)[-1]
+if ('SimpleAdmin.ProcessExit' -as [type]) { [SimpleAdmin.ProcessExit]::ExitNow([int]$SaExitCode) }
+exit ([int]$SaExitCode)

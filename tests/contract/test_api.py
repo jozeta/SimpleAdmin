@@ -678,7 +678,7 @@ class StartupTests(ContractCase):
             try:
                 sock.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
                 data = sock.recv(4096)
-            except (ConnectionResetError, BrokenPipeError):
+            except ConnectionError:  # reset, broken pipe, or aborted (WinError 10053 on Windows)
                 data = b""
         self.assertEqual(data, b"", "server answered a refused connection")
         match = running.wait_for(

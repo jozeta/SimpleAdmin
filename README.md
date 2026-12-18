@@ -8,7 +8,7 @@ local network, and stop it when you're done. It needs no installation, packages 
 - **Windows:** `simpleadmin.ps1` (the built-in Windows PowerShell 5.1)
 
 **Version:** 0.2.0 · **Status:** early development. The macOS/Linux server, the live dashboard and
-users and groups work; the Windows server is next. Sections not built yet are described as they
+users and groups work, and the Windows server runs the dashboard (its users section comes later). Sections not built yet are described as they
 will be in version 1.0. The [milestones](#roadmap) show what exists so far.
 
 ## What's new

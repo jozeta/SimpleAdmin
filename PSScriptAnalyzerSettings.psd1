@@ -8,7 +8,11 @@
         'PSAvoidGlobalVars',
         # Variables are shared across parts and across Pester's BeforeAll / It blocks, which this
         # rule can't follow (every finding was one of these).
-        'PSUseDeclaredVarsMoreThanAssignments'
+        'PSUseDeclaredVarsMoreThanAssignments',
+        # Internal functions of one script, named in the plan (Get-SaSettings, Get-SaStats); they
+        # are not cmdlets for interactive use, so -WhatIf / -Confirm and singular nouns don't apply.
+        'PSUseSingularNouns',
+        'PSUseShouldProcessForStateChangingFunctions'
     )
     Rules        = @{
         # Must run unchanged on Windows PowerShell 5.1 and PowerShell 7.

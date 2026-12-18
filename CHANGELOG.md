@@ -4,6 +4,13 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+- Windows server: `simpleadmin.ps1` now runs. Its network core is C# compiled at start with `Add-Type` (no install, no admin rights, no `netsh`): HTTPS through `SslStream` (TLS 1.2, and 1.3 on Windows 11 / Server 2022), the same routes, login back-off, Host and Origin checks, connection limits, stats WebSocket and idle timeout as the macOS/Linux server, and the API contract suite passes against it on Windows PowerShell 5.1 and PowerShell 7. The dashboard reads CPU, memory and disks from WMI, and GPU usage from the GPU Engine performance counters. The users routes answer `501 not_supported` until the Windows users backend is built.
+- Windows certificate: self-signed (ECDSA P-256, 825 days) in the current user's certificate store, reused while it is valid and covers this computer's names; a replaced or expired SimpleAdmin certificate is removed.
+- Windows firewall: started as administrator, SimpleAdmin adds a temporary inbound rule for its port (private networks only, `SimpleAdmin (temporary)`) and removes it on stop; otherwise it prints how to let other devices in.
+- Windows: a password with characters such as `å` works even when Notepad saved the file as UTF-8 without a byte order mark, and Windows PowerShell started from inside PowerShell 7 still finds its certificate store.
+- Windows: Defender with real-time protection doesn't flag the script (checked with a downloaded, unblocked copy on Windows 11).
+- The repository keeps LF line endings (`.gitattributes`), so a Windows checkout builds the same `dist/` files.
+
 ## 0.2.0 (2026-12-18)
 
 - Users section in the web app: the accounts as a table (cards on phones) with search and a "Show system accounts" switch; a drawer per user for groups (the primary group is fixed), reset password, lock or unlock (with "Also end their open sessions now") and delete (type the name, keep or delete the home folder); a "New user" form with a password show/hide and Generate button. Without administrator rights a banner explains and every change is greyed with a lock and says why when used. The phone bottom bar now scrolls inside itself, because nine sections need more than 375 px.

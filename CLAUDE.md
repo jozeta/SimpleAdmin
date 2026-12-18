@@ -17,7 +17,8 @@ power. The full design, with goals, non-goals and every decision, is in
 
 Status: milestone 0.2 (foundation and dashboard) in progress: the Python server, its API and the
 web UI (login, shell, live dashboard) work; the Users section (macOS and Linux) is built ahead of
-schedule (milestone 0.7); the Windows server is next. Milestones: 0.2 foundation and
+schedule (milestone 0.7); the Windows server (C# core in `src/cs`, PowerShell host in `src/ps`) passes the contract
+suite on Windows PowerShell 5.1 and PowerShell 7, without the users backend. Milestones: 0.2 foundation and
 dashboard → 0.3 files and processes → 0.4 terminal → 0.5 services and logs → 0.6 updates and power →
 1.0 polish.
 
@@ -43,8 +44,14 @@ npx eslint src/ui                                    # ESLint with no-unsanitize
 .venv/bin/ruff check .                               # Python lint
 ```
 
-- Planned: PowerShell unit tests (Pester 5), PSScriptAnalyzer, and the contract suite against
-  `dist/simpleadmin.ps1` (`SA_SERVER=ps`); CI on Ubuntu, macOS and Windows.
+```powershell
+Invoke-Pester tests/ps -Output Detailed                                   # Pester 5; run in a new process (compiled types stay loaded)
+Invoke-ScriptAnalyzer -Recurse -Path src/ps -Settings PSScriptAnalyzerSettings.psd1
+$env:SA_SERVER='ps'; python -m unittest tests.contract.test_api          # contract suite on Windows ($env:SA_PWSH='1' for pwsh)
+```
+
+- Run Pester under both `powershell` (5.1, C# 5 compiler) and `pwsh`.
+- Planned: CI on Ubuntu, macOS and Windows.
 - `python3 build.py --check` fails if `dist/` is out of date.
 
 ## Layout

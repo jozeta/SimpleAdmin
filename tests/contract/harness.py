@@ -14,6 +14,7 @@ SIGTERM, then stops the server.
 from __future__ import annotations
 
 import argparse
+import atexit
 import base64
 import hashlib
 import http.client
@@ -416,7 +417,45 @@ class Running:
                 self.proc.stdout.close()
             except (OSError, ValueError, RuntimeError):
                 pass
+        if self.kind == "ps":
+            _note_windows_certificate(self.tmp / "state" / "cert.json")
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+# The Windows server keeps its certificate in the user's store (Cert:/CurrentUser/My), outside the
+# temporary STATE_DIR. Each run makes one, so the harness removes them all in one go at exit.
+_windows_certificates: list = []
+
+
+def _note_windows_certificate(meta_path: Path):
+    try:
+        thumbprint = json.loads(meta_path.read_text(encoding="utf-8")).get("thumbprint", "")
+    except (OSError, ValueError, AttributeError):
+        return
+    if re.fullmatch(r"[0-9A-F]{40}", str(thumbprint)):
+        if not _windows_certificates:
+            atexit.register(_remove_windows_certificates)
+        _windows_certificates.append(thumbprint)
+
+
+def _remove_windows_certificates():
+    """Remove the certificates and their private keys (as the server's CertStore.Delete does)."""
+    thumbs = ",".join(f"'{t}'" for t in _windows_certificates)
+    script = (
+        "$s = New-Object Security.Cryptography.X509Certificates.X509Store('My','CurrentUser');"
+        "$s.Open('ReadWrite');"
+        f"foreach ($t in @({thumbs})) {{"
+        " foreach ($c in $s.Certificates.Find('FindByThumbprint', $t, $false)) {"
+        "  try { $k = [Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPrivateKey($c);"
+        "   if ($k -is [Security.Cryptography.ECDsaCng]) { $k.Key.Delete() } } catch { }"
+        "  $s.Remove($c) } };"
+        "$s.Close()"
+    )
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def _command(kind, script):
