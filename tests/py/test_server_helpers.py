@@ -385,3 +385,35 @@ class WildcardSpellingTests(unittest.TestCase):
             self.assertEqual(addresses, ["127.0.0.1", "::1", "192.168.0.5"], bind)
         _, addresses = sa._server_names(_settings("10.0.0.5"), "host", ["192.168.0.5"])
         self.assertEqual(addresses[-1], "10.0.0.5")
+
+
+class ExtraHostsServerTests(unittest.TestCase):
+    def settings(self, extra):
+        return sa.load_settings({
+            "PASSWORD": "x", "PORT": 8443, "BIND": "0.0.0.0", "HTTPS": True, "FILE_ROOT": "~",
+            "IDLE_TIMEOUT_MINUTES": 1, "ALLOWED_NETWORKS": ["private"], "SHELL": "",
+            "FEATURES": {}, "STATE_DIR": "~/.sa", "EXTRA_HOSTS": extra,
+        })
+
+    def test_names_and_addresses_join_the_server_names(self):
+        names, addresses = sa._server_names(
+            self.settings(["server.home.arpa", "10.8.0.1", "fd00::5"]), "host", ["192.168.0.5"])
+        self.assertIn("server.home.arpa", names)
+        self.assertIn("10.8.0.1", addresses)
+        self.assertIn("fd00::5", addresses)
+        self.assertNotIn("10.8.0.1", names)
+
+    def test_allow_list_admits_them(self):
+        names, addresses = sa._server_names(
+            self.settings(["server.home.arpa", "fd00::5"]), "host", [])
+        allowed = sa.allowed_hosts(names, addresses)
+        self.assertIn("server.home.arpa", allowed)
+        self.assertIn("[fd00::5]", allowed)
+
+    def test_certificate_inputs_include_them(self):
+        names, addresses = sa._certificate_inputs(self.settings(["server.home.arpa"]), "host")
+        self.assertIn("server.home.arpa", names)
+
+    def test_console_lists_extra_names(self):
+        self.assertEqual(sa._extra_urls(self.settings(["server.home.arpa", "fd00::5"]), "https"),
+                         ["https://server.home.arpa:8443", "https://[fd00::5]:8443"])

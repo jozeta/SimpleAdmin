@@ -34,6 +34,9 @@ FEATURES = {
     "power": True,
     "users": True,
 }
+# Extra host names or IP addresses SimpleAdmin answers to and puts in its certificate, e.g.
+# ["server.home.arpa", "studio.tail1234.ts.net"]. List only names you control. No wildcards.
+EXTRA_HOSTS = []
 # Where the generated certificate is kept.
 STATE_DIR = "~/.simpleadmin"
 # ---- end of settings ----

@@ -34,6 +34,9 @@ FEATURES = {
     "power": True,
     "users": True,
 }
+# Extra host names or IP addresses SimpleAdmin answers to and puts in its certificate, e.g.
+# ["server.home.arpa", "studio.tail1234.ts.net"]. List only names you control. No wildcards.
+EXTRA_HOSTS = []
 # Where the generated certificate is kept.
 STATE_DIR = "~/.simpleadmin"
 # ---- end of settings ----
@@ -7317,9 +7320,10 @@ ASSETS = {
 
 # Settings: reads the config block globals and validates them.
 import ipaddress
+import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 DEFAULT_STATE_DIR = "~/.simpleadmin"
 
@@ -7356,6 +7360,29 @@ class Settings:
     shell: str
     features: Dict[str, bool]
     state_dir: Path
+    extra_hosts: Tuple[str, ...] = ()
+
+
+_LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def _extra_host(item):
+    """One EXTRA_HOSTS entry as a case-folded name or a compressed address; SettingsError if not."""
+    if not isinstance(item, str):
+        raise SettingsError("EXTRA_HOSTS entries must be text, got %r" % (item,))
+    if "%" not in item and item == item.strip():
+        try:
+            return ipaddress.ip_address(item).compressed
+        except ValueError:
+            pass
+    name = item.lower()
+    if name.endswith("."):
+        name = name[:-1]
+    if name and len(name) <= 253 and all(_LABEL.match(label) for label in name.split(".")):
+        return name
+    raise SettingsError(
+        "EXTRA_HOSTS has an invalid entry %r: use a host name such as server.home.arpa or an IP "
+        "address, without wildcards, ports or https://" % (item,))
 
 
 def _need(ns, name, types, label):
@@ -7382,6 +7409,14 @@ def load_settings(ns):
     shell = _need(ns, "SHELL", (str,), "text")
     feats_in = _need(ns, "FEATURES", (dict,), "a dictionary")
     state_dir = _need(ns, "STATE_DIR", (str,), "text")
+    extra_in = ns.get("EXTRA_HOSTS", [])  # older config files don't have the line
+    if not isinstance(extra_in, (list, tuple)):
+        raise SettingsError("EXTRA_HOSTS must be a list of host names or IP addresses")
+    extra_hosts = []
+    for item in extra_in:
+        host = _extra_host(item)
+        if host not in extra_hosts:
+            extra_hosts.append(host)
 
     networks = []
     for item in nets_in:
@@ -7412,6 +7447,7 @@ def load_settings(ns):
         idle_timeout_s=float(idle) * 60 if idle else 0,
         allowed_networks=networks, shell=shell, features=features,
         state_dir=Path(state_dir or DEFAULT_STATE_DIR).expanduser(),
+        extra_hosts=tuple(extra_hosts),
     )
 
 # Security core: network allow-list, password check, login back-off, sessions.
@@ -10459,7 +10495,20 @@ def _server_names(settings, hostname, ips):
     addresses = ["127.0.0.1", "::1"] + list(ips)
     if settings.bind and not _is_unspecified(settings.bind):  # "" is the IPv4 wildcard
         addresses.append(settings.bind)
+    for host in settings.extra_hosts:  # validated in load_settings: a name or an address
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            names.append(host)
+        else:
+            addresses.append(host)
     return names, addresses
+
+
+def _extra_urls(settings, scheme):
+    """Console URLs for the EXTRA_HOSTS entries."""
+    return ["%s://%s:%d" % (scheme, _url_host(host), settings.port)
+            for host in settings.extra_hosts]
 
 
 def _certificate_inputs(settings, hostname):
@@ -10514,6 +10563,8 @@ def main(argv):
         idle.touch()  # the idle clock starts when the server is listening
         for ip in _listen_addresses(server.listener, ips):
             say("Listening on %s://%s:%d" % (server.scheme, _url_host(ip), settings.port))
+        for url in _extra_urls(settings, server.scheme):
+            say("Also answers at %s" % url)
         if cert:
             say("Certificate fingerprint (SHA-256): %s" % cert.fingerprint_sha256)
         say("Ctrl+C to stop")
