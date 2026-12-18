@@ -632,6 +632,20 @@ class InterfaceAddressTests(unittest.TestCase):
                                "2001:db8:1::a1b2", "10.0.0.5", "100.72.1.9",
                                "fd7a:115c:a1e0::1"])
 
+    def test_unrecognised_output_is_unreadable_not_empty(self):
+        # A tool that exits 0 but prints a format the parser doesn't know must not count as a
+        # complete list with no addresses: that would hide exposure behind "port forward only".
+        run, which, _ = self.fake({"/sbin/ifconfig": "something else entirely\n"})
+        self.assertIsNone(sa.interface_addresses(run=run, which=which, system="darwin"))
+        run, which, _ = self.fake({"/sbin/ip": "busybox says hi\n", "/sbin/ifconfig": "nope\n"})
+        self.assertIsNone(sa.interface_addresses(run=run, which=which, system="linux",
+                                                 if_inet6="/nonexistent"))
+
+    def test_only_loopback_is_unreadable(self):
+        lo_only = "lo0: flags=8049<UP,LOOPBACK>\n\tinet 127.0.0.1 netmask 0xff000000\n"
+        run, which, _ = self.fake({"/sbin/ifconfig": lo_only})
+        self.assertIsNone(sa.interface_addresses(run=run, which=which, system="darwin"))
+
     def test_linux_prefers_ip(self):
         run, which, calls = self.fake({"/sbin/ip": fx("ip_addr_linux.txt")})
         got = sa.interface_addresses(run=run, which=which, system="linux", if_inet6="/nonexistent")

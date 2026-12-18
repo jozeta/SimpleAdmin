@@ -494,7 +494,10 @@ def interface_addresses(run=None, which=None, system=None, if_inet6="/proc/net/i
             return False
         if code != 0:
             return False
-        found.extend(parse(out))
+        parsed = parse(out)
+        if not parsed:  # exit 0 but a format we don't recognise: unreadable, not empty
+            return False
+        found.extend(parsed)
         return True
 
     if system == "darwin":
@@ -515,7 +518,8 @@ def interface_addresses(run=None, which=None, system=None, if_inet6="/proc/net/i
         addr = normalize_ip(text)
         if not addr.is_loopback and str(addr) not in addresses:
             addresses.append(str(addr))
-    return addresses
+    # Nothing but loopback is no evidence of a complete list: assume the worst instead.
+    return addresses or None
 
 
 def _uptime_s():
