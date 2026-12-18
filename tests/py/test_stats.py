@@ -357,8 +357,11 @@ class ReachabilityTests(unittest.TestCase):
         r = sa.reachability(cfg(nets=["0.0.0.0/0"]), ["192.168.0.195"], ANY4)
         self.assertEqual(r["internet"], "port_forward_only")
 
-    def test_cgnat_is_not_public(self):
+    def test_cgnat_address_admitted_by_allow_list_is_exposed(self):
+        # other customers of the same ISP share 100.64.0.0/10 and can connect
         r = sa.reachability(cfg(nets=["0.0.0.0/0"]), ["100.64.3.4"], ANY4)
+        self.assertEqual(r["internet"], "exposed")
+        r = sa.reachability(cfg(nets=["8.0.0.0/8"]), ["100.64.3.4"], ANY4)
         self.assertEqual(r["internet"], "port_forward_only")
 
     def test_loopback_listener_is_only_this_computer(self):
@@ -540,8 +543,8 @@ class ReachabilityTests(unittest.TestCase):
         self.assertEqual(r["internet"], "port_forward_only")
 
     def test_lan_candidates_follow_the_listener_family(self):
-        r = sa.reachability(cfg(), ["fd00::5"], ANY4)
-        self.assertEqual(r["lan"], {"reachable": False, "url": None})
+        r = sa.reachability(cfg(), ["fd00::5"], ANY4)  # no IPv4 address at all
+        self.assertEqual(r["lan"], {"reachable": True, "url": None})
         r = sa.reachability(cfg(nets=["fc00::/7"]), ["192.168.0.5", "fd00::5"], ANY4)
         self.assertEqual(r["lan"], {"reachable": False, "url": None})
         r = sa.reachability(cfg(), ["fd00::5"], DUAL)
@@ -583,3 +586,110 @@ class ReachabilityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InterfaceAddressTests(unittest.TestCase):
+    def test_parse_ifconfig_macos(self):
+        self.assertEqual(sa.parse_ifconfig(fx("ifconfig_macos.txt")), [
+            "127.0.0.1", "::1", "fe80::1", "fe80::1c2a:3b4c:5d6e:7f80", "192.168.0.195",
+            "2001:db8:1::5", "2001:db8:1::a1b2", "10.0.0.5", "100.72.1.9", "fd7a:115c:a1e0::1"])
+
+    def test_parse_ifconfig_linux_both_formats(self):
+        self.assertEqual(sa.parse_ifconfig(fx("ifconfig_linux.txt")), [
+            "203.0.113.7", "fe80::216:3eff:fe00:1", "10.0.0.5", "2001:db8:3::9",
+            "127.0.0.1", "::1"])
+
+    def test_parse_ip_addr(self):
+        self.assertEqual(sa.parse_ip_addr(fx("ip_addr_linux.txt")), [
+            "127.0.0.1", "::1", "203.0.113.7", "2001:db8:2::7", "fe80::216:3eff:fe00:1",
+            "10.0.0.5", "172.17.0.1"])
+
+    def test_parse_if_inet6_skips_malformed_lines(self):
+        self.assertEqual(sa.parse_if_inet6(fx("if_inet6.txt")),
+                         ["::1", "2001:db8:2::7", "fe80::216:3eff:fe00:1"])
+
+    def fake(self, outputs, tools=("ifconfig", "ip")):
+        calls = []
+
+        def run(argv, timeout=None):
+            calls.append(argv)
+            out = outputs.get(argv[0])
+            if isinstance(out, Exception):
+                raise out
+            return (0, out, "") if out is not None else (1, "", "error")
+
+        def which(name):
+            return "/sbin/" + name if name in tools else None
+        return run, which, calls
+
+    def test_macos_uses_ifconfig_and_drops_loopback(self):
+        run, which, calls = self.fake({"/sbin/ifconfig": fx("ifconfig_macos.txt")})
+        got = sa.interface_addresses(run=run, which=which, system="darwin")
+        self.assertEqual(calls, [["/sbin/ifconfig", "-a"]])
+        # fe80::1 on lo0 is link-local, not loopback; link-local addresses never make a URL
+        self.assertEqual(got, ["fe80::1", "fe80::1c2a:3b4c:5d6e:7f80", "192.168.0.195",
+                               "2001:db8:1::5",
+                               "2001:db8:1::a1b2", "10.0.0.5", "100.72.1.9",
+                               "fd7a:115c:a1e0::1"])
+
+    def test_linux_prefers_ip(self):
+        run, which, calls = self.fake({"/sbin/ip": fx("ip_addr_linux.txt")})
+        got = sa.interface_addresses(run=run, which=which, system="linux", if_inet6="/nonexistent")
+        self.assertEqual(calls, [["/sbin/ip", "-o", "addr", "show"]])
+        self.assertEqual(got, ["203.0.113.7", "2001:db8:2::7", "fe80::216:3eff:fe00:1",
+                               "10.0.0.5", "172.17.0.1"])
+
+    def test_linux_falls_back_to_proc_and_ifconfig(self):
+        run, which, _ = self.fake({"/sbin/ifconfig": fx("ifconfig_linux.txt")}, tools=("ifconfig",))
+        got = sa.interface_addresses(run=run, which=which, system="linux",
+                                     if_inet6=str(FIX / "if_inet6.txt"))
+        self.assertEqual(got, ["2001:db8:2::7", "fe80::216:3eff:fe00:1", "203.0.113.7",
+                               "10.0.0.5", "2001:db8:3::9"])
+
+    def test_nothing_readable_is_none(self):
+        run, which, _ = self.fake({}, tools=())
+        self.assertIsNone(sa.interface_addresses(run=run, which=which, system="darwin"))
+        self.assertIsNone(sa.interface_addresses(run=run, which=which, system="linux",
+                                                 if_inet6=str(FIX / "if_inet6.txt")))
+        run, which, _ = self.fake({"/sbin/ifconfig": OSError("boom")})
+        self.assertIsNone(sa.interface_addresses(run=run, which=which, system="darwin"))
+        run, which, _ = self.fake({"/sbin/ifconfig": subprocess.TimeoutExpired("x", 5)})
+        self.assertIsNone(sa.interface_addresses(run=run, which=which, system="darwin"))
+
+
+class ReachabilityAddressSetTests(unittest.TestCase):
+    def test_multi_nic_wildcard_finds_the_allowed_interface(self):
+        r = sa.reachability(cfg(), ["203.0.113.7", "10.0.0.5"], ANY4)
+        self.assertEqual(r["lan"], {"reachable": True, "url": "https://10.0.0.5:8443"})
+        r = sa.reachability(cfg(nets=["0.0.0.0/0"]), ["192.168.0.5", "203.0.113.9"], ANY4)
+        self.assertEqual(r["internet"], "exposed")
+
+    def test_url_prefers_the_displayed_address(self):
+        r = sa.reachability(cfg(), ["172.17.0.1", "192.168.0.5"], ANY4, ips=["192.168.0.5"])
+        self.assertEqual(r["lan"]["url"], "https://192.168.0.5:8443")
+
+    def test_cgnat_served_address_admitted_by_allow_list_is_exposed(self):
+        r = sa.reachability(cfg(nets=["private", "100.64.0.0/10"]), ["100.72.1.9"], ANY4)
+        self.assertEqual(r["internet"], "exposed")
+
+    def test_no_address_of_a_served_family_gets_benefit_of_the_doubt(self):
+        r = sa.reachability(cfg(), ["2001:db8:1::5"], ANY4)
+        self.assertEqual(r["lan"], {"reachable": True, "url": None})
+
+    def test_unknown_address_set_gives_benefit_of_the_doubt(self):
+        r = sa.reachability(cfg(), None, ANY4, ips=["192.168.0.5"])
+        self.assertEqual(r, {"lan": {"reachable": True, "url": "https://192.168.0.5:8443"},
+                             "internet": "blocked"})
+        r = sa.reachability(cfg(nets=["10.0.0.0/8", "100.64.0.0/10"]), None, ANY4,
+                            ips=["192.168.0.5"])
+        self.assertEqual(r, {"lan": {"reachable": True, "url": None}, "internet": "exposed"})
+        self.assertEqual(sa.reachability(cfg(nets=["0.0.0.0/0"]), None, lis("127.0.0.1"),
+                                         ips=["192.168.0.5"]), NO_LAN)
+        self.assertEqual(sa.reachability(cfg(nets=["127.0.0.0/8"]), None, ANY4), NO_LAN)
+
+    def test_system_info_uses_the_address_set_only_for_reach(self):
+        body = sa.system_info(cfg(nets=["0.0.0.0/0"]), ips=["192.168.0.5"], hostname="h",
+                              listener=ANY4, addresses=["192.168.0.5", "203.0.113.7"])
+        self.assertEqual(body["ips"], ["192.168.0.5"])
+        self.assertEqual(body["reach"]["internet"], "exposed")
+        self.assertEqual(body["reach"]["lan"]["url"], "https://192.168.0.5:8443")

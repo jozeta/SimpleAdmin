@@ -674,7 +674,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_system(self, token):
         body = system_info(self.server.settings, ips=self.server.ips,
-                           hostname=self.server.hostname, listener=self.server.listener)
+                           hostname=self.server.hostname, listener=self.server.listener,
+                           addresses=self.server.addresses)
         timeout = self.server.settings.idle_timeout_s
         body["version"] = __version__
         body["idle_timeout_s"] = int(timeout) if float(timeout).is_integer() else timeout
@@ -837,6 +838,7 @@ class Server(ThreadingHTTPServer):
         self.idle = idle
         self.hostname = hostname
         self.ips = list(ips)
+        self.addresses = interface_addresses()  # for the reachability indicator only
         self.allowed_hosts = allowed_hosts(host_names, host_ips)
         self.sessions = Sessions()
         self.limiter = LoginLimiter()

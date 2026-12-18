@@ -438,6 +438,86 @@ def local_ips(probe_ipv6=True):
     return found
 
 
+_INET_RE = re.compile(r"^\s*inet6?\s+(?:addr:\s*)?([0-9A-Fa-f:.]+)", re.M)
+_IP_ADDR_RE = re.compile(r"\sinet6?\s+([0-9A-Fa-f:.]+)")
+
+
+def _valid(texts):
+    out = []
+    for text in texts:
+        try:
+            ipaddress.ip_address(text)
+        except ValueError:
+            continue
+        out.append(text)
+    return out
+
+
+def parse_ifconfig(text):
+    """Addresses from `ifconfig -a` (macOS, and Linux net-tools in either format), in order."""
+    return _valid(_INET_RE.findall(text))
+
+
+def parse_ip_addr(text):
+    """Addresses from `ip -o addr show`, in order."""
+    return _valid(_IP_ADDR_RE.findall(text))
+
+
+def parse_if_inet6(text):
+    """IPv6 addresses from /proc/net/if_inet6 (32 hex digits first on each line)."""
+    out = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 6 and re.fullmatch(r"[0-9A-Fa-f]{32}", parts[0]):
+            out.append(str(ipaddress.IPv6Address(int(parts[0], 16))))
+    return out
+
+
+def interface_addresses(run=None, which=None, system=None, if_inet6="/proc/net/if_inet6"):
+    """Every non-loopback address on every interface, or None when no full list can be read.
+
+    Used only for the reachability indicator: unlike local_ips it may include temporary IPv6
+    addresses, so it must never feed the certificate names.
+    """
+    run = run or Runner()
+    which = which or find_tool
+    system = system or sys.platform
+    found = []
+
+    def tool(name, args, parse):
+        path = which(name)
+        if not path:
+            return False
+        try:
+            code, out, _ = run([path] + args, timeout=5)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+        if code != 0:
+            return False
+        found.extend(parse(out))
+        return True
+
+    if system == "darwin":
+        ok = tool("ifconfig", ["-a"], parse_ifconfig)
+    else:
+        ok = tool("ip", ["-o", "addr", "show"], parse_ip_addr)
+        if not ok:
+            try:
+                with open(if_inet6) as handle:
+                    found.extend(parse_if_inet6(handle.read()))
+            except (OSError, ValueError):
+                pass
+            ok = tool("ifconfig", ["-a"], parse_ifconfig)  # IPv4 needs ifconfig here
+    if not ok:
+        return None
+    addresses = []
+    for text in found:
+        addr = normalize_ip(text)
+        if not addr.is_loopback and str(addr) not in addresses:
+            addresses.append(str(addr))
+    return addresses
+
+
 def _uptime_s():
     if sys.platform == "darwin":
         m = re.search(r"sec = (\d+)", _run(["/usr/sbin/sysctl", "-n", "kern.boottime"]))
@@ -460,9 +540,8 @@ def _os_version():
 
 
 _PRIVATE = tuple(ipaddress.ip_network(n) for n in PRIVATE_NETWORKS)
-# Interface addresses in 100.64.0.0/10 (carrier-grade NAT) are not public, but admitting that range
-# in ALLOWED_NETWORKS is not "private only": other customers of the same ISP share it.
-_NON_PUBLIC = _PRIVATE + (ipaddress.ip_network("100.64.0.0/10"),)
+# 100.64.0.0/10 (carrier-grade NAT) is not in _PRIVATE: other customers of the same ISP share it, so
+# admitting it is not "private only", and an address in it is reachable by them.
 _LOOPBACK = (ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("::1/128"))
 _MAPPED = (ipaddress.ip_network("::ffff:0:0/96"),)
 
@@ -472,9 +551,10 @@ def _within(net, ranges):
     return any(net.version == r.version and net.subnet_of(r) for r in ranges)
 
 
-def _is_public(addr):
-    """addr is a normalized ipaddress object."""
-    if any(addr.version == r.version and addr in r for r in _NON_PUBLIC):
+def _reachable_from_outside(addr):
+    """True when hosts outside this network could connect to addr (a normalized address):
+    anything outside the private ranges, 100.64.0.0/10 included (other ISP customers share it)."""
+    if any(addr.version == r.version and addr in r for r in _PRIVATE):
         return False
     # is_global is not used: it also rejects the documentation ranges (203.0.113.0/24 etc.).
     return not (addr.is_multicast or addr.is_unspecified or addr.is_reserved)
@@ -485,8 +565,8 @@ def _is_public(addr):
 #   address     the bound address as normalize_ip gives it (an IPv4-mapped bind reads as IPv4)
 #   dual_stack  True when an IPv6 socket also accepts IPv4 (IPV6_V6ONLY is off)
 Listener = collections.namedtuple("Listener", "family address dual_stack")
-# Used when the listener is not known: as if listening on every address of both families, so
-# the answer can only overstate who can reach it, never understate.
+# Used when the listener is not known: as if listening on every address of both families.
+# (Together with an address set it judges only what those addresses allow; see reachability.)
 _ANY_LISTENER = Listener(6, ipaddress.ip_address("::"), True)
 
 
@@ -498,9 +578,9 @@ def listener_of(sock):
     return Listener(family, address, dual)
 
 
-def _served(listener, ips):
+def _served(listener, addresses):
     """Addresses the listener answers on: the bound address, or for an unspecified bind the
-    known addresses of the families it serves, IPv4 first. All normalized."""
+    non-loopback addresses of the families it serves, IPv4 first. All normalized."""
     bound = listener.address
     if not bound.is_unspecified:
         return [bound]
@@ -509,27 +589,27 @@ def _served(listener, ips):
     else:
         families = (4, 6) if listener.dual_stack else (6,)
     known = []
-    for text in ips:
+    for text in addresses:
         try:
             addr = normalize_ip(text)
         except ValueError:
             continue
-        if addr not in known:
+        if not addr.is_loopback and addr not in known:
             known.append(addr)
     return [a for want in families for a in known if a.version == want]
 
 
-def _parses_routable(text):
-    try:
-        return not normalize_ip(text).is_link_local
-    except ValueError:
-        return False
+def _in_any(addr, nets):
+    return any(addr.version == n.version and addr in n for n in nets)
 
 
-def reachability(settings, ips, listener=None):
-    """Where this server can be reached from, worked out from the allow-list, the known
-    addresses and the listening socket (a Listener; None means unknown, see _ANY_LISTENER).
+def reachability(settings, addresses, listener=None, ips=()):
+    """Where this server can be reached from, worked out from the allow-list, the addresses on
+    this computer's interfaces and the listening socket.
 
+    addresses: every interface address (interface_addresses), or None when they could not be
+    read. listener: the server's Listener (None: unknown, see _ANY_LISTENER). ips: the displayed
+    addresses; the URL prefers one of them, and uses only them when addresses is None.
     Returns {"lan": {"reachable", "url"}, "internet": "blocked"|"exposed"|"port_forward_only"}.
     Nothing is sent to any outside host.
     """
@@ -537,38 +617,50 @@ def reachability(settings, ips, listener=None):
     nets = settings.allowed_networks
     if listener.address.is_loopback or all(_within(net, _LOOPBACK) for net in nets):
         return {"lan": {"reachable": False, "url": None}, "internet": "blocked"}
-
-    served = _served(listener, ips)
+    # is_allowed unwraps IPv4-mapped clients, so mapped allow-list networks never admit anyone.
+    public_nets = [n for n in nets if not _within(n, _PRIVATE) and not _within(n, _MAPPED)]
     lan_nets = [n for n in nets if not _within(n, _LOOPBACK)]
     wildcard = listener.address.is_unspecified
+    complete = addresses is not None
+
+    served = _served(listener, addresses if complete else ips)
     candidates = [a for a in served if not (wildcard and a.is_link_local)]
-    inside = [a for a in candidates if any(a.version == n.version and a in n for n in lan_nets)]
-    # With no usable address known at all (link-local ones need a zone), give the benefit of
-    # the doubt; known addresses that none of the served, allowed ones match mean "not reachable".
-    known = [t for t in ips if _parses_routable(t)]
-    reachable = bool(inside) or (wildcard and not known)
+    inside = [a for a in candidates if _in_any(a, lan_nets)]
+    shown = set()
+    for text in ips:
+        try:
+            shown.add(normalize_ip(text))
+        except ValueError:
+            pass
+    inside.sort(key=lambda a: (a.version, a not in shown))
+    # Benefit of the doubt when the address list is unknown, or holds no usable address of a
+    # served family; otherwise only an allowed served address counts.
+    reachable = bool(inside) or not complete or (wildcard and not candidates)
     url = None
     if inside:
         host = "[%s]" % inside[0] if inside[0].version == 6 else str(inside[0])
         url = "%s://%s:%d" % ("https" if settings.https else "http", host, settings.port)
 
-    # is_allowed unwraps IPv4-mapped clients, so mapped allow-list networks never admit anyone.
-    public_nets = [n for n in nets if not _within(n, _PRIVATE) and not _within(n, _MAPPED)]
     if not public_nets:
         internet = "blocked"
-    elif any(_is_public(a) and any(a.version == n.version and a in n for n in public_nets)
-             for a in served):
+    elif not complete:
+        internet = "exposed"  # without the full list, a public address can't be ruled out
+    elif any(_reachable_from_outside(a) and _in_any(a, public_nets) for a in served):
         internet = "exposed"
     else:
         internet = "port_forward_only"
     return {"lan": {"reachable": reachable, "url": url}, "internet": internet}
 
 
-def system_info(settings, ips=None, hostname=None, listener=None):
+_UNREAD = object()
+
+
+def system_info(settings, ips=None, hostname=None, listener=None, addresses=_UNREAD):
     """The /api/system body without version and idle_timeout_s.
 
     ips and hostname, when given, are the values cached at start-up; listener is the server's
-    Listener (None: unknown, judged as listening everywhere).
+    Listener (None: unknown, judged as listening everywhere); addresses is the cached
+    interface_addresses() result (read now when not given), used only for "reach".
     """
     try:
         uptime = _uptime_s()
@@ -581,7 +673,8 @@ def system_info(settings, ips=None, hostname=None, listener=None):
         "os_version": _os_version(),
         "uptime_s": uptime,
         "ips": ips,
-        "reach": reachability(settings, ips, listener),
+        "reach": reachability(settings, interface_addresses() if addresses is _UNREAD
+                              else addresses, listener, ips),
         "elevated": os.geteuid() == 0,
         "features": dict(settings.features),
     }

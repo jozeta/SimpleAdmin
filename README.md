@@ -155,13 +155,15 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
   computer, or none of the addresses SimpleAdmin listens on is inside an allowed network. The lines
   are worked out from the socket SimpleAdmin actually listens on, not from how `BIND` is spelled:
   `BIND = "0.0.0.0"` (or empty) listens on IPv4 only, `"::"` (or `"::0"`, `"0::0"`) on IPv4 and
-  IPv6, a specific address or host name on that one address.
+  IPv6, a specific address or host name on that one address. They look at every address on every
+  network interface (read once when SimpleAdmin starts), so a second network card counts too; if
+  those can't be read, they assume the worst and say "Reachable".
   *Internet* is one of:
   - *Blocked by your settings*: good. `ALLOWED_NETWORKS` lets in only the `private` ranges (the
     default), or SimpleAdmin listens on this computer alone (`BIND` set to loopback).
   - *Reachable: this computer has a public address*: a warning, because `ALLOWED_NETWORKS` admits
-    public addresses, and this computer has a public address that SimpleAdmin listens on and the list
-    admits. Anyone who can reach that address and port gets as
+    public addresses, and this computer has a public address (or a `100.64.0.0/10` one) that
+    SimpleAdmin listens on and the list admits. Anyone who can reach that address and port gets as
     far as the login. To close it, set `ALLOWED_NETWORKS = ["private"]` and restart; the line then
     moves to Blocked. Setting `BIND` to one local network address also takes the public address
     out: SimpleAdmin then listens on that address only, and the line moves to "Only through a port
@@ -171,9 +173,10 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
     your router forwards the port. Remove the forward, or set `ALLOWED_NETWORKS = ["private"]`
     (which moves it to Blocked), to close it.
 
-  A note on `100.64.0.0/10` (for example Tailscale): in `ALLOWED_NETWORKS` it counts as public,
-  because on carrier-grade NAT other customers of your ISP share that range. Listing only it
-  therefore reads "Only through a port forward", not "Blocked".
+  A note on `100.64.0.0/10` (for example Tailscale): it counts as public, because on carrier-grade
+  NAT other customers of your ISP share that range. Listing it in `ALLOWED_NETWORKS` is never
+  "Blocked": if this computer has an address in that range, the line reads "Reachable", otherwise
+  "Only through a port forward".
 
   This looks at direct connections only. Tunnels, reverse proxies and port forwards that rewrite
   addresses aren't visible to it, so "Blocked" doesn't prove nobody can get in that way. Nothing is
