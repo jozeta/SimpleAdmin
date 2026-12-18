@@ -8256,7 +8256,8 @@ class Accounts:
     def _guard_current(self, name):
         if name in self.current:
             raise AccountError(409, "is_current_user",
-                               "You cannot lock or delete the account you are signed in with.")
+                               "You cannot lock or delete the account SimpleAdmin runs as, "
+                               "or the account that started it with sudo.")
 
     def _guard_last_admin(self, name, group=None):
         if self._last_admin(name, group):
@@ -9088,7 +9089,7 @@ def apply_users_change(accounts, name, action, body, log=say, client=""):
         accounts.set_locked(name, locked, end_sessions)
         what = "locked" if locked else "unlocked"
     else:
-        accounts.delete(name, _body_bool(body, "keep_home", False))
+        accounts.delete(name, _body_bool(body, "keep_home", True))
         what = "deleted"
     log("User %s %s (from %s)" % (name, what, client))
 
@@ -9615,7 +9616,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_users(self, token):
         accounts = self.server.get_accounts()
-        body = accounts.snapshot()
+        try:
+            body = accounts.snapshot()
+        except AccountError as exc:
+            self._error(exc.status, exc.code, exc.message)
+            return
         self._json(200, {"elevated": self.server.is_elevated(),
                          "filevault": accounts.filevault_on(), **body})
 

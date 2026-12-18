@@ -252,6 +252,11 @@ class AccountsTests(unittest.TestCase):
         self.assertEqual(self.calls("lock"), [])
         self.assertEqual(self.calls("delete_user"), [])
 
+    def test_current_user_message_names_the_account_simpleadmin_runs_as(self):
+        e = refused(self, 409, "is_current_user", self.acc.delete, "me", False)
+        self.assertIn("SimpleAdmin runs as", e.message)
+        self.assertNotIn("signed in", e.message)
+
     def test_unlocking_current_user_is_allowed(self):
         self.acc.set_locked("me", False, False)
         self.assertEqual(self.calls("unlock"), [("unlock", "me")])

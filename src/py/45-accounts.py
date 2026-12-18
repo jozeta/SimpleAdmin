@@ -154,7 +154,8 @@ class Accounts:
     def _guard_current(self, name):
         if name in self.current:
             raise AccountError(409, "is_current_user",
-                               "You cannot lock or delete the account you are signed in with.")
+                               "You cannot lock or delete the account SimpleAdmin runs as, "
+                               "or the account that started it with sudo.")
 
     def _guard_last_admin(self, name, group=None):
         if self._last_admin(name, group):

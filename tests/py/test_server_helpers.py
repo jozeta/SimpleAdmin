@@ -227,6 +227,11 @@ class UsersRouteTests(unittest.TestCase):
         self.assertEqual(acc.calls[2], ("lock", "alice", True, False))
         self.assertEqual(acc.calls[5], ("delete", "alice", True))
 
+    def test_delete_without_keep_home_keeps_the_home_folder(self):
+        acc = FakeAccounts()
+        sa.apply_users_change(acc, "alice", "delete", {}, [].append)
+        self.assertEqual(acc.calls, [("delete", "alice", True)])
+
     def test_failed_change_logs_nothing(self):
         class Refuse(FakeAccounts):
             def delete(self, *a):

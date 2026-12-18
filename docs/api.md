@@ -126,12 +126,16 @@ Implemented by the Python server (macOS and Linux). The Windows server does not 
 yet (they answer `404 not_found`); it will answer `501 not_supported` until its users backend is
 built.
 
-`GET /api/users` works without administrator rights (listing is read-only):
+`GET /api/users` works without administrator rights (listing is read-only). If the system
+tools can't list the accounts it answers `502 system_refused` with their message:
 
 - `elevated`: the server runs as root.
 - `filevault`: FileVault is on (macOS; `false` elsewhere).
 - `users[]`: `{name, full_name, id, groups[], locked, admin, system, current}`. `locked` is `null`
-  when it can't be read without rights. `current` marks the account the server runs as (under
+  when it can't be read without rights. On Linux, `locked` means the account has expired (shadow
+  expiry set and not in the future, read as root from `getent shadow`), which is what Lock sets; a
+  password hash of `!` or `*` alone (an SSH-key-only account) is not locked, and such an account
+  counts as an enabled administrator. `current` marks the account the server runs as (under
   `sudo`, also the user who ran `sudo`).
 - `groups[]`: `{name, id, members[], admin, system, primary[]}`. `primary` lists the users whose
   primary group this is; they can't be removed from it.
@@ -148,8 +152,8 @@ body is read or checked), then, for the routes that carry a password (create and
 
 Body rules (`400 bad_request` otherwise): `name`, `full_name` and `password` are strings;
 `groups`, `add` and `remove` are lists of strings naming existing groups; `locked`, `end_sessions`
-and `keep_home` are JSON booleans (`end_sessions` and `keep_home` default to `false`, `full_name`
-to `""`, the lists to `[]`). Strings must be encodable as UTF-8.
+and `keep_home` are JSON booleans (`end_sessions` defaults to `false`, `keep_home` to `true` so
+a delete without it keeps the home folder, `full_name` to `""`, the lists to `[]`). Strings must be encodable as UTF-8.
 
 - Password: 1–256 characters, no control characters, at most 512 bytes in UTF-8. With
   `HTTPS = False` a password is only accepted from this machine (loopback).
@@ -169,7 +173,7 @@ Error codes of these routes (all `{error, message}`):
 | `bad_request` | 400 | Invalid name, full name, password, group or body field. |
 | `no_such_user` | 404 | `<name>` is not an existing user. |
 | `exists` | 409 | A user or group with that name already exists. |
-| `is_current_user` | 409 | Locking or deleting the account the server runs as. |
+| `is_current_user` | 409 | Locking or deleting the account the server runs as (or, under `sudo`, the user who ran it). |
 | `last_admin` | 409 | It would leave no enabled administrator. |
 | `has_secure_token` | 409 | macOS: the user can unlock FileVault, so the password can't be reset here. |
 | `system_refused` | 502 | The system tool failed; `message` carries its own (password-free) text. |

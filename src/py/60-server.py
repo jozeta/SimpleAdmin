@@ -149,7 +149,7 @@ def apply_users_change(accounts, name, action, body, log=say, client=""):
         accounts.set_locked(name, locked, end_sessions)
         what = "locked" if locked else "unlocked"
     else:
-        accounts.delete(name, _body_bool(body, "keep_home", False))
+        accounts.delete(name, _body_bool(body, "keep_home", True))
         what = "deleted"
     log("User %s %s (from %s)" % (name, what, client))
 
@@ -676,7 +676,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_users(self, token):
         accounts = self.server.get_accounts()
-        body = accounts.snapshot()
+        try:
+            body = accounts.snapshot()
+        except AccountError as exc:
+            self._error(exc.status, exc.code, exc.message)
+            return
         self._json(200, {"elevated": self.server.is_elevated(),
                          "filevault": accounts.filevault_on(), **body})
 

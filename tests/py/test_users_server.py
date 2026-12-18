@@ -141,6 +141,20 @@ class UsersHandlerTests(unittest.TestCase):
         status, out, _ = self.call("POST", "/api/users/alice/delete", {})
         self.assertEqual((status, out), (409, {"error": "last_admin", "message": "No admin left."}))
 
+    def test_listing_account_error_is_mapped(self):
+        acc = FakeAccounts()
+        acc.snapshot_error = sa.AccountError(502, "system_refused", "getent failed: boom")
+        self.start(acc)
+        status, out, _ = self.call("GET", "/api/users")
+        self.assertEqual((status, out),
+                         (502, {"error": "system_refused", "message": "getent failed: boom"}))
+
+    def test_delete_keeps_home_by_default(self):
+        acc = FakeAccounts()
+        self.start(acc)
+        self.assertEqual(self.call("POST", "/api/users/alice/delete", {})[0], 204)
+        self.assertEqual(acc.calls, [("delete", "alice", True)])
+
     def test_bad_body_when_elevated_is_400(self):
         acc = FakeAccounts()
         self.start(acc)
