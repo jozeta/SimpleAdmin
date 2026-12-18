@@ -1,4 +1,4 @@
-# Linux account backend: runs useradd, chpasswd, gpasswd, usermod, userdel, loginctl and pkill.
+# Linux account backend: reads getent and runs useradd, chpasswd, gpasswd, usermod, userdel, loginctl and pkill.
 import subprocess
 
 _TOOL_DIRS = ("/usr/sbin", "/usr/bin", "/sbin", "/bin")
@@ -81,16 +81,40 @@ def parse_getent_group(text: str, uid_min: int = 1000) -> List[Group]:
     return groups
 
 
-def parse_passwd_status(text: str) -> Optional[bool]:
-    """True when `passwd -S` reports the account locked (L/LK), None if unreadable."""
-    parts = text.split()
-    if len(parts) < 2:
-        return None
-    if parts[1] in ("L", "LK"):
-        return True
-    if parts[1] in ("P", "PS", "NP"):
+def _shadow_rows(text: str):
+    for line in text.splitlines():
+        f = line.split(":")
+        if f[0]:
+            yield f
+
+
+def parse_shadow_locked(text: str, today: int) -> Dict[str, Optional[bool]]:
+    """Per user: True when the account has expired (shadow field 8 set and <= today).
+
+    A password hash starting with "!" or "*" is not a lock here: SSH-key-only accounts have
+    one and can still sign in. None for a line that can't be read."""
+    locked: Dict[str, Optional[bool]] = {}
+    for f in _shadow_rows(text):
+        expire = f[7].strip() if len(f) >= 8 else None
+        if expire is None:
+            locked[f[0]] = None
+        elif expire == "":
+            locked[f[0]] = False
+        else:
+            try:
+                locked[f[0]] = int(expire) <= today
+            except ValueError:
+                locked[f[0]] = None
+    return locked
+
+
+def password_lock_undoable(hash_: Optional[str]) -> bool:
+    """True when the hash is one "!" in front of a real hash (what `usermod -L` makes), so
+    `usermod -U` gives back a working password and never an empty one."""
+    if not hash_ or not hash_.startswith("!"):
         return False
-    return None
+    rest = hash_[1:]
+    return bool(rest) and rest[0] not in "!*"
 
 
 class LinuxBackend:
@@ -98,6 +122,7 @@ class LinuxBackend:
         self.runner = runner if runner is not None else Runner()
         self.find = find
         self.euid = os.geteuid
+        self.today = lambda: int(time.time() // 86400)  # days since 1970, as in shadow
 
     # -- running tools ---------------------------------------------------
     def _call(self, tool: str, args: List[str], input: Optional[str] = None,
@@ -153,16 +178,25 @@ class LinuxBackend:
             u.admin = any(g.admin for g in groups if u.name in g.members or u.name in g.primary)
         return users, groups
 
+    def _shadow(self) -> Optional[str]:
+        """All of `getent shadow` in one call, or None when not root or it can't be read.
+        It holds password hashes: they never leave this backend."""
+        if self.euid() != 0:
+            return None
+        try:
+            code, out, _err = self._call("getent", ["shadow"])
+        except AccountError:
+            return None
+        return out if code == 0 else None
+
     def list_users(self) -> List[User]:
         users, _groups = self._load()
-        if self.euid() != 0 or not self.find("passwd"):
-            return users  # only root can read the lock status of other accounts
+        shadow = self._shadow()
+        if shadow is None:
+            return users  # only root can read whether other accounts are locked
+        locked = parse_shadow_locked(shadow, self.today())
         for u in users:
-            try:
-                code, out, _err = self._call("passwd", ["-S", u.name])
-            except AccountError:
-                continue
-            u.locked = parse_passwd_status(out) if code == 0 else None
+            u.locked = locked.get(u.name)
         return users
 
     def list_groups(self) -> List[Group]:
@@ -193,7 +227,11 @@ class LinuxBackend:
         self._run("usermod", ["-L", "-e", "1", name])
 
     def unlock(self, name: str) -> None:
-        self._run("usermod", ["-U", "-e", "", name])
+        # Clear the expiry that lock set; undo the password lock only where it covers a real
+        # hash, so a key-only account ("!" or "*") never ends up with an empty password.
+        hash_ = next((f[1] for f in _shadow_rows(self._shadow() or "")
+                      if f[0] == name and len(f) > 1), None)
+        self._run("usermod", (["-U"] if password_lock_undoable(hash_) else []) + ["-e", "", name])
 
     def delete_user(self, name: str, keep_home: bool) -> None:
         self._run("userdel", ([] if keep_home else ["-r"]) + [name])

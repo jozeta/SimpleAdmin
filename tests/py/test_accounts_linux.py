@@ -68,36 +68,117 @@ class ParserTests(unittest.TestCase):
         self.assertFalse(groups["alice"].system)
         self.assertEqual(groups["alice"].members, [])
 
-    def test_passwd_status(self):
-        self.assertTrue(sa.parse_passwd_status(fixture("passwd_S.txt")))
-        self.assertTrue(sa.parse_passwd_status("bob LK 2026-01-01"))
-        self.assertFalse(sa.parse_passwd_status("bob P 2026-01-01 0 99999 7 -1"))
-        self.assertFalse(sa.parse_passwd_status("bob NP 2026-01-01"))
-        self.assertIsNone(sa.parse_passwd_status(""))
-        self.assertIsNone(sa.parse_passwd_status("passwd: Permission denied"))
+    def test_shadow_locked_is_account_expired(self):
+        locked = sa.parse_shadow_locked(fixture("getent_shadow.txt"), today=20000)
+        self.assertTrue(locked["alice"])          # expire 1: what SimpleAdmin's lock sets
+        self.assertFalse(locked["bob"])           # expires in the future
+        self.assertFalse(locked["carol"])         # "!" hash, key-only login: not locked
+        self.assertFalse(locked["root"])          # "*" hash, no expiry
+        self.assertIsNone(locked["svc"])          # unparsable expiry: unknown for svc only
+        self.assertNotIn("nobody", locked)
+        self.assertTrue(sa.parse_shadow_locked("x:*:1:0:99999:7::20000:", today=20000)["x"])
+        self.assertIsNone(sa.parse_shadow_locked("x:*:1", today=20000)["x"])
+        self.assertEqual(sa.parse_shadow_locked("", today=20000), {})
+
+    def test_password_lock_is_undoable_only_over_a_real_hash(self):
+        self.assertTrue(sa.password_lock_undoable("!$6$salt$hash"))
+        for h in ("!", "*", "!!", "!*", "", "$6$salt$hash", "!!$6$salt$hash", None):
+            self.assertFalse(sa.password_lock_undoable(h), h)
 
 
-def listing_runner(status_rc=0):
-    def passwd(argv, input):
-        if status_rc:
-            return (status_rc, "", "passwd: Permission denied")
-        state = "L" if argv[-1] == "alice" else "P"
-        return (0, f"{argv[-1]} {state} 2026-12-01 0 99999 7 -1\n", "")
-
+def listing_runner(shadow=None, shadow_rc=0, passwd="getent_passwd.txt",
+                   group="getent_group.txt"):
     def getent(argv, input):
-        return (0, fixture("getent_passwd.txt" if argv[1] == "passwd" else "getent_group.txt"), "")
-    return FakeRunner({"passwd": passwd, "getent": getent})
+        if argv[1] == "shadow":
+            if shadow_rc:
+                return (shadow_rc, "", "")
+            return (0, shadow if shadow is not None else fixture("getent_shadow.txt"), "")
+        return (0, passwd if "\n" in passwd else fixture(passwd), "") if argv[1] == "passwd" \
+            else (0, group if "\n" in group else fixture(group), "")
+    return FakeRunner({"getent": getent})
+
+
+def rooted(runner):
+    b = backend(runner)
+    b.euid = lambda: 0
+    b.today = lambda: 20000
+    b.read_login_defs = lambda: fixture("login_defs.txt")
+    return b
+
+
+KEY_ONLY_PASSWD = ("root:x:0:0:root:/root:/bin/bash\n"
+                   "ubuntu:x:1000:1000:Ubuntu:/home/ubuntu:/bin/bash\n"
+                   "dev:x:1001:1001:Dev:/home/dev:/bin/bash\n")
+KEY_ONLY_GROUP = "root:x:0:\nsudo:x:27:ubuntu\nubuntu:x:1000:\ndev:x:1001:\n"
+
+
+class KeyOnlyAdminTests(unittest.TestCase):
+    """An SSH-key-only admin (hash "!" or "*", no expiry) is an enabled administrator."""
+
+    def service(self, hash_, expire=""):
+        shadow = ("root:*:19800:0:99999:7:::\n"
+                  "ubuntu:%s:19800:0:99999:7::%s:\n"
+                  "dev:$6$fakesalt$fakehash:19800:0:99999:7:::\n" % (hash_, expire))
+        r = listing_runner(shadow=shadow, passwd=KEY_ONLY_PASSWD, group=KEY_ONLY_GROUP)
+        return r, sa.Accounts(rooted(r), platform="linux", current={"someone"})
+
+    def test_last_key_only_admin_is_protected(self):
+        for hash_ in ("!", "*"):
+            r, acc = self.service(hash_)
+            ubuntu = next(u for u in acc.snapshot()["users"] if u["name"] == "ubuntu")
+            self.assertIs(ubuntu["locked"], False)
+            self.assertTrue(ubuntu["admin"])
+            for call in (lambda: acc.set_locked("ubuntu", True, False),
+                         lambda: acc.delete("ubuntu", True),
+                         lambda: acc.change_groups("ubuntu", [], ["sudo"])):
+                with self.assertRaises(sa.AccountError) as cm:
+                    call()
+                self.assertEqual((cm.exception.status, cm.exception.code), (409, "last_admin"))
+            tools = {a[0].rsplit("/", 1)[-1] for a in r.argvs()}
+            self.assertEqual(tools, {"getent"}, hash_)
+
+    def test_expired_admin_lists_locked_and_does_not_count(self):
+        r, acc = self.service("!$6$fakesalt$fakehash", expire="1")
+        ubuntu = next(u for u in acc.snapshot()["users"] if u["name"] == "ubuntu")
+        self.assertIs(ubuntu["locked"], True)
+        acc.delete("ubuntu", True)  # no enabled admin to protect
+        self.assertIn(["/usr/sbin/userdel", "ubuntu"], r.argvs())
+
+
+class UnlockTests(unittest.TestCase):
+    def unlock(self, hash_, shadow_rc=0):
+        r = listing_runner(shadow="alice:%s:19800:0:99999:7::1:\n" % hash_, shadow_rc=shadow_rc)
+        rooted(r).unlock("alice")
+        return [a for a in r.argvs() if a[0].endswith("/usermod")]
+
+    def test_unlock_key_only_only_clears_expiry(self):
+        for hash_ in ("!", "*", "!!", "!*"):
+            self.assertEqual(self.unlock(hash_), [["/usr/sbin/usermod", "-e", "", "alice"]],
+                             hash_)
+
+    def test_unlock_undoes_password_lock_over_real_hash(self):
+        self.assertEqual(self.unlock("!$6$fakesalt$fakehash"),
+                         [["/usr/sbin/usermod", "-U", "-e", "", "alice"]])
+
+    def test_unlock_unlocked_hash_only_clears_expiry(self):
+        self.assertEqual(self.unlock("$6$fakesalt$fakehash"),
+                         [["/usr/sbin/usermod", "-e", "", "alice"]])
+
+    def test_unlock_without_readable_shadow_only_clears_expiry(self):
+        self.assertEqual(self.unlock("!$6$x$y", shadow_rc=2),
+                         [["/usr/sbin/usermod", "-e", "", "alice"]])
+
+    def test_unlock_failure_message_has_no_hash(self):
+        r = listing_runner(shadow="alice:!$6$fakesalt$fakehash:19800:0:99999:7::1:\n")
+        r.replies["usermod"] = (1, "", "usermod: no")
+        with self.assertRaises(sa.AccountError) as cm:
+            rooted(r).unlock("alice")
+        self.assertNotIn("fakehash", cm.exception.message)
 
 
 class ListTests(unittest.TestCase):
-    def setUp(self):
-        self.read_defs = lambda: fixture("login_defs.txt")
-
     def make(self, runner):
-        b = backend(runner)
-        b.euid = lambda: 0
-        b.read_login_defs = self.read_defs
-        return b
+        return rooted(runner)
 
     def test_list_users(self):
         users = {u.name: u for u in self.make(listing_runner()).list_users()}
@@ -126,20 +207,35 @@ class ListTests(unittest.TestCase):
         b.euid = lambda: 1000
         users = b.list_users()
         self.assertTrue(all(u.locked is None for u in users))
-        self.assertFalse(any(a.endswith("/passwd") for a in (c[0][0] for c in r.calls)))
+        self.assertNotIn(["/usr/sbin/getent", "shadow"], r.argvs())
 
-    def test_one_failing_status_does_not_hide_later_locked_user(self):
-        def passwd(argv, input):
-            if argv[-1] == "root":
-                return (1, "", "passwd: user unknown")
-            state = "L" if argv[-1] == "alice" else "P"
-            return (0, f"{argv[-1]} {state} 2026-12-01 0 99999 7 -1\n", "")
+    def test_one_shadow_read_and_no_passwd_s(self):
         r = listing_runner()
-        r.replies["passwd"] = passwd
-        users = {u.name: u for u in self.make(r).list_users()}
-        self.assertIsNone(users["root"].locked)
-        self.assertTrue(users["alice"].locked)
-        self.assertFalse(users["bob"].locked)
+        self.make(r).list_users()
+        self.assertEqual(r.argvs().count(["/usr/sbin/getent", "shadow"]), 1)
+        self.assertFalse(any(a[0].endswith("/passwd") for a in r.argvs()))
+
+    def test_shadow_read_failure_gives_none_for_everyone(self):
+        def oserror_on_shadow(argv, i):
+            if argv[1] == "shadow":
+                raise OSError("gone")
+            return listing_runner().replies["getent"](argv, i)
+        for r in (listing_runner(shadow_rc=2), FakeRunner({"getent": oserror_on_shadow})):
+            users = self.make(r).list_users()
+            self.assertTrue(all(u.locked is None for u in users))
+
+    def test_key_only_and_unparsable_users(self):
+        users = {u.name: u for u in self.make(listing_runner()).list_users()}
+        self.assertIs(users["carol"].locked, False)   # "!" hash, keys only: offers Lock
+        self.assertIs(users["root"].locked, False)
+        self.assertIsNone(users["svc"].locked)
+        self.assertIsNone(users["nobody"].locked)      # missing from shadow
+
+    def test_no_hash_in_any_user_field(self):
+        users = self.make(listing_runner()).list_users()
+        text = repr([u.to_json() for u in users])
+        self.assertNotIn("fakehash", text)
+        self.assertNotIn("$6$", text)
 
     def test_getent_failure_is_system_refused(self):
         r = FakeRunner({"getent": (2, "", "boom")})
@@ -163,7 +259,6 @@ class ActionTests(unittest.TestCase):
         b.add_to_group("alice", "docker")
         b.remove_from_group("alice", "docker")
         b.lock("alice")
-        b.unlock("alice")
         b.delete_user("alice", keep_home=False)
         b.delete_user("alice", keep_home=True)
         b.set_password("alice", "pw2")
@@ -171,7 +266,6 @@ class ActionTests(unittest.TestCase):
             (["/usr/sbin/gpasswd", "-a", "alice", "docker"], None),
             (["/usr/sbin/gpasswd", "-d", "alice", "docker"], None),
             (["/usr/sbin/usermod", "-L", "-e", "1", "alice"], None),
-            (["/usr/sbin/usermod", "-U", "-e", "", "alice"], None),
             (["/usr/sbin/userdel", "-r", "alice"], None),
             (["/usr/sbin/userdel", "alice"], None),
             (["/usr/sbin/chpasswd"], "alice:pw2\n"),
