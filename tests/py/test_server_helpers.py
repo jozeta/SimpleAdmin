@@ -1,3 +1,4 @@
+import ipaddress
 import socket
 import time
 import unittest
@@ -147,6 +148,49 @@ class CachedSystemInfoTests(unittest.TestCase):
         body = sa.system_info(settings, ips=["10.9.9.9"], hostname="cached-host")
         self.assertEqual(body["ips"], ["10.9.9.9"])
         self.assertEqual(body["hostname"], "cached-host")
+
+
+def _has_ipv6():
+    if not socket.has_ipv6:
+        return False
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as sock:
+            sock.bind(("::1", 0))
+        return True
+    except OSError:
+        return False
+
+
+class ServerListenerTests(unittest.TestCase):
+    def serve(self, bind):
+        family = socket.AF_INET6 if ":" in bind else socket.AF_INET
+        with socket.socket(family, socket.SOCK_STREAM) as probe:
+            probe.bind((bind, 0))
+            port = probe.getsockname()[1]
+        settings = sa.load_settings({
+            "PASSWORD": "x", "PORT": port, "BIND": bind, "HTTPS": False, "FILE_ROOT": "~",
+            "IDLE_TIMEOUT_MINUTES": 1, "ALLOWED_NETWORKS": ["private"], "SHELL": "",
+            "FEATURES": {}, "STATE_DIR": "~/.sa",
+        })
+        server = sa.Server(settings, None, sa.IdleTracker(0), ["localhost"], ["127.0.0.1"],
+                           "host", ["127.0.0.1"])
+        self.addCleanup(server.server_close)
+        return server
+
+    def test_listener_reflects_ipv4_loopback_socket(self):
+        server = self.serve("127.0.0.1")
+        self.assertEqual(server.listener,
+                         sa.Listener(4, ipaddress.ip_address("127.0.0.1"), False))
+
+    @unittest.skipUnless(_has_ipv6(), "no IPv6 on this host")
+    def test_every_ipv6_unspecified_spelling_is_dual_stack(self):
+        for bind in ("::", "::0", "0::0"):
+            server = self.serve(bind)
+            self.assertEqual(server.listener,
+                             sa.Listener(6, ipaddress.ip_address("::"), True), bind)
+            self.assertEqual(server.socket.getsockopt(socket.IPPROTO_IPV6,
+                                                      socket.IPV6_V6ONLY), 0, bind)
+            server.server_close()
 
 
 class FakeAccounts:

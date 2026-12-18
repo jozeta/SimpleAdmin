@@ -1,5 +1,6 @@
 # System statistics (CPU, memory, disks) and host information. Linux reads /proc; macOS uses
 # host_statistics via ctypes, vm_stat and sysctl.
+import collections
 import ctypes
 import glob
 import os
@@ -463,6 +464,7 @@ _PRIVATE = tuple(ipaddress.ip_network(n) for n in PRIVATE_NETWORKS)
 # in ALLOWED_NETWORKS is not "private only": other customers of the same ISP share it.
 _NON_PUBLIC = _PRIVATE + (ipaddress.ip_network("100.64.0.0/10"),)
 _LOOPBACK = (ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("::1/128"))
+_MAPPED = (ipaddress.ip_network("::ffff:0:0/96"),)
 
 
 def _within(net, ranges):
@@ -470,95 +472,103 @@ def _within(net, ranges):
     return any(net.version == r.version and net.subnet_of(r) for r in ranges)
 
 
-def _is_public(text):
-    try:
-        addr = normalize_ip(text)
-    except ValueError:
-        return False
+def _is_public(addr):
+    """addr is a normalized ipaddress object."""
     if any(addr.version == r.version and addr in r for r in _NON_PUBLIC):
         return False
     # is_global is not used: it also rejects the documentation ranges (203.0.113.0/24 etc.).
     return not (addr.is_multicast or addr.is_unspecified or addr.is_reserved)
 
 
-def reachability(settings, ips):
-    """Where this server can be reached from, worked out from settings and addresses alone.
+# How the server actually listens, read from its bound socket (listener_of):
+#   family      4 or 6, the socket's address family
+#   address     the bound address as normalize_ip gives it (an IPv4-mapped bind reads as IPv4)
+#   dual_stack  True when an IPv6 socket also accepts IPv4 (IPV6_V6ONLY is off)
+Listener = collections.namedtuple("Listener", "family address dual_stack")
+# Used when the listener is not known: as if listening on every address of both families, so
+# the answer can only overstate who can reach it, never understate.
+_ANY_LISTENER = Listener(6, ipaddress.ip_address("::"), True)
+
+
+def listener_of(sock):
+    """The Listener for a bound socket."""
+    family = 6 if sock.family == socket.AF_INET6 else 4
+    address = normalize_ip(sock.getsockname()[0])
+    dual = family == 6 and not sock.getsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY)
+    return Listener(family, address, dual)
+
+
+def _served(listener, ips):
+    """Addresses the listener answers on: the bound address, or for an unspecified bind the
+    known addresses of the families it serves, IPv4 first. All normalized."""
+    bound = listener.address
+    if not bound.is_unspecified:
+        return [bound]
+    if bound.version == 4:  # 0.0.0.0, or ::ffff:0.0.0.0 on an IPv6 socket
+        families = (4,)
+    else:
+        families = (4, 6) if listener.dual_stack else (6,)
+    known = []
+    for text in ips:
+        try:
+            addr = normalize_ip(text)
+        except ValueError:
+            continue
+        if addr not in known:
+            known.append(addr)
+    return [a for want in families for a in known if a.version == want]
+
+
+def _parses_routable(text):
+    try:
+        return not normalize_ip(text).is_link_local
+    except ValueError:
+        return False
+
+
+def reachability(settings, ips, listener=None):
+    """Where this server can be reached from, worked out from the allow-list, the known
+    addresses and the listening socket (a Listener; None means unknown, see _ANY_LISTENER).
 
     Returns {"lan": {"reachable", "url"}, "internet": "blocked"|"exposed"|"port_forward_only"}.
     Nothing is sent to any outside host.
     """
-    no_lan = {"lan": {"reachable": False, "url": None}, "internet": "blocked"}
-    bind = (settings.bind or "").strip().lower()
-    # Match the listener (Server in 60-server.py): "" and 0.0.0.0 are IPv4 only; "::" is
-    # dual-stack; any other IPv6 address, including other spellings of unspecified, is IPv6 only.
-    wildcard = bind == ""
-    families = {4}
-    if bind == "localhost":
-        return no_lan
-    if bind:
-        try:
-            bound = normalize_ip(bind)
-        except ValueError:
-            bound = None
-        if bound is not None:
-            if bound.is_loopback:
-                return no_lan
-            wildcard = bound.is_unspecified
-            families = {bound.version}
-        elif ":" in bind:
-            families = {6}
-        if bind == "::":
-            families = {4, 6}
-    ipv6_wildcard = wildcard and 6 in families
+    listener = listener or _ANY_LISTENER
     nets = settings.allowed_networks
-    if all(_within(net, _LOOPBACK) for net in nets):
-        return no_lan
+    if listener.address.is_loopback or all(_within(net, _LOOPBACK) for net in nets):
+        return {"lan": {"reachable": False, "url": None}, "internet": "blocked"}
 
-    def parsed(text):
-        try:
-            return ipaddress.ip_address(text.split("%", 1)[0])
-        except ValueError:
-            return None
-
-    host = None
-    reachable = True
-    if not wildcard:
-        host = bind
-    else:
-        known = [a for a in map(parsed, ips) if a is not None and not a.is_link_local]
-        cands = [a for want in (4, 6) for a in known if a.version == want and a.version in families]
-        inside = [a for a in cands
-                  if any(a.version == n.version and a in n and not _within(n, _LOOPBACK)
-                         for n in nets)]
-        reachable = not known or bool(inside)  # known addresses, none servable and allowed
-        pick = (inside or cands or [None])[0]
-        host = str(pick) if pick is not None else None
+    served = _served(listener, ips)
+    lan_nets = [n for n in nets if not _within(n, _LOOPBACK)]
+    wildcard = listener.address.is_unspecified
+    candidates = [a for a in served if not (wildcard and a.is_link_local)]
+    inside = [a for a in candidates if any(a.version == n.version and a in n for n in lan_nets)]
+    # With no usable address known at all (link-local ones need a zone), give the benefit of
+    # the doubt; known addresses that none of the served, allowed ones match mean "not reachable".
+    known = [t for t in ips if _parses_routable(t)]
+    reachable = bool(inside) or (wildcard and not known)
     url = None
-    if host and reachable:
-        if ":" in host:
-            host = "[%s]" % host
+    if inside:
+        host = "[%s]" % inside[0] if inside[0].version == 6 else str(inside[0])
         url = "%s://%s:%d" % ("https" if settings.https else "http", host, settings.port)
 
-    served = [a for a in map(parsed, ips) if a is not None and a.version in families] \
-        if wildcard else [parsed(bind)]
-    public_nets = [n for n in nets if not _within(n, _PRIVATE)]
+    # is_allowed unwraps IPv4-mapped clients, so mapped allow-list networks never admit anyone.
+    public_nets = [n for n in nets if not _within(n, _PRIVATE) and not _within(n, _MAPPED)]
     if not public_nets:
         internet = "blocked"
-    elif any(a is not None and _is_public(str(a))
-             and any(a.version == n.version and a in n for n in public_nets) for a in served):
+    elif any(_is_public(a) and any(a.version == n.version and a in n for n in public_nets)
+             for a in served):
         internet = "exposed"
-    elif (ipv6_wildcard and any(n.version == 6 for n in public_nets)
-          and not any(":" in text for text in ips)):
-        internet = "exposed"  # a global IPv6 address may exist that we could not see
     else:
         internet = "port_forward_only"
     return {"lan": {"reachable": reachable, "url": url}, "internet": internet}
 
 
-def system_info(settings, ips=None, hostname=None):
+def system_info(settings, ips=None, hostname=None, listener=None):
     """The /api/system body without version and idle_timeout_s.
 
-    ips and hostname, when given, are the values cached at start-up.
+    ips and hostname, when given, are the values cached at start-up; listener is the server's
+    Listener (None: unknown, judged as listening everywhere).
     """
     try:
         uptime = _uptime_s()
@@ -571,7 +581,7 @@ def system_info(settings, ips=None, hostname=None):
         "os_version": _os_version(),
         "uptime_s": uptime,
         "ips": ips,
-        "reach": reachability(settings, ips),
+        "reach": reachability(settings, ips, listener),
         "elevated": os.geteuid() == 0,
         "features": dict(settings.features),
     }

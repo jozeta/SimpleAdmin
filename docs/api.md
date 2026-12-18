@@ -110,24 +110,29 @@ open; a source that fails or finds nothing is skipped for a minute.
 foreign `Origin`, it gives `403 bad_origin` even with the right password (login is only exempt from
 the session requirement).
 
-`/api/system` fields: `reach` is `{lan: {reachable, url}, internet}`. It follows the address families
-the listener serves: `BIND` `0.0.0.0` or empty listens on IPv4 only; `::` listens on IPv4 and IPv6; any
-other IPv6 address (including `0::0`, `::0`) on IPv6 only; a specific address serves that address
-only. `lan.url` is `BIND` when that is a specific address; otherwise a known address of a served
-family inside an allowed network (IPv4 first, then non-link-local IPv6; IPv6 in brackets).
-`lan.reachable` is `true` when `BIND` is a specific non-loopback address, when some such address lies
-inside an allowed, non-loopback network, or when no address is known at all (then `url` is `null`).
-It is `false`, with `url` `null`, when `BIND` is loopback (any loopback spelling, or `localhost`), when
-`ALLOWED_NETWORKS` admits only loopback, or when addresses are known but none is of a served family
-and inside an allowed network. `internet` is `"blocked"` when `ALLOWED_NETWORKS` admits only the
-`private` ranges or `BIND` is loopback. Otherwise it is `"exposed"` when a public address (outside the
-private ranges and `100.64.0.0/10`) is served by the listener (a known address of a served family for
-a wildcard `BIND`, or the specific `BIND` itself) and is inside an allowed network that is not within
-the private ranges; or when `BIND` is an IPv6 wildcard, the list admits public IPv6 and no IPv6
-address is known. Otherwise `"port_forward_only"`. An allow-list that admits `100.64.0.0/10` counts
-as public: it is shared with other customers of the same ISP (carrier-grade NAT). The IPv6 outbound
-address used for `ips` is not put in the certificate names. The server works this out from its own settings and addresses; it sends no
-request to any outside host. It sees direct connections only: a tunnel (cloudflared, ngrok), a reverse proxy, or a router port forward that rewrites the client address can expose SimpleAdmin without it showing here. (The Windows server will
+`/api/system` fields: `reach` is `{lan: {reachable, url}, internet}`. It is computed from the actual
+listening socket, not from the `BIND` text: its family, its bound address (an IPv4-mapped address
+counts as IPv4) and whether an IPv6 socket is dual-stack. Every IPv6 unspecified spelling of `BIND`
+(`::`, `::0`, `0::0`) is bound dual-stack; a host name is judged by the address it resolved to. The
+served addresses are the bound address when it is specific; otherwise the known addresses (`ips`,
+IPv4-mapped ones unwrapped) of the served families: IPv4 for an IPv4 socket (or `::ffff:0.0.0.0`),
+IPv6 for an IPv6-only socket, both for a dual-stack one. `lan.reachable` is `true` when a served
+address (link-local ones skipped for a wildcard bind) lies inside an allowed, non-loopback network,
+or when the bind is a wildcard and no non-link-local address is known at all (then `url` is `null`).
+It is `false`, with `url` `null`, when the bound address is loopback, when `ALLOWED_NETWORKS` admits
+only loopback, or when no served address is inside an allowed network. `lan.url` is the first such
+address (IPv4 first; IPv6 in brackets; never an IPv4-mapped form), with `https` or `http` per `HTTPS`
+and `PORT`. `internet` is `"blocked"` when the bound address is loopback or every allowed network lies
+within the `private` ranges (allowed networks inside `::ffff:0:0/96` are ignored: the allow-list
+check unwraps IPv4-mapped clients, so they never match). Otherwise it is `"exposed"` when a served
+address is public (outside the private ranges and `100.64.0.0/10`, and not multicast, reserved or
+unspecified) and inside an allowed network of its version that is not within the private ranges;
+otherwise `"port_forward_only"`. An allow-list that admits `100.64.0.0/10` counts as public: it is
+shared with other customers of the same ISP (carrier-grade NAT). The IPv6 outbound address used for
+`ips` is not put in the certificate names. The server works this out from its own socket, settings
+and addresses; it sends no request to any outside host. It sees direct connections only: a tunnel
+(cloudflared, ngrok), a reverse proxy, or a router port forward that rewrites the client address can
+expose SimpleAdmin without it showing here. (The Windows server will
 implement it when it is built.) `idle_timeout_s` is `IDLE_TIMEOUT_MINUTES * 60` (default 1800; 0 = never).
 `IDLE_TIMEOUT_MINUTES` accepts fractions, so `idle_timeout_s` is a number that need not be a whole
 one (it is sent as an integer when it is whole). `features`

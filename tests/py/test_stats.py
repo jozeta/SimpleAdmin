@@ -1,3 +1,5 @@
+import ipaddress
+import socket
 import subprocess
 import tempfile
 import threading
@@ -321,108 +323,177 @@ def cfg(bind="0.0.0.0", nets=None, https=True, port=8443):
     })
 
 
+def lis(address="0.0.0.0", family=None, dual=False):
+    """A listener as the server records it: family 4/6, normalized address, dual-stack flag."""
+    addr = sa.normalize_ip(address)
+    return sa.Listener(family or addr.version, addr, dual)
+
+
+ANY4 = lis("0.0.0.0")
+DUAL = lis("::", dual=True)
+V6ONLY = lis("::")
+NO_LAN = {"lan": {"reachable": False, "url": None}, "internet": "blocked"}
+
+
 class ReachabilityTests(unittest.TestCase):
     def test_default_private_allow_list_blocks_internet(self):
-        r = sa.reachability(cfg(bind="0.0.0.0"), ["192.168.0.195"])
+        r = sa.reachability(cfg(), ["192.168.0.195"], ANY4)
         self.assertEqual(r, {"lan": {"reachable": True, "url": "https://192.168.0.195:8443"},
                              "internet": "blocked"})
 
     def test_global_ipv6_with_private_allow_list_is_blocked(self):
-        self.assertEqual(sa.reachability(cfg(), ["192.168.0.195", "2a01:4f8::1"])["internet"],
-                         "blocked")
+        r = sa.reachability(cfg(), ["192.168.0.195", "2a01:4f8::1"], DUAL)
+        self.assertEqual(r["internet"], "blocked")
 
     def test_open_allow_list_with_public_address_is_exposed(self):
-        self.assertEqual(sa.reachability(cfg(nets=["0.0.0.0/0"]), ["203.0.113.7"])["internet"],
-                         "exposed")
-        r = sa.reachability(cfg(bind="::", nets=["::/0"]), ["2a01:4f8::1"])
+        r = sa.reachability(cfg(nets=["0.0.0.0/0"]), ["203.0.113.7"], ANY4)
+        self.assertEqual(r["internet"], "exposed")
+        r = sa.reachability(cfg(nets=["::/0"]), ["2a01:4f8::1"], DUAL)
+        self.assertEqual(r["internet"], "exposed")
+        r = sa.reachability(cfg(nets=["::/0"]), ["2a01:4f8::1"], V6ONLY)
         self.assertEqual(r["internet"], "exposed")
 
     def test_open_allow_list_without_public_address_needs_port_forward(self):
-        r = sa.reachability(cfg(nets=["0.0.0.0/0"]), ["192.168.0.195"])
+        r = sa.reachability(cfg(nets=["0.0.0.0/0"]), ["192.168.0.195"], ANY4)
         self.assertEqual(r["internet"], "port_forward_only")
 
     def test_cgnat_is_not_public(self):
-        r = sa.reachability(cfg(nets=["0.0.0.0/0"]), ["100.64.3.4"])
+        r = sa.reachability(cfg(nets=["0.0.0.0/0"]), ["100.64.3.4"], ANY4)
         self.assertEqual(r["internet"], "port_forward_only")
 
-    def test_loopback_bind_is_only_this_computer(self):
-        r = sa.reachability(cfg(bind="127.0.0.1"), ["192.168.0.195"])
-        self.assertEqual(r, {"lan": {"reachable": False, "url": None}, "internet": "blocked"})
+    def test_loopback_listener_is_only_this_computer(self):
+        for address in ("127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"):
+            r = sa.reachability(cfg(nets=["0.0.0.0/0", "::/0"]), ["192.168.0.195"],
+                                lis(address))
+            self.assertEqual(r, NO_LAN, address)
 
-    def test_specific_bind_address_is_the_url(self):
-        r = sa.reachability(cfg(bind="10.0.0.5"), ["192.168.0.195", "10.0.0.5"])
-        self.assertEqual(r["lan"]["url"], "https://10.0.0.5:8443")
+    def test_specific_listener_address_is_the_url(self):
+        r = sa.reachability(cfg(), ["192.168.0.195", "10.0.0.5"], lis("10.0.0.5"))
+        self.assertEqual(r["lan"], {"reachable": True, "url": "https://10.0.0.5:8443"})
+
+    def test_specific_listener_outside_allow_list_is_not_reachable(self):
+        r = sa.reachability(cfg(nets=["192.168.0.0/16"]), ["192.168.0.5", "10.0.0.5"],
+                            lis("10.0.0.5"))
+        self.assertEqual(r["lan"], {"reachable": False, "url": None})
 
     def test_loopback_only_allow_list_is_not_lan_reachable(self):
-        r = sa.reachability(cfg(bind="0.0.0.0", nets=["127.0.0.1/32"]), ["192.168.0.195"])
-        self.assertIs(r["lan"]["reachable"], False)
-        self.assertEqual(r["internet"], "blocked")
+        r = sa.reachability(cfg(nets=["127.0.0.1/32"]), ["192.168.0.195"], ANY4)
+        self.assertEqual(r, NO_LAN)
 
     def test_no_known_address_has_no_url(self):
-        self.assertEqual(sa.reachability(cfg(), [])["lan"], {"reachable": True, "url": None})
+        self.assertEqual(sa.reachability(cfg(), [], ANY4)["lan"],
+                         {"reachable": True, "url": None})
+        self.assertEqual(sa.reachability(cfg(), ["fe80::1"], DUAL)["lan"],
+                         {"reachable": True, "url": None})
 
     def test_ipv6_url_is_bracketed_and_http_when_https_off(self):
-        r = sa.reachability(cfg(bind="::", https=False), ["fd00::5"])
+        r = sa.reachability(cfg(https=False), ["fd00::5"], DUAL)
         self.assertEqual(r["lan"]["url"], "http://[fd00::5]:8443")
 
-    def test_wildcard_binds_use_first_ipv4_then_ipv6(self):
-        for bind in ("::", ""):
-            r = sa.reachability(cfg(bind=bind), ["fd00::5", "192.168.0.9", "fe80::1"])
-            self.assertEqual(r["lan"]["url"], "https://192.168.0.9:8443")
-        r = sa.reachability(cfg(bind="::"), ["fe80::1", "fd00::5"])
+    def test_wildcard_listeners_use_first_ipv4_then_ipv6(self):
+        for listener in (DUAL, ANY4):
+            r = sa.reachability(cfg(), ["fd00::5", "192.168.0.9", "fe80::1"], listener)
+            self.assertEqual(r["lan"]["url"], "https://192.168.0.9:8443", listener)
+        r = sa.reachability(cfg(), ["fe80::1", "fd00::5"], DUAL)
         self.assertEqual(r["lan"]["url"], "https://[fd00::5]:8443")
 
-    def test_specific_public_bind_counts_as_exposed(self):
-        r = sa.reachability(cfg(bind="203.0.113.7", nets=["0.0.0.0/0"]), ["192.168.0.5"])
-        self.assertEqual(r["internet"], "exposed")
-
-    def test_ipv6_wildcard_bind_without_known_ipv6_is_exposed(self):
-        r = sa.reachability(cfg(bind="::", nets=["::/0"]), ["192.168.0.5"])
-        self.assertEqual(r["internet"], "exposed")
-        r = sa.reachability(cfg(bind="::", nets=["::/0"]), ["192.168.0.5", "fd00::5"])
-        self.assertEqual(r["internet"], "port_forward_only")
-        r = sa.reachability(cfg(bind="::", nets=["0.0.0.0/0"]), ["192.168.0.5"])
+    def test_ipv6_only_listener_serves_only_ipv6(self):
+        r = sa.reachability(cfg(), ["192.168.0.9", "fd00::5"], V6ONLY)
+        self.assertEqual(r["lan"]["url"], "https://[fd00::5]:8443")
+        r = sa.reachability(cfg(nets=["0.0.0.0/0"]), ["203.0.113.7", "fd00::5"], V6ONLY)
         self.assertEqual(r["internet"], "port_forward_only")
 
-    def test_loopback_bind_variants(self):
-        for bind in ("127.0.0.2", "::ffff:127.0.0.1", "localhost", "::1"):
-            r = sa.reachability(cfg(bind=bind), ["192.168.0.195"])
-            self.assertEqual(r, {"lan": {"reachable": False, "url": None},
-                                 "internet": "blocked"}, bind)
+    def test_dual_stack_listener_serves_public_ipv4(self):
+        # (a) "::0" / "0::0" are dual-stack once bound: the public IPv4 address is served
+        r = sa.reachability(cfg(nets=["0.0.0.0/0"]), ["203.0.113.7", "fd00::5"], DUAL)
+        self.assertEqual(r["internet"], "exposed")
+        r = sa.reachability(cfg(), ["192.168.0.9"], DUAL)
+        self.assertEqual(r["lan"], {"reachable": True, "url": "https://192.168.0.9:8443"})
+
+    def test_specific_public_listener_counts_as_exposed(self):
+        # (b) a hostname BIND is judged by the address it resolved to
+        r = sa.reachability(cfg(nets=["0.0.0.0/0"]), ["192.168.0.5"], lis("203.0.113.7"))
+        self.assertEqual(r["internet"], "exposed")
+
+    def test_mapped_listener_address_is_ipv4(self):
+        # (d) an IPv6 socket bound to ::ffff:203.0.113.7 serves that IPv4 address
+        r = sa.reachability(cfg(nets=["0.0.0.0/0"]), ["192.168.0.5"],
+                            lis("::ffff:203.0.113.7", family=6))
+        self.assertEqual(r["internet"], "exposed")
+        r = sa.reachability(cfg(), ["192.168.0.5"], lis("::ffff:192.168.0.5", family=6))
+        self.assertEqual(r["lan"]["url"], "https://192.168.0.5:8443")
+
+    def test_mapped_unspecified_listener_serves_only_ipv4(self):
+        r = sa.reachability(cfg(), ["fd00::5", "192.168.0.5"],
+                            lis("::ffff:0.0.0.0", family=6, dual=True))
+        self.assertEqual(r["lan"]["url"], "https://192.168.0.5:8443")
+
+    def test_unseen_ipv6_is_not_assumed(self):
+        # (c) no fallback: without a known public IPv6 address nothing is exposed
+        r = sa.reachability(cfg(nets=["::/0"]), ["192.168.0.5"], DUAL)
+        self.assertEqual(r["internet"], "port_forward_only")
+        self.assertEqual(r["lan"], {"reachable": False, "url": None})
+        r = sa.reachability(cfg(nets=["::/0"]), ["192.168.0.5", "fd00::5"], DUAL)
+        self.assertEqual(r["internet"], "port_forward_only")
+        r = sa.reachability(cfg(nets=["0.0.0.0/0"]), ["192.168.0.5"], DUAL)
+        self.assertEqual(r["internet"], "port_forward_only")
+
+    def test_mapped_allow_list_networks_never_admit_anyone(self):
+        # (c) is_allowed unwraps mapped clients, so ::ffff:0:0/96 can never match
+        r = sa.reachability(cfg(nets=["private", "::ffff:0:0/96"]), ["192.168.0.5"], DUAL)
+        self.assertEqual(r["internet"], "blocked")
+        r = sa.reachability(cfg(nets=["private", "::ffff:0:0/96"]), ["203.0.113.7"], DUAL)
+        self.assertEqual(r["internet"], "blocked")
+
+    def test_mapped_known_addresses_are_unwrapped(self):
+        r = sa.reachability(cfg(nets=["0.0.0.0/0"]), ["::ffff:203.0.113.7"], DUAL)
+        self.assertEqual(r["internet"], "exposed")
+        self.assertEqual(r["lan"]["url"], "https://203.0.113.7:8443")
 
     def test_url_prefers_address_inside_allowed_network(self):
-        r = sa.reachability(cfg(nets=["10.0.0.0/8"]), ["192.168.0.5", "10.0.0.5"])
+        r = sa.reachability(cfg(nets=["10.0.0.0/8"]), ["192.168.0.5", "10.0.0.5"], ANY4)
         self.assertEqual(r["lan"]["url"], "https://10.0.0.5:8443")
 
     def test_partial_overlaps(self):
-        self.assertEqual(sa.reachability(cfg(nets=["192.0.0.0/2"]), ["203.0.113.7"])["internet"],
-                         "exposed")
-        self.assertEqual(sa.reachability(cfg(nets=["private", "0.0.0.0/0"]),
-                                         ["8.8.8.8"])["internet"], "exposed")
+        self.assertEqual(sa.reachability(cfg(nets=["192.0.0.0/2"]), ["203.0.113.7"],
+                                         ANY4)["internet"], "exposed")
+        self.assertEqual(sa.reachability(cfg(nets=["private", "0.0.0.0/0"]), ["8.8.8.8"],
+                                         ANY4)["internet"], "exposed")
         # a public address the allow-list does not admit is not exposed
-        self.assertEqual(sa.reachability(cfg(nets=["100.64.0.0/10"]),
-                                         ["8.8.8.8"])["internet"], "port_forward_only")
+        self.assertEqual(sa.reachability(cfg(nets=["100.64.0.0/10"]), ["8.8.8.8"],
+                                         ANY4)["internet"], "port_forward_only")
 
     def test_cgnat_allow_list_counts_as_public(self):
         # 100.64.0.0/10 is shared with other ISP customers, so admitting it is not "private only";
         # with only private interface addresses it needs a port forward.
-        r = sa.reachability(cfg(nets=["100.64.0.0/10"]), ["192.168.0.5"])
+        r = sa.reachability(cfg(nets=["100.64.0.0/10"]), ["192.168.0.5"], ANY4)
         self.assertEqual(r["internet"], "port_forward_only")
 
     def test_known_addresses_outside_allow_list_are_not_reachable(self):
-        r = sa.reachability(cfg(nets=["10.0.0.0/8"]), ["192.168.0.5"])
+        r = sa.reachability(cfg(nets=["10.0.0.0/8"]), ["192.168.0.5"], ANY4)
         self.assertEqual(r["lan"], {"reachable": False, "url": None})
 
-    def test_ipv6_unspecified_spellings_are_wildcards(self):
-        for bind in ("::", "0.0.0.0", ""):
-            r = sa.reachability(cfg(bind=bind), ["192.168.0.9"])
-            self.assertEqual(r["lan"]["url"], "https://192.168.0.9:8443", bind)
-        # other IPv6 spellings are IPv6-only listeners, as the server binds them
-        for bind in ("0::0", "::0"):
-            r = sa.reachability(cfg(bind=bind), ["192.168.0.9", "fd00::5"])
-            self.assertEqual(r["lan"]["url"], "https://[fd00::5]:8443", bind)
-        r = sa.reachability(cfg(bind="0::0", nets=["::/0"]), ["192.168.0.5"])
-        self.assertEqual(r["internet"], "exposed")
+    def test_bind_setting_is_not_reread(self):
+        # the listener decides, whatever the BIND text says
+        r = sa.reachability(cfg(bind="localhost.localdomain"), ["192.168.0.5"], ANY4)
+        self.assertEqual(r["lan"]["url"], "https://192.168.0.5:8443")
+
+    def test_unknown_listener_assumes_every_address(self):
+        r = sa.reachability(cfg(nets=["0.0.0.0/0", "::/0"]), ["192.168.0.5", "2a01:4f8::1"],
+                            None)
+        self.assertEqual(r, {"lan": {"reachable": True, "url": "https://192.168.0.5:8443"},
+                             "internet": "exposed"})
+        self.assertEqual(sa.reachability(cfg(), ["203.0.113.7"], None)["internet"], "blocked")
+
+    def test_system_info_passes_the_listener(self):
+        body = sa.system_info(cfg(), ips=["192.168.0.5"], hostname="h", listener=lis("127.0.0.1"))
+        self.assertEqual(body["reach"], NO_LAN)
+
+    def test_listener_of_reads_the_socket(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            self.assertEqual(sa.listener_of(sock),
+                             sa.Listener(4, ipaddress.ip_address("127.0.0.1"), False))
 
     def test_local_ips_probes_ipv6(self):
         class FakeSock:
@@ -447,33 +518,33 @@ class ReachabilityTests(unittest.TestCase):
             self.assertEqual(sa.local_ips(), ["192.168.0.5", "2a01:4f8::1"])
 
     def test_listener_family_limits_what_is_exposed(self):
-        # 0.0.0.0 listens on IPv4 only, so a public IPv6 address is not exposed.
-        r = sa.reachability(cfg(bind="0.0.0.0", nets=["0.0.0.0/0"]),
-                            ["192.168.0.5", "2a01:4f8::1"])
+        # An IPv4 socket listens on IPv4 only, so a public IPv6 address is not exposed.
+        r = sa.reachability(cfg(nets=["0.0.0.0/0", "::/0"]), ["192.168.0.5", "2a01:4f8::1"],
+                            ANY4)
         self.assertEqual(r["internet"], "port_forward_only")
-        # A specific BIND serves only that address, not the other public one.
-        r = sa.reachability(cfg(bind="192.168.0.5", nets=["0.0.0.0/0"]),
-                            ["192.168.0.5", "203.0.113.9"])
+        # A specific bound address serves only that address, not the other public one.
+        r = sa.reachability(cfg(nets=["0.0.0.0/0"]), ["192.168.0.5", "203.0.113.9"],
+                            lis("192.168.0.5"))
         self.assertEqual(r["internet"], "port_forward_only")
-        # "::" is dual-stack: the public IPv4 and IPv6 addresses both count.
-        r = sa.reachability(cfg(bind="::", nets=["0.0.0.0/0"]), ["203.0.113.9"])
+        # A dual-stack socket: the public IPv4 and IPv6 addresses both count.
+        r = sa.reachability(cfg(nets=["0.0.0.0/0"]), ["203.0.113.9"], DUAL)
         self.assertEqual(r["internet"], "exposed")
 
     def test_public_address_needs_a_public_allowed_network_of_its_version(self):
-        r = sa.reachability(cfg(bind="::", nets=["private", "0.0.0.0/0"]),
-                            ["192.168.0.5", "2a01:4f8::1", "fd00::5"])
+        r = sa.reachability(cfg(nets=["private", "0.0.0.0/0"]),
+                            ["192.168.0.5", "2a01:4f8::1", "fd00::5"], DUAL)
         self.assertEqual(r["internet"], "port_forward_only")
 
-    def test_empty_bind_is_ipv4_only(self):
-        r = sa.reachability(cfg(bind="", nets=["0.0.0.0/0", "::/0"]), ["192.168.0.5"])
+    def test_ipv4_listener_ignores_ipv6_allow_list(self):
+        r = sa.reachability(cfg(nets=["0.0.0.0/0", "::/0"]), ["192.168.0.5"], ANY4)
         self.assertEqual(r["internet"], "port_forward_only")
 
     def test_lan_candidates_follow_the_listener_family(self):
-        r = sa.reachability(cfg(bind="0.0.0.0"), ["fd00::5"])
+        r = sa.reachability(cfg(), ["fd00::5"], ANY4)
         self.assertEqual(r["lan"], {"reachable": False, "url": None})
-        r = sa.reachability(cfg(bind="0.0.0.0", nets=["fc00::/7"]), ["192.168.0.5", "fd00::5"])
+        r = sa.reachability(cfg(nets=["fc00::/7"]), ["192.168.0.5", "fd00::5"], ANY4)
         self.assertEqual(r["lan"], {"reachable": False, "url": None})
-        r = sa.reachability(cfg(bind="::"), ["fd00::5"])
+        r = sa.reachability(cfg(), ["fd00::5"], DUAL)
         self.assertEqual(r["lan"]["url"], "https://[fd00::5]:8443")
 
     def test_local_ips_can_skip_the_ipv6_probe(self):

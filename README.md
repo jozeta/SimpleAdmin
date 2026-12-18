@@ -151,10 +151,11 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
   - Turn it off with `FEATURES["users"] = False`.
 - **Check who can reach it:** the dashboard's system card has two lines, each with an icon and words.
   *Local network* says "Reachable at *address*" (or "Reachable on your network"), or "Not reachable from
-  other devices" when `BIND` is loopback, `ALLOWED_NETWORKS` admits only this computer, or none of
-  this computer's addresses (of the kind SimpleAdmin listens on) is inside an allowed network.
-  `BIND = "0.0.0.0"` (or empty) listens on IPv4 only, `"::"` on IPv4 and IPv6, and the lines
-  only count addresses SimpleAdmin actually listens on.
+  other devices" when SimpleAdmin listens on loopback only, `ALLOWED_NETWORKS` admits only this
+  computer, or none of the addresses SimpleAdmin listens on is inside an allowed network. The lines
+  are worked out from the socket SimpleAdmin actually listens on, not from how `BIND` is spelled:
+  `BIND = "0.0.0.0"` (or empty) listens on IPv4 only, `"::"` (or `"::0"`, `"0::0"`) on IPv4 and
+  IPv6, a specific address or host name on that one address.
   *Internet* is one of:
   - *Blocked by your settings*: good. `ALLOWED_NETWORKS` lets in only the `private` ranges (the
     default), or SimpleAdmin listens on this computer alone (`BIND` set to loopback).
@@ -162,8 +163,9 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
     public addresses, and this computer has a public address that SimpleAdmin listens on and the list
     admits. Anyone who can reach that address and port gets as
     far as the login. To close it, set `ALLOWED_NETWORKS = ["private"]` and restart; the line then
-    moves to Blocked. Setting `BIND` to one local network address is a further restriction,
-    but the indicator doesn't reflect it (only a loopback `BIND` does).
+    moves to Blocked. Setting `BIND` to one local network address also takes the public address
+    out: SimpleAdmin then listens on that address only, and the line moves to "Only through a port
+    forward".
   - *Only through a port forward on your router*: neutral. `ALLOWED_NETWORKS` admits public
     addresses, but this computer has only a private one, so it is reachable from outside only if
     your router forwards the port. Remove the forward, or set `ALLOWED_NETWORKS = ["private"]`

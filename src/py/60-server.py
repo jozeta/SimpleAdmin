@@ -674,7 +674,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_system(self, token):
         body = system_info(self.server.settings, ips=self.server.ips,
-                           hostname=self.server.hostname)
+                           hostname=self.server.hostname, listener=self.server.listener)
         timeout = self.server.settings.idle_timeout_s
         body["version"] = __version__
         body["idle_timeout_s"] = int(timeout) if float(timeout).is_integer() else timeout
@@ -804,6 +804,14 @@ class Handler(BaseHTTPRequestHandler):
             # Pongs and data frames from the client are ignored in this version.
 
 
+def _is_unspecified(bind):
+    """True for any spelling of an unspecified address ("::", "::0", "0.0.0.0", ...)."""
+    try:
+        return ipaddress.ip_address(bind.split("%", 1)[0]).is_unspecified
+    except ValueError:
+        return False
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     block_on_close = False
@@ -846,9 +854,11 @@ class Server(ThreadingHTTPServer):
         super().__init__((settings.bind, settings.port), Handler)
 
     def server_bind(self):
-        if self.address_family == socket.AF_INET6 and self.settings.bind == "::":
+        if self.address_family == socket.AF_INET6 and _is_unspecified(self.settings.bind):
+            # every spelling of "::" is dual-stack, whatever the OS default is
             self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
         super().server_bind()
+        self.listener = listener_of(self.socket)
 
     def server_close(self):
         self.watchdog.stop()
