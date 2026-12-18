@@ -72,6 +72,8 @@ tests/
   (Pester, Playwright, ruff, ESLint) are fine because users never need them.
 - **Both backends implement the same API** (`docs/api.md`). A change to one needs the same change to
   the other, and the contract suite must pass for both.
+  Exception: the Windows users backend is not built until the Windows server exists
+  (contract tests skip for `ps`; ends when Windows lands, decided 2026-12-18).
 - **Config block** at the top of each dist file: `PASSWORD` (plain text, no strength rules, on the
   user's decision), `PORT` 8443, `BIND`, `HTTPS` true, `FILE_ROOT` home, `IDLE_TIMEOUT_MINUTES` 30,
   `ALLOWED_NETWORKS` private, `SHELL`, `FEATURES`, `STATE_DIR`. Keep it in sync with the README's

@@ -2,4 +2,4 @@
 # (~/Desktop/code/tools/standards/STANDARDS.md). key=value, parsed, never executed.
 baseline=2026-11              # held to the full security and UX baseline (rollout rules count as important)
 pwa=no                        # only works while the script runs on the target machine (decided 2026-12-17)
-waiver=Windows users backend: not built until the Windows server exists; contract tests skip for ps; ends when Windows lands (decided 2026-12-18)
+# Windows users backend: not built until the Windows server exists; contract tests skip for ps; ends when Windows lands (decided 2026-12-18)
