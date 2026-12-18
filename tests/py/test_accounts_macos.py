@@ -229,6 +229,19 @@ class ChangeTests(unittest.TestCase):
                 backend(prompt=FakePrompt((0, out))).set_password("dave", "pw1")
             self.assertEqual(cm.exception.code, "system_refused")
 
+    def test_set_password_exit_zero_with_an_unknown_error_line_fails(self):
+        for out in ("2026 sysadminctl[1:2] Some new error nobody has seen\n",
+                    "Failed to update keychain password (-25300)\nsomething failed\n"):
+            with self.assertRaises(sa.AccountError, msg=out) as cm:
+                backend(prompt=FakePrompt((0, out))).set_password("dave", "pw1")
+            self.assertEqual((cm.exception.status, cm.exception.code), (502, "system_refused"))
+
+    def test_create_not_created_with_only_benign_lines_says_not_created(self):
+        p = FakePrompt((0, "### MKBDeviceSetGracePeriod error 1\n"))
+        with self.assertRaises(sa.AccountError) as cm:
+            backend(FakeRunner({"dscl": dscl_reply(False)}), p).create_user("dave", "", "pw1")
+        self.assertEqual(cm.exception.message, "sysadminctl did not create the user dave.")
+
     def test_set_password_nonzero_fails(self):
         with self.assertRaises(sa.AccountError):
             backend(prompt=FakePrompt((1, ""))).set_password("dave", "pw1")

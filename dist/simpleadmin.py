@@ -8596,13 +8596,17 @@ import select
 import signal
 
 _PROMPT_RE = re.compile(r"(?i)password[^\n]*[:?]\s*$")
-_FAILURE_RE = re.compile(r"(?im)\b(error|failed|failure|not authorized|denied|refused)\b")
-# sysadminctl can exit 0 after a password change failed; these are its own failure messages.
-# Its other log lines ("Failed to update keychain password", "### MKBDeviceSetGracePeriod error")
-# come after a change that worked, so they are not failures.
-_PASSWORD_FAILED_RE = re.compile(
-    r"(?im)(\bFailed\.|### Error:|password error|Incorrect password|Failed to authenticate"
-    r"|Password is required|can not be empty|not authorized|not permitted)")
+_FAILURE_RE = re.compile(
+    r"(?i)\b(error|failed|failure|not authorized|not permitted|denied|refused|incorrect)\b")
+# Lines sysadminctl logs after a change that worked; every other line with a failure word is a
+# failure (fail closed). Each one is from sysadminctl's own messages:
+_BENIGN_RE = re.compile(
+    r"(?i)("
+    # the login keychain still has the old password; the account password did change
+    r"Failed to update keychain password"
+    # the data-protection grace period call after a password change; not the change itself
+    r"|### MKBDeviceSetGracePeriod error"
+    r")")
 _MAC_SYSTEM_UID = 500
 _MAX_PROMPTS = 2  # password and its verification; anything more is not ours to answer
 
@@ -8736,6 +8740,12 @@ class MacBackend(LinuxBackend):
         return AccountError(502, "system_refused", "%s failed%s" % (
             tool, ": " + detail if detail else " (exit code %d)." % code))
 
+    @staticmethod
+    def _failure_lines(out: str) -> List[str]:
+        """Lines with a failure word that are not one of sysadminctl's known-benign notices."""
+        return [line for line in (out or "").splitlines()
+                if _FAILURE_RE.search(line) and not _BENIGN_RE.search(line)]
+
     def _check_outcome(self, tool: str, code: int, out: str, secret: Optional[str]) -> None:
         # sysadminctl can exit 0 after logging an error, so look at its output too
         if code != 0 or _FAILURE_RE.search(out or ""):
@@ -8792,7 +8802,7 @@ class MacBackend(LinuxBackend):
             raise self._refused("sysadminctl", code, out, password)
         if self._exists(name):
             return  # created: the account is there whatever the tool logged
-        if _FAILURE_RE.search(out or ""):
+        if self._failure_lines(out):
             raise self._refused("sysadminctl", code, out, password)
         raise AccountError(502, "system_refused",
                            "sysadminctl did not create the user %s." % name)
@@ -8800,7 +8810,7 @@ class MacBackend(LinuxBackend):
     def set_password(self, name: str, password: str) -> None:
         code, out = self._prompt(
             "sysadminctl", ["-resetPasswordFor", name, "-newPassword", "-"], password)
-        if code != 0 or _PASSWORD_FAILED_RE.search(out or ""):
+        if code != 0 or self._failure_lines(out):  # fail closed on any unknown failure line
             raise self._refused("sysadminctl", code, out, password)
 
     def add_to_group(self, name: str, group: str) -> None:
