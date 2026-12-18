@@ -159,8 +159,8 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
   - *Reachable: this computer has a public address*: a warning, because `ALLOWED_NETWORKS` admits
     public addresses and this computer has one. Anyone who can reach that address and port gets as
     far as the login. To close it, set `ALLOWED_NETWORKS = ["private"]` and restart; the line then
-    moves to Blocked. Setting `BIND` to a local address is a further restriction, but the
-    indicator doesn't reflect it.
+    moves to Blocked. Setting `BIND` to one local network address is a further restriction,
+    but the indicator doesn't reflect it (only a loopback `BIND` does).
   - *Only through a port forward on your router*: neutral. `ALLOWED_NETWORKS` admits public
     addresses, but this computer has only a private one, so it is reachable from outside only if
     your router forwards the port. Remove the forward, or set `ALLOWED_NETWORKS = ["private"]`

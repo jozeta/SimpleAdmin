@@ -112,8 +112,9 @@ the session requirement).
 
 `/api/system` fields: `reach` is `{lan: {reachable, url}, internet}`. `lan.url` is `BIND` when that is a
 specific address; otherwise an address of this computer inside an allowed network (IPv4 first, then
-non-link-local IPv6; IPv6 in brackets). `lan.reachable` is `true` only when some known address lies
-inside an allowed, non-loopback network, or when no address is known at all (then `url` is `null`).
+non-link-local IPv6; IPv6 in brackets). `lan.reachable` is `true` when `BIND` is a specific
+non-loopback address, when some known address lies inside an allowed, non-loopback network, or when
+no address is known at all (then `url` is `null`).
 It is `false`, with `url` `null`, when `BIND` is loopback (any loopback spelling, or `localhost`), when
 `ALLOWED_NETWORKS` admits only loopback, or when addresses are known but none is inside an allowed
 network. `BIND` set to any unspecified address (`0.0.0.0`, `::`, `0::0`, empty) counts as a wildcard.
