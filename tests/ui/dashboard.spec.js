@@ -100,8 +100,8 @@ async function rewriteReach(page, reach) {
     await route.fulfill({ response, json: body });
   });
 }
-const reachRow = (page, label) => page.locator(".sa-system-kv dd").filter({ has: page.locator(".sa-reach") })
-  .and(page.locator(`dt:has-text("${label}") + dd`));
+const reachRow = (page, label) => page.locator(".sa-system-kv").locator(
+  `xpath=./dt[normalize-space(.)="${label}"]/following-sibling::dd[1]`);
 const lan = (reachable, url) => ({ lan: { reachable, url }, internet: "blocked" });
 
 test("Local network line shows the address when reachable", async ({ page, server }) => {
@@ -153,3 +153,15 @@ test("the longest address wraps at 375 px without sideways scroll", async ({ pag
   const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(over).toBeLessThanOrEqual(0);
 });
+
+for (const scheme of ["light", "dark"]) {
+  test(`exposed warning renders at 375 px (${scheme})`, async ({ page, server }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width: 375, height: 800 });
+    await rewriteReach(page, { lan: { reachable: true, url: "https://192.168.0.195:8443" }, internet: "exposed" });
+    await login(page, server);
+    const row = reachRow(page, "Internet");
+    await expect(row.locator(".sa-reach-warn .sa-i-alert")).toBeVisible();
+    await page.locator(".sa-system").screenshot({ path: `test-results/reach-exposed-${scheme}-375.png` });
+  });
+}
