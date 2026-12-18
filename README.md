@@ -94,7 +94,7 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
 | `IDLE_TIMEOUT_MINUTES` | `30` | Stop after this long with no activity; `0` means never |
 | `ALLOWED_NETWORKS` | `["private"]` | Who may connect: `private` means this machine and private LAN addresses; or list CIDRs |
 | `SHELL` | `""` | The terminal's shell; empty means your login shell, or PowerShell on Windows |
-| `FEATURES` | all on | Turn off individual areas, such as the terminal or power |
+| `FEATURES` | all on | Turn off individual areas, such as the terminal, power or users and groups |
 | `STATE_DIR` | `~/.simpleadmin` or `%LOCALAPPDATA%\SimpleAdmin` | Where the generated certificate is kept |
 
 ## How to

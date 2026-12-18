@@ -32,6 +32,7 @@ FEATURES = {
     "logs": True,
     "updates": True,
     "power": True,
+    "users": True,
 }
 # Where the generated certificate is kept.
 STATE_DIR = "~/.simpleadmin"

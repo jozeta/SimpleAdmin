@@ -73,3 +73,9 @@ class SettingsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UsersFeatureTests(unittest.TestCase):
+    def test_settings_has_users_feature(self):
+        self.assertTrue(sa.load_settings(base()).features["users"])
+        self.assertFalse(sa.load_settings(base(FEATURES={"users": False})).features["users"])

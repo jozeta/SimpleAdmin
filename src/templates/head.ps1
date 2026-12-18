@@ -33,6 +33,7 @@ $FEATURES = @{
     logs      = $true
     updates   = $true
     power     = $true
+    users     = $true
 }
 # Where the generated certificate is kept. Empty = %LOCALAPPDATA%\SimpleAdmin.
 $STATE_DIR = ''
