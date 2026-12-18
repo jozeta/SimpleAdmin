@@ -89,3 +89,79 @@ test("percentage graphs keep a 0-100 % axis however quiet the machine is", async
     await expect(ticks.last()).toHaveText("100%");
   }
 });
+
+// ---- reachability lines in the system card ---------------------------------------------------
+// Pass the real /api/system through with `reach` replaced (undefined removes it).
+async function rewriteReach(page, reach) {
+  await page.route("**/api/system", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    if (reach === undefined) delete body.reach; else body.reach = reach;
+    await route.fulfill({ response, json: body });
+  });
+}
+const reachRow = (page, label) => page.locator(".sa-system-kv").locator(
+  `xpath=./dt[normalize-space(.)="${label}"]/following-sibling::dd[1]`);
+const lan = (reachable, url) => ({ lan: { reachable, url }, internet: "blocked" });
+
+test("Local network line shows the address when reachable", async ({ page, server }) => {
+  await rewriteReach(page, lan(true, "https://192.168.0.195:8443"));
+  await login(page, server);
+  await expect(reachRow(page, "Local network")).toHaveText("Reachable at https://192.168.0.195:8443");
+});
+
+test("Local network line says only from this computer", async ({ page, server }) => {
+  await rewriteReach(page, lan(false, null));
+  await login(page, server);
+  await expect(reachRow(page, "Local network")).toHaveText("Not reachable from other devices");
+});
+
+test("Local network line without an address", async ({ page, server }) => {
+  await rewriteReach(page, lan(true, null));
+  await login(page, server);
+  await expect(reachRow(page, "Local network")).toHaveText("Reachable on your network");
+});
+
+for (const [state, text, cls] of [
+  ["blocked", "Blocked by your settings", "sa-reach-good"],
+  ["exposed", "Reachable: this computer has a public address", "sa-reach-warn"],
+  ["port_forward_only", "Only through a port forward on your router", "sa-reach-neutral"],
+]) {
+  test(`Internet line: ${state}`, async ({ page, server }) => {
+    await rewriteReach(page, { lan: { reachable: true, url: "https://10.0.0.5:8443" }, internet: state });
+    await login(page, server);
+    const row = reachRow(page, "Internet");
+    await expect(row).toHaveText(text);
+    await expect(row.locator(".sa-reach")).toHaveClass(new RegExp(cls));
+    await expect(row.locator(".sa-reach .sa-i")).toBeVisible();
+  });
+}
+
+test("a missing reach hides both lines", async ({ page, server }) => {
+  await rewriteReach(page, undefined);
+  await login(page, server);
+  await expect(page.locator(".sa-system-kv").getByText("Uptime", { exact: true })).toBeVisible();
+  await expect(page.locator(".sa-system-kv").getByText("Local network")).toHaveCount(0);
+  await expect(page.locator(".sa-system-kv").getByText("Internet", { exact: true })).toHaveCount(0);
+});
+
+test("the longest address wraps at 375 px without sideways scroll", async ({ page, server }) => {
+  await page.setViewportSize({ width: 375, height: 800 });
+  await rewriteReach(page, lan(true, "https://[2001:0db8:85a3:0000:0000:8a2e:0370:7334]:8443"));
+  await login(page, server);
+  await expect(reachRow(page, "Local network")).toContainText("2001:0db8");
+  const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(over).toBeLessThanOrEqual(0);
+});
+
+for (const scheme of ["light", "dark"]) {
+  test(`exposed warning renders at 375 px (${scheme})`, async ({ page, server }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width: 375, height: 800 });
+    await rewriteReach(page, { lan: { reachable: true, url: "https://192.168.0.195:8443" }, internet: "exposed" });
+    await login(page, server);
+    const row = reachRow(page, "Internet");
+    await expect(row.locator(".sa-reach-warn .sa-i-alert")).toBeVisible();
+    await page.locator(".sa-system").screenshot({ path: `test-results/reach-exposed-${scheme}-375.png` });
+  });
+}

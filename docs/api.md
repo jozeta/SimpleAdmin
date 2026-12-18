@@ -82,7 +82,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `GET /api/session` | none | `{authenticated, version}` |
 | `POST /api/login` `{password}` | origin + header | `200 {ok:true}` and sets the cookie; `401 wrong_password`; `429 too_many_attempts {retry_after}` with a `Retry-After` header (same seconds) |
 | `POST /api/logout` | session | `204` |
-| `GET /api/system` | session | `{hostname, os, os_version, uptime_s, ips[], elevated, version, idle_timeout_s, features{}}` |
+| `GET /api/system` | session | `{hostname, os, os_version, uptime_s, ips[], reach{}, elevated, version, idle_timeout_s, features{}}` |
 | `GET /api/stats` | session; `dashboard` on | `{ts, cpu_pct, mem:{total, used}, disks:[{mount, total, used}], gpu_pct, idle_remaining_s}` |
 | `POST /api/keepalive` | session | `204` |
 | `POST /api/stop` | session | `202`; the process exits within 3 s, even with WebSockets open |
@@ -110,7 +110,37 @@ open; a source that fails or finds nothing is skipped for a minute.
 foreign `Origin`, it gives `403 bad_origin` even with the right password (login is only exempt from
 the session requirement).
 
-`/api/system` fields: `idle_timeout_s` is `IDLE_TIMEOUT_MINUTES * 60` (default 1800; 0 = never).
+`/api/system` fields: `reach` is `{lan: {reachable, url}, internet}`. It is computed from the actual
+listening socket, not from the `BIND` text: its family, its bound address (an IPv4-mapped address
+counts as IPv4) and whether an IPv6 socket is dual-stack. Every IPv6 unspecified spelling of `BIND`
+(`::`, `::0`, `0::0`) is bound dual-stack; a host name is judged by the address it resolved to. The
+address set is every address on every interface, read once at start-up (macOS: `ifconfig -a`;
+Linux: `ip -o addr show`, else `/proc/net/if_inet6` plus `ifconfig -a`); it is used only here, not
+for `ips` or the certificate names. The served addresses are the bound address when it is specific;
+otherwise the non-loopback addresses of the set (IPv4-mapped ones unwrapped) of the served families:
+IPv4 for an IPv4 socket (or `::ffff:0.0.0.0`), IPv6 for an IPv6-only socket, both for a dual-stack
+one. `lan.reachable` is `true` when a served address (link-local ones skipped for a wildcard bind)
+lies inside an allowed, non-loopback network, or when the bind is a wildcard and the set holds no
+such usable address of a served family (then `url` is `null`). It is `false`, with `url` `null`, when
+the bound address is loopback, when `ALLOWED_NETWORKS` admits only loopback, or when no served
+address is inside an allowed network. `lan.url` is such an address (IPv4 first, and among those one
+listed in `ips` first; IPv6 in brackets; never an IPv4-mapped form), with `https` or `http` per
+`HTTPS` and `PORT`. `internet` is `"blocked"` when the bound address is loopback or every allowed
+network lies within the `private` ranges (allowed networks inside `::ffff:0:0/96` are ignored: the
+allow-list check unwraps IPv4-mapped clients, so they never match). Otherwise it is `"exposed"` when
+a served address is reachable from outside (outside the private ranges, not multicast, reserved or
+unspecified; `100.64.0.0/10` counts, because other customers of the same ISP share it) and inside an
+allowed network of its version that is not within the private ranges; otherwise
+`"port_forward_only"`. An allow-list that admits `100.64.0.0/10` is therefore not "blocked". When the
+interface addresses can't be read, the answer gives the benefit of the doubt: `lan.reachable` is
+`true` (with a `url` only if an `ips` address of a served family is inside an allowed network) and
+`internet` is `"exposed"` whenever the allow-list admits a non-private network, never
+`"port_forward_only"`; the loopback and `"blocked"` cases are unchanged. The IPv6 outbound address
+used for `ips` is not put in the certificate names. The server works this out from its own socket,
+settings and addresses; it sends no request to any outside host. It sees direct connections only: a
+tunnel (cloudflared, ngrok), a reverse proxy, or a router port forward that rewrites the client
+address can expose SimpleAdmin without it showing here. (The Windows server will
+implement it when it is built.) `idle_timeout_s` is `IDLE_TIMEOUT_MINUTES * 60` (default 1800; 0 = never).
 `IDLE_TIMEOUT_MINUTES` accepts fractions, so `idle_timeout_s` is a number that need not be a whole
 one (it is sent as an integer when it is whole). `features`
 is the `FEATURES` setting (keys `dashboard`, `files`, `editor`, `processes`, `terminal`,

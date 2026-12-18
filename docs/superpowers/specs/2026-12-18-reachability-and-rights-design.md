@@ -25,7 +25,7 @@ Why: SimpleAdmin is remote code execution by design. The owner should see at a g
 
 - **Local network**
   - `lan: {reachable: true, url: "https://192.168.0.195:8443"}` when bound to a non-loopback address.
-  - Otherwise `{reachable: false}`, shown as "Only from this computer".
+  - Otherwise `{reachable: false}`, shown as "Not reachable from other devices".
 - **Internet**, the first case that applies:
   1. `blocked`: `ALLOWED_NETWORKS` admits no public addresses (the default). Shown as "Blocked by your settings" (good).
   2. `exposed`: the machine has a public interface address and the allow-list admits public addresses. Shown as "Reachable: this computer has a public address" (warning).

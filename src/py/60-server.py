@@ -674,7 +674,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_system(self, token):
         body = system_info(self.server.settings, ips=self.server.ips,
-                           hostname=self.server.hostname)
+                           hostname=self.server.hostname, listener=self.server.listener,
+                           addresses=self.server.addresses)
         timeout = self.server.settings.idle_timeout_s
         body["version"] = __version__
         body["idle_timeout_s"] = int(timeout) if float(timeout).is_integer() else timeout
@@ -804,6 +805,14 @@ class Handler(BaseHTTPRequestHandler):
             # Pongs and data frames from the client are ignored in this version.
 
 
+def _is_unspecified(bind):
+    """True for any spelling of an unspecified address ("::", "::0", "0.0.0.0", ...)."""
+    try:
+        return ipaddress.ip_address(bind.split("%", 1)[0]).is_unspecified
+    except ValueError:
+        return False
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     block_on_close = False
@@ -829,6 +838,7 @@ class Server(ThreadingHTTPServer):
         self.idle = idle
         self.hostname = hostname
         self.ips = list(ips)
+        self.addresses = interface_addresses()  # for the reachability indicator only
         self.allowed_hosts = allowed_hosts(host_names, host_ips)
         self.sessions = Sessions()
         self.limiter = LoginLimiter()
@@ -846,9 +856,11 @@ class Server(ThreadingHTTPServer):
         super().__init__((settings.bind, settings.port), Handler)
 
     def server_bind(self):
-        if self.address_family == socket.AF_INET6 and self.settings.bind == "::":
+        if self.address_family == socket.AF_INET6 and _is_unspecified(self.settings.bind):
+            # every spelling of "::" is dual-stack, whatever the OS default is
             self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
         super().server_bind()
+        self.listener = listener_of(self.socket)
 
     def server_close(self):
         self.watchdog.stop()
@@ -974,19 +986,13 @@ def _tls_context(cert):
     return ctx
 
 
-def _listen_addresses(bind, ips):
-    if bind not in ("0.0.0.0", "::"):
-        return [bind]
-    found = []
-    for ip in ips:
-        try:
-            addr = ipaddress.ip_address(ip)
-        except ValueError:
-            continue
-        if addr.version == 6 and (bind == "0.0.0.0" or addr.is_link_local):
-            continue
-        found.append(ip)
-    return found or (["127.0.0.1"] if bind == "0.0.0.0" else ["::1"])
+def _listen_addresses(listener, ips):
+    """Addresses for the "Listening on" lines, from the bound socket (see Listener)."""
+    served = _served(listener, ips)
+    if not listener.address.is_unspecified:
+        return [str(a) for a in served]
+    found = [str(a) for a in served if not (a.version == 6 and a.is_link_local)]
+    return found or (["127.0.0.1"] if listener.address.version == 4 else ["::1"])
 
 
 def _url_host(ip):
@@ -1001,9 +1007,14 @@ def _server_names(settings, hostname, ips):
         if not hostname.endswith(".local"):
             names.append(hostname.split(".")[0] + ".local")
     addresses = ["127.0.0.1", "::1"] + list(ips)
-    if settings.bind not in ("0.0.0.0", "::"):
+    if settings.bind and not _is_unspecified(settings.bind):  # "" is the IPv4 wildcard
         addresses.append(settings.bind)
     return names, addresses
+
+
+def _certificate_inputs(settings, hostname):
+    """(names, addresses) for the certificate: stable, so without the IPv6 probe address."""
+    return _server_names(settings, hostname, local_ips(probe_ipv6=False))
 
 
 def _bind(settings, ctx, idle, names, addresses, hostname, ips):
@@ -1036,7 +1047,8 @@ def main(argv):
             hostname = socket.gethostname()
             ips = local_ips()
             names, addresses = _server_names(settings, hostname, ips)
-            cert = ensure_certificate(settings.state_dir, names, addresses) \
+            cert_names, cert_addresses = _certificate_inputs(settings, hostname)
+            cert = ensure_certificate(settings.state_dir, cert_names, cert_addresses) \
                 if settings.https else None
             ctx = _tls_context(cert) if cert else None
             idle = IdleTracker(settings.idle_timeout_s)
@@ -1050,7 +1062,7 @@ def main(argv):
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.25},
                          daemon=True).start()
         idle.touch()  # the idle clock starts when the server is listening
-        for ip in _listen_addresses(settings.bind, ips):
+        for ip in _listen_addresses(server.listener, ips):
             say("Listening on %s://%s:%d" % (server.scheme, _url_host(ip), settings.port))
         if cert:
             say("Certificate fingerprint (SHA-256): %s" % cert.fingerprint_sha256)

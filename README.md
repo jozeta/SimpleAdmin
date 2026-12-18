@@ -13,6 +13,11 @@ will be in version 1.0. The [milestones](#roadmap) show what exists so far.
 
 ## What's new
 
+### Unreleased
+
+- **Reachability on the dashboard**: the system card says whether other devices on your network can
+  reach SimpleAdmin and whether the internet can. See [How to](#how-to).
+
 ### 0.2.0
 
 - **Users and groups** (macOS and Linux): create users, change their groups, reset passwords, lock
@@ -37,7 +42,7 @@ Linux, and runs only while you need it.
 
 | Area | What you can do |
 |---|---|
-| Dashboard | Live CPU, memory and GPU graphs, the fullest disk, plus uptime, hostname, OS and IP addresses. GPU usage shows where the system reports it without administrator rights (macOS, AMD and NVIDIA on Linux, Windows) |
+| Dashboard | Live CPU, memory and GPU graphs, the fullest disk, plus uptime, hostname, OS and IP addresses, and two lines saying whether SimpleAdmin is reachable from your local network and from the internet. GPU usage shows where the system reports it without administrator rights (macOS, AMD and NVIDIA on Linux, Windows) |
 | Files | Browse, upload (drag and drop), download, new folder, rename, delete |
 | Editor | Open and save text files (UTF-8, up to 1 MB) in the browser |
 | Processes | Sortable, searchable list; end a process; start a command |
@@ -144,6 +149,38 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
     read-only.
   - Every change prints one line in the console, such as `User alice created (from 192.168.1.20)`.
   - Turn it off with `FEATURES["users"] = False`.
+- **Check who can reach it:** the dashboard's system card has two lines, each with an icon and words.
+  *Local network* says "Reachable at *address*" (or "Reachable on your network"), or "Not reachable from
+  other devices" when SimpleAdmin listens on loopback only, `ALLOWED_NETWORKS` admits only this
+  computer, or none of the addresses SimpleAdmin listens on is inside an allowed network. The lines
+  are worked out from the socket SimpleAdmin actually listens on, not from how `BIND` is spelled:
+  `BIND = "0.0.0.0"` (or empty) listens on IPv4 only, `"::"` (or `"::0"`, `"0::0"`) on IPv4 and
+  IPv6, a specific address or host name on that one address. They look at every address on every
+  network interface (read once when SimpleAdmin starts), so a second network card counts too; if
+  those can't be read, they assume the worst and say "Reachable".
+  *Internet* is one of:
+  - *Blocked by your settings*: good. `ALLOWED_NETWORKS` lets in only the `private` ranges (the
+    default), or SimpleAdmin listens on this computer alone (`BIND` set to loopback).
+  - *Reachable: this computer has a public address*: a warning, because `ALLOWED_NETWORKS` admits
+    public addresses, and this computer has a public address (or a `100.64.0.0/10` one) that
+    SimpleAdmin listens on and the list admits. Anyone who can reach that address and port gets as
+    far as the login. To close it, set `ALLOWED_NETWORKS = ["private"]` and restart; the line then
+    moves to Blocked. Setting `BIND` to one local network address also takes the public address
+    out: SimpleAdmin then listens on that address only, and the line moves to "Only through a port
+    forward".
+  - *Only through a port forward on your router*: neutral. `ALLOWED_NETWORKS` admits public
+    addresses, but this computer has only a private one, so it is reachable from outside only if
+    your router forwards the port. Remove the forward, or set `ALLOWED_NETWORKS = ["private"]`
+    (which moves it to Blocked), to close it.
+
+  A note on `100.64.0.0/10` (for example Tailscale): it counts as public, because on carrier-grade
+  NAT other customers of your ISP share that range. Listing it in `ALLOWED_NETWORKS` is never
+  "Blocked": if this computer has an address in that range, the line reads "Reachable", otherwise
+  "Only through a port forward".
+
+  This looks at direct connections only. Tunnels, reverse proxies and port forwards that rewrite
+  addresses aren't visible to it, so "Blocked" doesn't prove nobody can get in that way. Nothing is
+  sent to any outside server to work this out.
 - **Keep it running while you watch:** open graphs and log follow don't count as activity. Two
   minutes before the idle timeout, the UI shows a countdown with a "Keep running" button.
 

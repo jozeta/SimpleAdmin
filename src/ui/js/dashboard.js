@@ -68,6 +68,31 @@ function chartCard(title, note, accent, accent2) {
   return { card, body, el, chart: null };
 }
 
+// The two reachability lines for the system card: an icon plus words, so meaning never rests on colour.
+// `reach` comes from /api/system; an older server sends none, and then no line is shown.
+const INTERNET = {
+  blocked: ["good", "shield-check", "Blocked by your settings"],
+  exposed: ["warn", "alert", "Reachable: this computer has a public address"],
+  port_forward_only: ["neutral", "info", "Only through a port forward on your router"],
+};
+function reachLine(tone, iconName, text) {
+  return h("dd", {}, [h("span", { class: `sa-reach sa-reach-${tone}` }, [icon(iconName), h("span", { text })])]);
+}
+function reachabilityRows(reach) {
+  if (!reach || typeof reach !== "object") return [];
+  const rows = [];
+  const lan = reach.lan;
+  if (lan && typeof lan.reachable === "boolean") {
+    rows.push(h("dt", { text: "Local network" }));
+    if (!lan.reachable) rows.push(reachLine("neutral", "lock", "Not reachable from other devices"));
+    else if (typeof lan.url === "string" && lan.url) rows.push(reachLine("good", "check-circle", `Reachable at ${lan.url}`));
+    else rows.push(reachLine("good", "check-circle", "Reachable on your network"));
+  }
+  const net = Object.hasOwn(INTERNET, reach.internet) ? INTERNET[reach.internet] : null;
+  if (net) rows.push(h("dt", { text: "Internet" }), reachLine(...net));
+  return rows;
+}
+
 export function mountDashboard(page, { system, stats }) {
   const mountedAt = performance.now();
   page.classList.add("sa-dashboard");
@@ -86,6 +111,7 @@ export function mountDashboard(page, { system, stats }) {
   const ips = Array.isArray(system.ips) && system.ips.length
     ? h("dd", { class: "sa-ips" }, system.ips.map((ip) => h("span", { class: "lg-tag lg-mono", text: String(ip) })))
     : h("dd", { class: "lg-muted", text: "None found" });
+  const reachRows = reachabilityRows(system.reach);
   const osText = [system.os, system.os_version].filter(Boolean).join(" ");
   const systemCard = h("section", { class: "lg-card sa-system", attrs: { "aria-labelledby": "sa-h-system" } }, [
     h("div", { class: "sa-system-art" }, [art]),
@@ -96,6 +122,7 @@ export function mountDashboard(page, { system, stats }) {
         h("dt", { text: "Operating system" }), h("dd", { text: osText || "Unknown" }),
         h("dt", { text: "Uptime" }), uptime,
         h("dt", { text: "IP addresses" }), ips,
+        ...reachRows,
       ]),
     ]),
   ]);

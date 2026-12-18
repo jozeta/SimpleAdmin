@@ -41,6 +41,9 @@ body { min-height: 100dvh; }
 .sa-i-eye { --sa-icon: url("vendor/lada-glass/2.6.0/icons/eye.svg"); }
 .sa-i-plus { --sa-icon: url("vendor/lada-glass/2.6.0/icons/plus.svg"); }
 .sa-i-search { --sa-icon: url("vendor/lada-glass/2.6.0/icons/search.svg"); }
+.sa-i-check-circle { --sa-icon: url("vendor/lada-glass/2.6.0/icons/check-circle.svg"); }
+.sa-i-info { --sa-icon: url("vendor/lada-glass/2.6.0/icons/info.svg"); }
+.sa-i-shield-check { --sa-icon: url("vendor/lada-glass/2.6.0/icons/shield-check.svg"); }
 .sa-i-key { --sa-icon: url("vendor/lada-glass/2.6.0/icons/key.svg"); }
 .sa-i-trash { --sa-icon: url("vendor/lada-glass/2.6.0/icons/trash.svg"); }
 .sa-i-shield { --sa-icon: url("vendor/lada-glass/2.6.0/icons/shield.svg"); }
@@ -176,6 +179,12 @@ body { min-height: 100dvh; }
 .sa-system-art { width: 96px; height: 96px; }
 .sa-system-host { margin: 0 0 var(--lg-space-xs); font-size: var(--lg-fs-title); font-weight: 650; letter-spacing: -.01em; overflow-wrap: anywhere; }
 .sa-system-kv { grid-template-columns: minmax(96px, auto) minmax(0, 1fr); }
+.sa-reach { display: flex; align-items: flex-start; gap: var(--lg-space-xs); min-width: 0; overflow-wrap: anywhere; }
+.sa-reach > .sa-i { margin-top: 3px; }
+.sa-reach-good > .sa-i { color: var(--lg-ok); }
+.sa-reach-warn { color: var(--lg-warn-text); }
+.sa-reach-warn > .sa-i { color: var(--lg-warn); }
+.sa-reach-neutral > .sa-i { color: var(--lg-muted); }
 .sa-ips { display: flex; flex-wrap: wrap; gap: var(--lg-space-xs); }
 
 .sa-tiles { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--lg-space-m); }

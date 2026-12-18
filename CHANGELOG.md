@@ -10,6 +10,8 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Windows: a password with characters such as `å` works even when Notepad saved the file as UTF-8 without a byte order mark, and Windows PowerShell started from inside PowerShell 7 still finds its certificate store.
 - Windows: Defender with real-time protection doesn't flag the script (checked with a downloaded, unblocked copy on Windows 11).
 - The repository keeps LF line endings (`.gitattributes`), so a Windows checkout builds the same `dist/` files.
+- Dashboard: the system card shows "Local network" and "Internet" reachability, each with an icon and words. `/api/system` gains `reach` (see docs/api.md); only direct connections are visible, so tunnels, reverse proxies and port forwards that rewrite addresses aren't detected. The indicator is worked out from the socket SimpleAdmin actually listens on, and every IPv6 wildcard spelling of `BIND` (`::`, `::0`, `0::0`) now listens on IPv4 and IPv6.
+- The admin-rights rule (greyed with a lock, a click explains, the server still answers 403) is now one shared module, `src/ui/js/rights.js`, used by the Users section and ready for the other sections. No change in behaviour.
 
 ## 0.2.0 (2026-12-18)
 

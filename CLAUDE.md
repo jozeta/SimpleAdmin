@@ -81,6 +81,8 @@ tests/
   the other, and the contract suite must pass for both.
   Exception: the Windows users backend is not built until the Windows server exists
   (contract tests skip for `ps`; ends when Windows lands, decided 2026-12-18).
+  `/api/system` `reach` is not part of that exception: it is in the Windows server's first cut
+  (the contract test asserts it for both backends).
 - **Config block** at the top of each dist file: `PASSWORD` (plain text, no strength rules, on the
   user's decision), `PORT` 8443, `BIND`, `HTTPS` true, `FILE_ROOT` home, `IDLE_TIMEOUT_MINUTES` 30,
   `ALLOWED_NETWORKS` private, `SHELL`, `FEATURES`, `STATE_DIR`. Keep it in sync with the README's
@@ -99,7 +101,7 @@ tests/
   root" message, never a silent failure.
 - **Idle timeout:** user actions and terminal input count as activity; background streams (stats,
   log follow) don't. Show a 2-minute countdown with "Keep running".
-- **UI:** Låda Glass family look (`vendor/lada-glass/`), dark and light themes, responsive from 375 px,
+- **UI:** admin-only actions use the shared rule in `src/ui/js/rights.js` (greyed with a lock via `aria-disabled`, a click explains; the server still answers 403). Låda Glass family look (`vendor/lada-glass/`), dark and light themes, responsive from 375 px,
   `prefers-reduced-motion` respected, and empty/loading/error/success states on every screen. Render
   untrusted data with `textContent` only.
 
