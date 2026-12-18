@@ -100,9 +100,11 @@ class FakeBackend:
             raise sa.AccountError(502, "system_refused", "tool failed")
 
     def list_users(self):
+        self.calls.append(("list_users",))
         return list(self.users)
 
     def list_groups(self):
+        self.calls.append(("list_groups",))
         return list(self.groups)
 
     def create_user(self, name, full_name, password):
@@ -155,7 +157,10 @@ class AccountsTests(unittest.TestCase):
         self.acc = accounts(self.be)
 
     def calls(self, name):
-        return [c for c in self.be.calls if c[0] == name]
+        return [c for c in self.writes() if c[0] == name]
+
+    def writes(self):
+        return [c for c in self.be.calls if c[0] not in ("list_users", "list_groups")]
 
     def test_snapshot(self):
         snap = self.acc.snapshot()
@@ -184,32 +189,37 @@ class AccountsTests(unittest.TestCase):
         refused(self, 400, "bad_request", self.acc.create, "dan", "a:b", "pw", [])
         refused(self, 400, "bad_request", self.acc.create, "dan", "", "", [])
         refused(self, 400, "bad_request", self.acc.reset_password, "bob", "a\nb")
+        refused(self, 400, "bad_request", self.acc.change_groups, "bob", "sudo", [])
+        refused(self, 400, "bad_request", self.acc.change_groups, "bob", [], None)
+        refused(self, 400, "bad_request", self.acc.change_groups, "Bad", [], [])
+        refused(self, 400, "bad_request", self.acc.set_locked, "Bad", True, False)
+        refused(self, 400, "bad_request", self.acc.delete, "Bad", False)
         self.assertEqual(self.be.calls, [])
 
     def test_create_refuses_existing_user(self):
         refused(self, 409, "exists", self.acc.create, "bob", "", "pw", [])
-        self.assertEqual(self.be.calls, [])
+        self.assertEqual(self.writes(), [])
 
     def test_create_refuses_name_of_existing_group(self):
         refused(self, 409, "exists", self.acc.create, "staff", "", "pw", [])
-        self.assertEqual(self.be.calls, [])
+        self.assertEqual(self.writes(), [])
 
     def test_create_calls_in_order(self):
         self.acc.create("dan", "Dan", "pw", ["staff", "sudo"])
-        self.assertEqual(self.be.calls, [
+        self.assertEqual(self.writes(), [
             ("create_user", "dan", "Dan"), ("add_to_group", "dan", "staff"),
             ("add_to_group", "dan", "sudo")])
 
-    def test_create_rolls_back_on_password_failure(self):
+    def test_create_failure_never_deletes(self):
         self.be.fail = "create_user"
         e = refused(self, 502, "system_refused", self.acc.create, "dan", "", "pw", ["staff"])
         self.assertEqual(e.message, "tool failed")
-        self.assertIn(("delete_user", "dan", False), self.be.calls)
+        self.assertEqual(self.calls("delete_user"), [])
 
     def test_create_rolls_back_on_group_failure(self):
         self.be.fail = "add_to_group"
         refused(self, 502, "system_refused", self.acc.create, "dan", "", "pw", ["staff"])
-        self.assertEqual(self.be.calls[-1], ("delete_user", "dan", False))
+        self.assertEqual(self.writes()[-1], ("delete_user", "dan", False))
 
     def test_rollback_failure_does_not_mask_original(self):
         class B(FakeBackend):
@@ -238,7 +248,7 @@ class AccountsTests(unittest.TestCase):
         acc.set_locked("carl", True, False)
         acc.delete("carl", True)
         acc.change_groups("carl", [], ["sudo"])
-        self.assertEqual(len(self.be.calls), 3)
+        self.assertEqual(len(self.writes()), 3)
 
     def test_last_admin_cannot_be_locked_deleted_or_removed(self):
         be = FakeBackend([mkuser("me", ["sudo"]), mkuser("carl", ["sudo"], locked=True),
@@ -247,7 +257,7 @@ class AccountsTests(unittest.TestCase):
         refused(self, 409, "last_admin", acc.set_locked, "me", True, False)
         refused(self, 409, "last_admin", acc.delete, "me", False)
         refused(self, 409, "last_admin", acc.change_groups, "me", [], ["sudo"])
-        self.assertEqual(be.calls, [])
+        self.assertEqual([c for c in be.calls if c[0][:4]!='list'], [])
 
     def test_root_does_not_count_as_admin(self):
         be = FakeBackend([mkuser("root", ["sudo"], uid=0), mkuser("me", ["sudo"])], ["sudo"])
@@ -257,6 +267,11 @@ class AccountsTests(unittest.TestCase):
     def test_unknown_lock_state_counts_as_enabled(self):
         be = FakeBackend([mkuser("a", ["sudo"], locked=None), mkuser("b", ["sudo"])], ["sudo"])
         accounts(be, current=("x",)).delete("a", False)
+
+    def test_member_without_account_is_not_an_admin(self):
+        be = FakeBackend([mkuser("me", ["sudo"])], ["sudo"])
+        be.groups[0].members.append("olduser")
+        refused(self, 409, "last_admin", accounts(be, current=("x",)).delete, "me", False)
 
     def test_no_admins_at_all_is_not_blocked(self):
         be = FakeBackend([mkuser("bob", ["staff"])], ["staff"])
@@ -270,24 +285,24 @@ class AccountsTests(unittest.TestCase):
 
     def test_change_groups_calls_backend(self):
         self.acc.change_groups("bob", ["sudo"], ["staff"])
-        self.assertEqual(self.be.calls, [("add_to_group", "bob", "sudo"),
+        self.assertEqual(self.writes(), [("add_to_group", "bob", "sudo"),
                                          ("remove_from_group", "bob", "staff")])
 
     def test_reset_password(self):
         self.acc.reset_password("bob", "pw")
-        self.assertEqual(self.be.calls, [("set_password", "bob")])
+        self.assertEqual(self.writes(), [("set_password", "bob")])
 
     def test_reset_refused_for_secure_token_holder(self):
         self.be.secure.add("bob")
         refused(self, 409, "has_secure_token", self.acc.reset_password, "bob", "pw")
-        self.assertEqual(self.be.calls, [])
+        self.assertEqual(self.writes(), [])
 
     def test_lock_ends_sessions_only_when_asked(self):
         self.acc.set_locked("bob", True, False)
-        self.assertEqual(self.be.calls, [("lock", "bob")])
+        self.assertEqual(self.writes(), [("lock", "bob")])
         self.acc.set_locked("bob", True, True)
-        self.assertEqual(self.be.calls[-2:], [("lock", "bob"), ("end_sessions", "bob")])
+        self.assertEqual(self.writes()[-2:], [("lock", "bob"), ("end_sessions", "bob")])
 
     def test_unlock_never_ends_sessions(self):
         self.acc.set_locked("bob", False, True)
-        self.assertEqual(self.be.calls, [("unlock", "bob")])
+        self.assertEqual(self.writes(), [("unlock", "bob")])

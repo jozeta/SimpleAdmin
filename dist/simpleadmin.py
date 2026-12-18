@@ -7566,7 +7566,7 @@ class Accounts:
 
         def enabled(g):
             return {m for m in g.members if m != "root"
-                    and getattr(users.get(m), "locked", None) is not True}
+                    and m in users and users[m].locked is not True}
 
         for g in self.backend.list_groups():
             if g.name not in self.admin_groups or (group is not None and g.name != group):
@@ -7595,8 +7595,10 @@ class Accounts:
         if any(u.name == name for u in self.backend.list_users()) or \
                 any(g.name == name for g in self.backend.list_groups()):
             raise AccountError(409, "exists", "A user or group with that name already exists.")
+        # A failed create_user never rolls back: the name may belong to someone else, and a
+        # partial create is the backend's own job to clean up.
+        self.backend.create_user(name, full_name, password)
         try:
-            self.backend.create_user(name, full_name, password)
             for g in groups:
                 self.backend.add_to_group(name, g)
         except AccountError:
@@ -7607,6 +7609,10 @@ class Accounts:
             raise
 
     def change_groups(self, name, add, remove):
+        validate_name(name)
+        for lst in (add, remove):
+            if not isinstance(lst, (list, tuple)):
+                raise AccountError(400, "bad_request", "The groups must be a list.")
         self._user(name)
         add, remove = self._groups(add), self._groups(remove)
         for g in remove:
@@ -7617,8 +7623,9 @@ class Accounts:
             self.backend.remove_from_group(name, g)
 
     def reset_password(self, name, password):
-        self._user(name)
+        validate_name(name)
         validate_password(password)
+        self._user(name)
         if self.backend.has_secure_token(name):
             raise AccountError(
                 409, "has_secure_token",
