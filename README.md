@@ -13,6 +13,11 @@ will be in version 1.0. The [milestones](#roadmap) show what exists so far.
 
 ## What's new
 
+### Unreleased
+
+- **Reachability on the dashboard**: the system card says whether other devices on your network can
+  reach SimpleAdmin and whether the internet can. See [How to](#how-to).
+
 ### 0.2.0
 
 - **Users and groups** (macOS and Linux): create users, change their groups, reset passwords, lock
@@ -37,7 +42,7 @@ Linux, and runs only while you need it.
 
 | Area | What you can do |
 |---|---|
-| Dashboard | Live CPU, memory and GPU graphs, the fullest disk, plus uptime, hostname, OS and IP addresses. GPU usage shows where the system reports it without administrator rights (macOS, AMD and NVIDIA on Linux, Windows) |
+| Dashboard | Live CPU, memory and GPU graphs, the fullest disk, plus uptime, hostname, OS and IP addresses, and two lines saying whether SimpleAdmin is reachable from your local network and from the internet. GPU usage shows where the system reports it without administrator rights (macOS, AMD and NVIDIA on Linux, Windows) |
 | Files | Browse, upload (drag and drop), download, new folder, rename, delete |
 | Editor | Open and save text files (UTF-8, up to 1 MB) in the browser |
 | Processes | Sortable, searchable list; end a process; start a command |
@@ -144,6 +149,22 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
     read-only.
   - Every change prints one line in the console, such as `User alice created (from 192.168.1.20)`.
   - Turn it off with `FEATURES["users"] = False`.
+- **Check who can reach it:** the dashboard's system card has two lines, each with an icon and words.
+  *Local network* says "Reachable at <address>" (or "Reachable on your network", or "Only from this
+  computer" when it listens on this computer alone). *Internet* is one of:
+  - *Blocked by your settings*: good. This computer has no public address, or `ALLOWED_NETWORKS`
+    and `BIND` keep outside connections out.
+  - *Reachable: this computer has a public address*: a warning. Anyone on the internet who can
+    reach that address and port gets as far as the login. To close it, keep `ALLOWED_NETWORKS` on
+    private networks only and set `BIND` to the address of your local network (not `0.0.0.0` and
+    not a public address), then restart.
+  - *Only through a port forward on your router*: neutral. The computer has only a private address,
+    so it is reachable from outside only if your router forwards the port. Remove the forward to
+    close it.
+
+  This looks at direct connections only. Tunnels, reverse proxies and port forwards that rewrite
+  addresses aren't visible to it, so "Blocked" doesn't prove nobody can get in that way. Nothing is
+  sent to any outside server to work this out.
 - **Keep it running while you watch:** open graphs and log follow don't count as activity. Two
   minutes before the idle timeout, the UI shows a countdown with a "Keep running" button.
 

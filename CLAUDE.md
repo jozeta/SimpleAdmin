@@ -92,7 +92,7 @@ tests/
   root" message, never a silent failure.
 - **Idle timeout:** user actions and terminal input count as activity; background streams (stats,
   log follow) don't. Show a 2-minute countdown with "Keep running".
-- **UI:** Låda Glass family look (`vendor/lada-glass/`), dark and light themes, responsive from 375 px,
+- **UI:** admin-only actions use the shared rule in `src/ui/js/rights.js` (greyed with a lock via `aria-disabled`, a click explains; the server still answers 403). Låda Glass family look (`vendor/lada-glass/`), dark and light themes, responsive from 375 px,
   `prefers-reduced-motion` respected, and empty/loading/error/success states on every screen. Render
   untrusted data with `textContent` only.
 
