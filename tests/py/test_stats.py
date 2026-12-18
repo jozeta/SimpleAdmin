@@ -400,7 +400,24 @@ class ReachabilityTests(unittest.TestCase):
         self.assertEqual(sa.reachability(cfg(nets=["private", "0.0.0.0/0"]),
                                          ["8.8.8.8"])["internet"], "exposed")
         self.assertEqual(sa.reachability(cfg(nets=["100.64.0.0/10"]),
-                                         ["8.8.8.8"])["internet"], "blocked")
+                                         ["8.8.8.8"])["internet"], "exposed")
+
+    def test_cgnat_allow_list_counts_as_public(self):
+        # 100.64.0.0/10 is shared with other ISP customers, so admitting it is not "private only";
+        # with only private interface addresses it needs a port forward.
+        r = sa.reachability(cfg(nets=["100.64.0.0/10"]), ["192.168.0.5"])
+        self.assertEqual(r["internet"], "port_forward_only")
+
+    def test_known_addresses_outside_allow_list_are_not_reachable(self):
+        r = sa.reachability(cfg(nets=["10.0.0.0/8"]), ["192.168.0.5"])
+        self.assertEqual(r["lan"], {"reachable": False, "url": None})
+
+    def test_ipv6_unspecified_spellings_are_wildcards(self):
+        for bind in ("::", "0::0", "::0", "0.0.0.0", ""):
+            r = sa.reachability(cfg(bind=bind), ["192.168.0.9"])
+            self.assertEqual(r["lan"]["url"], "https://192.168.0.9:8443", bind)
+        r = sa.reachability(cfg(bind="0::0", nets=["::/0"]), ["192.168.0.5"])
+        self.assertEqual(r["internet"], "exposed")
 
     def test_local_ips_probes_ipv6(self):
         class FakeSock:

@@ -150,10 +150,11 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
   - Every change prints one line in the console, such as `User alice created (from 192.168.1.20)`.
   - Turn it off with `FEATURES["users"] = False`.
 - **Check who can reach it:** the dashboard's system card has two lines, each with an icon and words.
-  *Local network* says "Reachable at <address>" (or "Reachable on your network"), or "Only from
-  this computer" when `BIND` is loopback or `ALLOWED_NETWORKS` admits only this computer.
+  *Local network* says "Reachable at *address*" (or "Reachable on your network"), or "Only from
+  this computer" when `BIND` is loopback, `ALLOWED_NETWORKS` admits only this computer, or none of
+  this computer's addresses is inside an allowed network.
   *Internet* is one of:
-  - *Blocked by your settings*: good. `ALLOWED_NETWORKS` lets in only private networks (the
+  - *Blocked by your settings*: good. `ALLOWED_NETWORKS` lets in only the `private` ranges (the
     default), or SimpleAdmin listens on this computer alone (`BIND` set to loopback).
   - *Reachable: this computer has a public address*: a warning, because `ALLOWED_NETWORKS` admits
     public addresses and this computer has one. Anyone who can reach that address and port gets as
@@ -164,6 +165,10 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
     addresses, but this computer has only a private one, so it is reachable from outside only if
     your router forwards the port. Remove the forward, or set `ALLOWED_NETWORKS = ["private"]`
     (which moves it to Blocked), to close it.
+
+  A note on `100.64.0.0/10` (for example Tailscale): in `ALLOWED_NETWORKS` it counts as public,
+  because on carrier-grade NAT other customers of your ISP share that range. Listing only it
+  therefore reads "Only through a port forward", not "Blocked".
 
   This looks at direct connections only. Tunnels, reverse proxies and port forwards that rewrite
   addresses aren't visible to it, so "Blocked" doesn't prove nobody can get in that way. Nothing is

@@ -1160,30 +1160,35 @@ ASSETS = {
             "ZGVkKCkgICAgICBmYWxzZSB3aGlsZSB0aGUgc2VjdGlvbidzIGRhdGEgaXNuJ3QgdGhlcmUgKG5v"
             "IGxvY2ssIGNsaWNrIGNhbGxzIG9uTm90TG9hZGVkKQovLyAgICAgYmxvY2sgICAgICAgICBwZXIg"
             "YnV0dG9uOiBhIHJlYXNvbiAoc3RyaW5nLCBvciBub25lKSB0aGUgYnV0dG9uIGNhbid0IGJlIHVz"
-            "ZWQsIHRvYXN0ZWQKaW1wb3J0IHsgaWNvbiB9IGZyb20gIi4vZG9tLmpzIjsKCmV4cG9ydCBjb25z"
-            "dCBORUVEU19BRE1JTiA9ICJUaGlzIG5lZWRzIGFkbWluaXN0cmF0b3IgcmlnaHRzLiBTdGFydCBT"
-            "aW1wbGVBZG1pbiBhcyBhZG1pbmlzdHJhdG9yIChXaW5kb3dzKSBvciB3aXRoIHN1ZG8gKG1hY09T"
-            "L0xpbnV4KS4iOwoKY29uc3QgdG9hc3QgPSAodGl0bGUsIG9wdHMpID0+IExhZGFHbGFzcy50b2Fz"
-            "dCh0aXRsZSwgb3B0cyk7CgpleHBvcnQgZnVuY3Rpb24gY3JlYXRlR3VhcmRzKHsgZWxldmF0ZWQs"
-            "IGxvYWRlZCA9ICgpID0+IHRydWUsIG9uTm90TG9hZGVkID0gKCkgPT4ge30gfSkgewogIGNvbnN0"
-            "IGd1YXJkZWQgPSBuZXcgU2V0KCk7CgogIGZ1bmN0aW9uIGd1YXJkKGJ0biwgcnVuLCBibG9jaykg"
-            "ewogICAgY29uc3Qgc3luYyA9ICgpID0+IHsKICAgICAgY29uc3Qgb2ZmID0gIWxvYWRlZCgpIHx8"
-            "ICFlbGV2YXRlZCgpIHx8ICEhYmxvY2s7CiAgICAgIGlmIChvZmYpIGJ0bi5zZXRBdHRyaWJ1dGUo"
-            "ImFyaWEtZGlzYWJsZWQiLCAidHJ1ZSIpOwogICAgICBlbHNlIGJ0bi5yZW1vdmVBdHRyaWJ1dGUo"
-            "ImFyaWEtZGlzYWJsZWQiKTsKICAgICAgY29uc3QgbG9jayA9IGJ0bi5xdWVyeVNlbGVjdG9yKCIu"
-            "c2EtbG9jayIpOwogICAgICBjb25zdCBuZWVkTG9jayA9IGxvYWRlZCgpICYmICFlbGV2YXRlZCgp"
-            "OwogICAgICBpZiAobmVlZExvY2sgJiYgIWxvY2spIGJ0bi5wcmVwZW5kKGljb24oImxvY2siLCAi"
-            "c2EtbG9jayIpKTsKICAgICAgaWYgKCFuZWVkTG9jayAmJiBsb2NrKSBsb2NrLnJlbW92ZSgpOwog"
-            "ICAgfTsKICAgIGJ0bi5hZGRFdmVudExpc3RlbmVyKCJjbGljayIsIChldmVudCkgPT4gewogICAg"
-            "ICBldmVudC5wcmV2ZW50RGVmYXVsdCgpOwogICAgICBpZiAoIWxvYWRlZCgpKSByZXR1cm4gdm9p"
-            "ZCBvbk5vdExvYWRlZCgpOwogICAgICBpZiAoIWVsZXZhdGVkKCkpIHJldHVybiB2b2lkIHRvYXN0"
-            "KE5FRURTX0FETUlOLCB7IHR5cGU6ICJiYWQiIH0pOwogICAgICBpZiAoYmxvY2spIHJldHVybiB2"
-            "b2lkIHRvYXN0KGJsb2NrLCB7IHR5cGU6ICJpbmZvIiB9KTsKICAgICAgcmV0dXJuIHZvaWQgcnVu"
-            "KGJ0bik7CiAgICB9KTsKICAgIGJ0bi5zeW5jR3VhcmQgPSBzeW5jOwogICAgc3luYygpOwogICAg"
-            "Z3VhcmRlZC5hZGQoYnRuKTsKICAgIHJldHVybiBidG47CiAgfQoKICBmdW5jdGlvbiBzeW5jKCkg"
-            "ewogICAgZm9yIChjb25zdCBiIG9mIGd1YXJkZWQpIHsKICAgICAgaWYgKCFiLmlzQ29ubmVjdGVk"
-            "KSBndWFyZGVkLmRlbGV0ZShiKTsKICAgICAgZWxzZSBiLnN5bmNHdWFyZCgpOwogICAgfQogIH0K"
-            "CiAgcmV0dXJuIHsgZ3VhcmQsIHN5bmMgfTsKfQo="
+            "ZWQsIHRvYXN0ZWQ7Ci8vICAgICAgICAgICAgICAgICAgIGZpeGVkIHdoZW4gdGhlIGJ1dHRvbiBp"
+            "cyBndWFyZGVkIChzZWN0aW9ucyByZWJ1aWxkIHRoZWlyIGJ1dHRvbnMgb24gcmVuZGVyKQovLyAg"
+            "ICAgb25Ob3RMb2FkZWQgICBkZWZhdWx0OiBhIGdlbmVyaWMgImNvdWxkbid0IGJlIGxvYWRlZCIg"
+            "dG9hc3QsIHNvIGEgY2xpY2sgaXMgbmV2ZXIgc2lsZW50CmltcG9ydCB7IGljb24gfSBmcm9tICIu"
+            "L2RvbS5qcyI7CgpleHBvcnQgY29uc3QgTkVFRFNfQURNSU4gPSAiVGhpcyBuZWVkcyBhZG1pbmlz"
+            "dHJhdG9yIHJpZ2h0cy4gU3RhcnQgU2ltcGxlQWRtaW4gYXMgYWRtaW5pc3RyYXRvciAoV2luZG93"
+            "cykgb3Igd2l0aCBzdWRvIChtYWNPUy9MaW51eCkuIjsKCmNvbnN0IHRvYXN0ID0gKHRpdGxlLCBv"
+            "cHRzKSA9PiBMYWRhR2xhc3MudG9hc3QodGl0bGUsIG9wdHMpOwoKZXhwb3J0IGZ1bmN0aW9uIGNy"
+            "ZWF0ZUd1YXJkcyh7IGVsZXZhdGVkLCBsb2FkZWQgPSAoKSA9PiB0cnVlLCBvbk5vdExvYWRlZCA9"
+            "ICgpID0+IHRvYXN0KCJUaGlzIGNvdWxkbid0IGJlIGxvYWRlZC4gVHJ5IGFnYWluLiIsIHsgdHlw"
+            "ZTogImJhZCIgfSkgfSkgewogIGNvbnN0IGd1YXJkZWQgPSBuZXcgU2V0KCk7CgogIGZ1bmN0aW9u"
+            "IGd1YXJkKGJ0biwgcnVuLCBibG9jaykgewogICAgaWYgKGd1YXJkZWQuaGFzKGJ0bikpIHJldHVy"
+            "biBidG47CiAgICBjb25zdCBzeW5jID0gKCkgPT4gewogICAgICBjb25zdCBvZmYgPSAhbG9hZGVk"
+            "KCkgfHwgIWVsZXZhdGVkKCkgfHwgISFibG9jazsKICAgICAgaWYgKG9mZikgYnRuLnNldEF0dHJp"
+            "YnV0ZSgiYXJpYS1kaXNhYmxlZCIsICJ0cnVlIik7CiAgICAgIGVsc2UgYnRuLnJlbW92ZUF0dHJp"
+            "YnV0ZSgiYXJpYS1kaXNhYmxlZCIpOwogICAgICBjb25zdCBsb2NrID0gYnRuLnF1ZXJ5U2VsZWN0"
+            "b3IoIi5zYS1sb2NrIik7CiAgICAgIGNvbnN0IG5lZWRMb2NrID0gbG9hZGVkKCkgJiYgIWVsZXZh"
+            "dGVkKCk7CiAgICAgIGlmIChuZWVkTG9jayAmJiAhbG9jaykgYnRuLnByZXBlbmQoaWNvbigibG9j"
+            "ayIsICJzYS1sb2NrIikpOwogICAgICBpZiAoIW5lZWRMb2NrICYmIGxvY2spIGxvY2sucmVtb3Zl"
+            "KCk7CiAgICB9OwogICAgYnRuLmFkZEV2ZW50TGlzdGVuZXIoImNsaWNrIiwgKGV2ZW50KSA9PiB7"
+            "CiAgICAgIGV2ZW50LnByZXZlbnREZWZhdWx0KCk7CiAgICAgIGlmICghbG9hZGVkKCkpIHJldHVy"
+            "biB2b2lkIG9uTm90TG9hZGVkKCk7CiAgICAgIGlmICghZWxldmF0ZWQoKSkgcmV0dXJuIHZvaWQg"
+            "dG9hc3QoTkVFRFNfQURNSU4sIHsgdHlwZTogImJhZCIgfSk7CiAgICAgIGlmIChibG9jaykgcmV0"
+            "dXJuIHZvaWQgdG9hc3QoYmxvY2ssIHsgdHlwZTogImluZm8iIH0pOwogICAgICByZXR1cm4gdm9p"
+            "ZCBydW4oYnRuKTsKICAgIH0pOwogICAgYnRuLnN5bmNHdWFyZCA9IHN5bmM7CiAgICBzeW5jKCk7"
+            "CiAgICBndWFyZGVkLmFkZChidG4pOwogICAgcmV0dXJuIGJ0bjsKICB9CgogIGZ1bmN0aW9uIHN5"
+            "bmMoKSB7CiAgICBmb3IgKGNvbnN0IGIgb2YgZ3VhcmRlZCkgewogICAgICBpZiAoIWIuaXNDb25u"
+            "ZWN0ZWQpIGd1YXJkZWQuZGVsZXRlKGIpOwogICAgICBlbHNlIGIuc3luY0d1YXJkKCk7CiAgICB9"
+            "CiAgfQoKICByZXR1cm4geyBndWFyZCwgc3luYyB9Owp9Cg=="
         ),
     ),
     '/assets/js/shell.js': (
@@ -8167,9 +8172,10 @@ def _os_version():
     return platform.release()
 
 
-_NON_PUBLIC = tuple(ipaddress.ip_network(n) for n in PRIVATE_NETWORKS) + (
-    ipaddress.ip_network("100.64.0.0/10"),  # carrier-grade NAT
-)
+_PRIVATE = tuple(ipaddress.ip_network(n) for n in PRIVATE_NETWORKS)
+# Interface addresses in 100.64.0.0/10 (carrier-grade NAT) are not public, but admitting that range
+# in ALLOWED_NETWORKS is not "private only": other customers of the same ISP share it.
+_NON_PUBLIC = _PRIVATE + (ipaddress.ip_network("100.64.0.0/10"),)
 _LOOPBACK = (ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("::1/128"))
 
 
@@ -8197,20 +8203,27 @@ def reachability(settings, ips):
     """
     no_lan = {"lan": {"reachable": False, "url": None}, "internet": "blocked"}
     bind = (settings.bind or "").strip().lower()
-    wildcard = bind in ("", "0.0.0.0", "::")
+    wildcard = bind == ""
+    ipv6_wildcard = False
     if bind == "localhost":
         return no_lan
-    if not wildcard:
+    if bind:
         try:
-            if normalize_ip(bind).is_loopback:
-                return no_lan
+            bound = normalize_ip(bind)
         except ValueError:
-            pass
+            bound = None
+        if bound is not None:
+            if bound.is_loopback:
+                return no_lan
+            if bound.is_unspecified:
+                wildcard = True
+                ipv6_wildcard = bound.version == 6
     nets = settings.allowed_networks
     if all(_within(net, _LOOPBACK) for net in nets):
         return no_lan
 
     host = None
+    reachable = True
     if not wildcard:
         host = bind
     else:
@@ -8226,26 +8239,27 @@ def reachability(settings, ips):
         inside = [a for a in cands
                   if any(a.version == n.version and a in n and not _within(n, _LOOPBACK)
                          for n in nets)]
+        reachable = not cands or bool(inside)  # known addresses, none inside an allowed network
         pick = (inside or cands or [None])[0]
         host = str(pick) if pick is not None else None
     url = None
-    if host:
+    if host and reachable:
         if ":" in host:
             host = "[%s]" % host
         url = "%s://%s:%d" % ("https" if settings.https else "http", host, settings.port)
 
     seen = list(ips) + ([] if wildcard else [bind])
-    if all(_within(net, _NON_PUBLIC) for net in nets):
+    if all(_within(net, _PRIVATE) for net in nets):
         internet = "blocked"
     elif any(_is_public(text) for text in seen):
         internet = "exposed"
-    elif (bind in ("", "::")
-          and any(n.version == 6 and not _within(n, _NON_PUBLIC) for n in nets)
+    elif ((not bind or ipv6_wildcard)
+          and any(n.version == 6 and not _within(n, _PRIVATE) for n in nets)
           and not any(":" in text for text in ips)):
         internet = "exposed"  # a global IPv6 address may exist that we could not see
     else:
         internet = "port_forward_only"
-    return {"lan": {"reachable": True, "url": url}, "internet": internet}
+    return {"lan": {"reachable": reachable, "url": url}, "internet": internet}
 
 
 def system_info(settings, ips=None, hostname=None):

@@ -453,9 +453,10 @@ def _os_version():
     return platform.release()
 
 
-_NON_PUBLIC = tuple(ipaddress.ip_network(n) for n in PRIVATE_NETWORKS) + (
-    ipaddress.ip_network("100.64.0.0/10"),  # carrier-grade NAT
-)
+_PRIVATE = tuple(ipaddress.ip_network(n) for n in PRIVATE_NETWORKS)
+# Interface addresses in 100.64.0.0/10 (carrier-grade NAT) are not public, but admitting that range
+# in ALLOWED_NETWORKS is not "private only": other customers of the same ISP share it.
+_NON_PUBLIC = _PRIVATE + (ipaddress.ip_network("100.64.0.0/10"),)
 _LOOPBACK = (ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("::1/128"))
 
 
@@ -483,20 +484,27 @@ def reachability(settings, ips):
     """
     no_lan = {"lan": {"reachable": False, "url": None}, "internet": "blocked"}
     bind = (settings.bind or "").strip().lower()
-    wildcard = bind in ("", "0.0.0.0", "::")
+    wildcard = bind == ""
+    ipv6_wildcard = False
     if bind == "localhost":
         return no_lan
-    if not wildcard:
+    if bind:
         try:
-            if normalize_ip(bind).is_loopback:
-                return no_lan
+            bound = normalize_ip(bind)
         except ValueError:
-            pass
+            bound = None
+        if bound is not None:
+            if bound.is_loopback:
+                return no_lan
+            if bound.is_unspecified:
+                wildcard = True
+                ipv6_wildcard = bound.version == 6
     nets = settings.allowed_networks
     if all(_within(net, _LOOPBACK) for net in nets):
         return no_lan
 
     host = None
+    reachable = True
     if not wildcard:
         host = bind
     else:
@@ -512,26 +520,27 @@ def reachability(settings, ips):
         inside = [a for a in cands
                   if any(a.version == n.version and a in n and not _within(n, _LOOPBACK)
                          for n in nets)]
+        reachable = not cands or bool(inside)  # known addresses, none inside an allowed network
         pick = (inside or cands or [None])[0]
         host = str(pick) if pick is not None else None
     url = None
-    if host:
+    if host and reachable:
         if ":" in host:
             host = "[%s]" % host
         url = "%s://%s:%d" % ("https" if settings.https else "http", host, settings.port)
 
     seen = list(ips) + ([] if wildcard else [bind])
-    if all(_within(net, _NON_PUBLIC) for net in nets):
+    if all(_within(net, _PRIVATE) for net in nets):
         internet = "blocked"
     elif any(_is_public(text) for text in seen):
         internet = "exposed"
-    elif (bind in ("", "::")
-          and any(n.version == 6 and not _within(n, _NON_PUBLIC) for n in nets)
+    elif ((not bind or ipv6_wildcard)
+          and any(n.version == 6 and not _within(n, _PRIVATE) for n in nets)
           and not any(":" in text for text in ips)):
         internet = "exposed"  # a global IPv6 address may exist that we could not see
     else:
         internet = "port_forward_only"
-    return {"lan": {"reachable": True, "url": url}, "internet": internet}
+    return {"lan": {"reachable": reachable, "url": url}, "internet": internet}
 
 
 def system_info(settings, ips=None, hostname=None):

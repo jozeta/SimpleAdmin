@@ -110,14 +110,20 @@ open; a source that fails or finds nothing is skipped for a minute.
 foreign `Origin`, it gives `403 bad_origin` even with the right password (login is only exempt from
 the session requirement).
 
-`/api/system` fields: `reach` is `{lan: {reachable, url}, internet}`. `lan.reachable` is `false` when
-`BIND` is loopback or `ALLOWED_NETWORKS` admits only loopback; otherwise `true`, and `lan.url` is the
-address to open (`BIND` if it is a specific address, else the first IPv4 in `ips`, else the first
-non-link-local IPv6; `null` when none is known; IPv6 in brackets). `internet` is `"blocked"` when
-`ALLOWED_NETWORKS` admits no public address, `"exposed"` when it does and this computer has a public
-address (outside the private, loopback, link-local and `100.64.0.0/10` ranges), and
-`"port_forward_only"` when it does but every address is non-public. The server works this out from
-its own settings and addresses; it sends no request to any outside host. It sees direct connections only: a tunnel (cloudflared, ngrok), a reverse proxy, or a router port forward that rewrites the client address can expose SimpleAdmin without it showing here. (The Windows server will
+`/api/system` fields: `reach` is `{lan: {reachable, url}, internet}`. `lan.url` is `BIND` when that is a
+specific address; otherwise an address of this computer inside an allowed network (IPv4 first, then
+non-link-local IPv6; IPv6 in brackets). `lan.reachable` is `true` only when some known address lies
+inside an allowed, non-loopback network, or when no address is known at all (then `url` is `null`).
+It is `false`, with `url` `null`, when `BIND` is loopback (any loopback spelling, or `localhost`), when
+`ALLOWED_NETWORKS` admits only loopback, or when addresses are known but none is inside an allowed
+network. `BIND` set to any unspecified address (`0.0.0.0`, `::`, `0::0`, empty) counts as a wildcard.
+`internet` is `"blocked"` when `ALLOWED_NETWORKS` admits only the `private` ranges or `BIND` is
+loopback. Otherwise it is `"exposed"` when a known address, or a specific `BIND`, is public (outside
+the private ranges and `100.64.0.0/10`), or when `BIND` is an IPv6 wildcard (or empty), the list
+admits public IPv6 and no IPv6 address is known; otherwise `"port_forward_only"`. An allow-list that
+admits `100.64.0.0/10` counts as public: it is shared with other customers of the same ISP
+(carrier-grade NAT). The server works this out from its own settings and addresses; it sends no
+request to any outside host. It sees direct connections only: a tunnel (cloudflared, ngrok), a reverse proxy, or a router port forward that rewrites the client address can expose SimpleAdmin without it showing here. (The Windows server will
 implement it when it is built.) `idle_timeout_s` is `IDLE_TIMEOUT_MINUTES * 60` (default 1800; 0 = never).
 `IDLE_TIMEOUT_MINUTES` accepts fractions, so `idle_timeout_s` is a number that need not be a whole
 one (it is sent as an integer when it is whole). `features`
