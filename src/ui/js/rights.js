@@ -5,7 +5,7 @@
 //   createGuards({elevated, loaded?, onNotLoaded?}) -> {guard(btn, run, block?), sync()}
 //     elevated()    true when SimpleAdmin runs with administrator rights
 //     loaded()      false while the section's data isn't there (no lock, click calls onNotLoaded)
-//     block()       per button: a reason (string) the button can't be used right now, toasted
+//     block         per button: a reason (string, or none) the button can't be used, toasted
 import { icon } from "./dom.js";
 
 export const NEEDS_ADMIN = "This needs administrator rights. Start SimpleAdmin as administrator (Windows) or with sudo (macOS/Linux).";
@@ -16,9 +16,8 @@ export function createGuards({ elevated, loaded = () => true, onNotLoaded = () =
   const guarded = new Set();
 
   function guard(btn, run, block) {
-    const reason = () => (typeof block === "function" ? block() : block) || null;
     const sync = () => {
-      const off = !loaded() || !elevated() || !!reason();
+      const off = !loaded() || !elevated() || !!block;
       if (off) btn.setAttribute("aria-disabled", "true");
       else btn.removeAttribute("aria-disabled");
       const lock = btn.querySelector(".sa-lock");
@@ -30,8 +29,7 @@ export function createGuards({ elevated, loaded = () => true, onNotLoaded = () =
       event.preventDefault();
       if (!loaded()) return void onNotLoaded();
       if (!elevated()) return void toast(NEEDS_ADMIN, { type: "bad" });
-      const why = reason();
-      if (why) return void toast(why, { type: "info" });
+      if (block) return void toast(block, { type: "info" });
       return void run(btn);
     });
     btn.syncGuard = sync;

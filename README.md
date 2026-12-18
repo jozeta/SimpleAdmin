@@ -150,17 +150,20 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
   - Every change prints one line in the console, such as `User alice created (from 192.168.1.20)`.
   - Turn it off with `FEATURES["users"] = False`.
 - **Check who can reach it:** the dashboard's system card has two lines, each with an icon and words.
-  *Local network* says "Reachable at <address>" (or "Reachable on your network", or "Only from this
-  computer" when it listens on this computer alone). *Internet* is one of:
-  - *Blocked by your settings*: good. This computer has no public address, or `ALLOWED_NETWORKS`
-    and `BIND` keep outside connections out.
-  - *Reachable: this computer has a public address*: a warning. Anyone on the internet who can
-    reach that address and port gets as far as the login. To close it, keep `ALLOWED_NETWORKS` on
-    private networks only and set `BIND` to the address of your local network (not `0.0.0.0` and
-    not a public address), then restart.
-  - *Only through a port forward on your router*: neutral. The computer has only a private address,
-    so it is reachable from outside only if your router forwards the port. Remove the forward to
-    close it.
+  *Local network* says "Reachable at <address>" (or "Reachable on your network"), or "Only from
+  this computer" when `BIND` is loopback or `ALLOWED_NETWORKS` admits only this computer.
+  *Internet* is one of:
+  - *Blocked by your settings*: good. `ALLOWED_NETWORKS` lets in only private networks (the
+    default), or SimpleAdmin listens on this computer alone (`BIND` set to loopback).
+  - *Reachable: this computer has a public address*: a warning, because `ALLOWED_NETWORKS` admits
+    public addresses and this computer has one. Anyone who can reach that address and port gets as
+    far as the login. To close it, set `ALLOWED_NETWORKS = ["private"]` and restart; the line then
+    moves to Blocked. Setting `BIND` to a local address is a further restriction, but the
+    indicator doesn't reflect it.
+  - *Only through a port forward on your router*: neutral. `ALLOWED_NETWORKS` admits public
+    addresses, but this computer has only a private one, so it is reachable from outside only if
+    your router forwards the port. Remove the forward, or set `ALLOWED_NETWORKS = ["private"]`
+    (which moves it to Blocked), to close it.
 
   This looks at direct connections only. Tunnels, reverse proxies and port forwards that rewrite
   addresses aren't visible to it, so "Blocked" doesn't prove nobody can get in that way. Nothing is
