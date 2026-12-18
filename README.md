@@ -7,16 +7,21 @@ local network, and stop it when you're done. It needs no installation, packages 
 - **macOS and Linux:** `simpleadmin.py` (Python 3.9 or newer, standard library only)
 - **Windows:** `simpleadmin.ps1` (the built-in Windows PowerShell 5.1)
 
-**Version:** 0.1.0 · **Status:** early development. The design is agreed, and the app isn't
-usable yet. Everything below describes what version 1.0 will do. The [milestones](#roadmap) show what
-exists so far.
+**Version:** 0.2.0 · **Status:** early development. The macOS/Linux server, the live dashboard and
+users and groups work; the Windows server is next. Sections not built yet are described as they
+will be in version 1.0. The [milestones](#roadmap) show what exists so far.
 
 ## What's new
 
-### 0.1.0
+### 0.2.0
 
-- Project created, and the design for version 1.0 agreed
-  ([design document](docs/superpowers/specs/2026-12-17-simpleadmin-design.md)).
+- **Users and groups** (macOS and Linux): create users, change their groups, reset passwords, lock
+  and unlock, and delete them, with safeguards that keep the computer from losing its last
+  administrator or the account SimpleAdmin runs as. See [How to](#how-to).
+- **Live dashboard**: CPU, memory and GPU graphs on a fixed 0–100 % scale, the fullest disk, a
+  system card, and an idle countdown with "Keep running".
+- Login, the app shell (sidebar, or a bottom bar on phones), dark and light themes.
+- Hardening: request-body time limits, refused requests don't count as activity, `PORT` checked.
 
 Older versions are listed in [CHANGELOG.md](CHANGELOG.md).
 

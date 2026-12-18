@@ -4,6 +4,8 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+## 0.2.0 (2026-12-18)
+
 - Users section in the web app: the accounts as a table (cards on phones) with search and a "Show system accounts" switch; a drawer per user for groups (the primary group is fixed), reset password, lock or unlock (with "Also end their open sessions now") and delete (type the name, keep or delete the home folder); a "New user" form with a password show/hide and Generate button. Without administrator rights a banner explains and every change is greyed with a lock and says why when used. The phone bottom bar now scrolls inside itself, because nine sections need more than 375 px.
 - Users and groups API (macOS and Linux): `GET /api/users` lists users and groups; `POST /api/users` and `/api/users/<name>/{groups,password,lock,delete}` change them. Changes need root (`403 not_elevated`), passwords need HTTPS unless from this machine, and `FEATURES["users"]` turns it all off.
 - Users safeguards: you can't lock or delete the account SimpleAdmin runs as (or the `sudo` user), nor lock, delete or demote the last enabled administrator; on a Mac, password resets are refused for users with a secure token (FileVault). Passwords set here are 1 to 256 characters with no control characters and at most 512 bytes (SimpleAdmin's own login password keeps no rules). Accounts with names outside `^[a-z_][a-z0-9_-]{0,31}$` are listed read-only, and a user's primary group is fixed. Every change prints one console line such as `User alice created (from 192.168.1.20)`.
