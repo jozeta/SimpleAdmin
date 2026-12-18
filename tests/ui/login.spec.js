@@ -37,13 +37,14 @@ test("no horizontal scroll at 375 px", async ({ page, server }) => {
   await expect(page.locator(".sa-sidebar")).toBeHidden();
 });
 
-test("bottom bar fits all 8 sections at 375 px", async ({ page, server }) => {
+test("bottom bar reaches all 9 sections at 375 px", async ({ page, server }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await login(page, server);
   const tabs = page.locator(".sa-tabbar a");
-  await expect(tabs).toHaveCount(8);
-  for (let i = 0; i < 8; i++) {
+  await expect(tabs).toHaveCount(9);
+  for (let i = 0; i < 9; i++) {
     const tab = tabs.nth(i);
+    await tab.scrollIntoViewIfNeeded();   // nine 44 px buttons need 396 px: the bar scrolls inside itself
     await expect(tab).toBeVisible();
     await expect(tab).toHaveAttribute("aria-label", /\w/);
     const box = await tab.boundingBox();
@@ -53,7 +54,9 @@ test("bottom bar fits all 8 sections at 375 px", async ({ page, server }) => {
     expect(box.height).toBeGreaterThanOrEqual(44);
   }
   const bar = page.locator(".sa-tabbar");
-  expect(await bar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  // The bar may scroll inside itself, but never the page.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  await expect(bar).toBeVisible();
   // Only the active section shows its text label.
   const labels = page.locator(".sa-tabbar .sa-nav-label");
   await expect(labels.filter({ visible: true })).toHaveCount(1);

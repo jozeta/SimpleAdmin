@@ -4,6 +4,18 @@
 // high: the fixed bottom bar would land mid-page in a full-page capture.
 import { test, login } from "./fixtures.js";
 
+const USERS = {
+  elevated: true,
+  filevault: false,
+  users: [
+    { name: "anna", full_name: "Anna Lindqvist", id: 1000, groups: ["anna", "sudo", "docker"], locked: false, admin: true, system: false, current: true },
+    { name: "erik", full_name: "Erik Berg", id: 1001, groups: ["erik", "users"], locked: false, admin: false, system: false, current: false },
+    { name: "maja", full_name: "Maja Holm", id: 1002, groups: ["maja", "users", "video"], locked: true, admin: false, system: false, current: false },
+    { name: "backup", full_name: "", id: 1003, groups: ["backup"], locked: false, admin: false, system: false, current: false },
+  ],
+  groups: [],
+};
+
 test.skip(!process.env.SA_SHOTS, "set SA_SHOTS=1 to write the README screenshots");
 
 for (const scheme of ["dark", "light"]) {
@@ -26,6 +38,12 @@ for (const scheme of ["dark", "light"]) {
       await page.waitForFunction(() => Number(document.querySelector("[data-samples]")?.dataset.samples) >= 8, null, { timeout: 30_000 });
       await page.mouse.move(0, 0);
       await page.screenshot({ path: `docs/screenshots/dashboard-${scheme}-${width}.png`, fullPage: width > 375 });
+      // The users list, with made-up accounts.
+      await page.route("**/api/users", (route) => route.fulfill({ json: USERS }));
+      await page.locator(".sa-sidebar, .sa-tabbar").locator("a[data-section=users]:visible").click();
+      await page.getByRole("button", { name: "anna", exact: true }).waitFor();
+      await page.mouse.move(0, 0);
+      await page.screenshot({ path: `docs/screenshots/users-${scheme}-${width}.png`, fullPage: width > 375 });
     });
   }
 }

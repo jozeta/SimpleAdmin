@@ -4,6 +4,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+- Users section in the web app: the accounts as a table (cards on phones) with search and a "Show system accounts" switch; a drawer per user for groups (the primary group is fixed), reset password, lock or unlock (with "Also end their open sessions now") and delete (type the name, keep or delete the home folder); a "New user" form with a password show/hide and Generate button. Without administrator rights a banner explains and every change is greyed with a lock and says why when used. The phone bottom bar now scrolls inside itself, because nine sections need more than 375 px.
 - Users and groups API (macOS and Linux): `GET /api/users` lists users and groups; `POST /api/users` and `/api/users/<name>/{groups,password,lock,delete}` change them. Changes need root (`403 not_elevated`), passwords need HTTPS unless from this machine, and `FEATURES["users"]` turns it all off.
 - Design for version 1.0 agreed: see docs/superpowers/specs/2026-12-17-simpleadmin-design.md.
 - Build pipeline: `build.py` assembles `dist/simpleadmin.py` and `dist/simpleadmin.ps1` from `src/` and the vendored Låda Glass 2.5.0; `--check` for CI.

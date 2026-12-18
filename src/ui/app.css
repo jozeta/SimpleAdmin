@@ -34,6 +34,15 @@ body { min-height: 100dvh; }
 .sa-i-gpu { --sa-icon: url("icons/gpu.svg"); }
 .sa-i-service { --sa-icon: url("icons/service.svg"); }
 .sa-i-logout { --sa-icon: url("icons/logout.svg"); }
+.sa-i-users { --sa-icon: url("icons/users.svg"); }
+.sa-i-lock { --sa-icon: url("vendor/lada-glass/2.6.0/icons/lock.svg"); }
+.sa-i-x { --sa-icon: url("vendor/lada-glass/2.6.0/icons/x.svg"); }
+.sa-i-eye { --sa-icon: url("vendor/lada-glass/2.6.0/icons/eye.svg"); }
+.sa-i-plus { --sa-icon: url("vendor/lada-glass/2.6.0/icons/plus.svg"); }
+.sa-i-search { --sa-icon: url("vendor/lada-glass/2.6.0/icons/search.svg"); }
+.sa-i-key { --sa-icon: url("vendor/lada-glass/2.6.0/icons/key.svg"); }
+.sa-i-trash { --sa-icon: url("vendor/lada-glass/2.6.0/icons/trash.svg"); }
+.sa-i-shield { --sa-icon: url("vendor/lada-glass/2.6.0/icons/shield.svg"); }
 
 /* ---- per-metric accents: a data-accent on a card re-resolves the accent there ---------------- */
 .sa-metric { --lg-accent: var(--lg-accent-d); --lg-accent-2: var(--lg-accent-2-d); }
@@ -133,10 +142,10 @@ body { min-height: 100dvh; }
   .sa-tab:focus-visible { outline-offset: -2px; }
 }
 
-/* Narrow phones: all 8 sections fit without scrolling as 44 px icon buttons (named by aria-label);
-   only the active one shows its text, in the room the others leave. */
+/* Narrow phones: 44 px icon buttons (named by aria-label), scrolling sideways inside the bar when the
+   sections don't all fit (nine of them need 396 px); only the active one shows its text. */
 @media (max-width: 479.98px) {
-  .sa-tabbar { gap: 0; overflow-x: hidden; scroll-snap-type: none; padding-left: max(4px, env(safe-area-inset-left)); padding-right: max(4px, env(safe-area-inset-right)); }
+  .sa-tabbar { gap: 0; scroll-snap-type: none; padding-left: max(4px, env(safe-area-inset-left)); padding-right: max(4px, env(safe-area-inset-right)); }
   .sa-tab { flex: 1 1 44px; min-width: 44px; min-height: 48px; padding: 4px 2px; }
   .sa-tab:not([aria-current="page"]) .sa-nav-label { display: none; }
   .sa-tab[aria-current="page"] { flex: 0 1 auto; padding-inline: 6px; }
@@ -214,6 +223,75 @@ body { min-height: 100dvh; }
 @media (max-width: 767.98px) {
   .sa-idle-toast { bottom: calc(var(--sa-tabbar-h) + var(--lg-space-s) + env(safe-area-inset-bottom)); right: var(--lg-space-s); left: var(--lg-space-s); width: auto; }
 }
+
+/* ---- users ------------------------------------------------------------------------------------- */
+@media (min-width: 481px) { .sa-users-page .sa-page-head { align-items: center; } }
+.sa-users-page .lg-btn, .sa-user-drawer .lg-btn, .sa-users-modal .lg-btn, .lg-confirm .lg-btn { min-height: var(--lg-touch); }
+.sa-users-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lg-space-s) var(--lg-space-l); }
+.sa-users-search { flex: 1 1 220px; max-width: 360px; }
+.sa-users-search > input { min-height: var(--lg-touch); padding-left: 34px; }
+.sa-users-search > .lg-icon { left: 12px; width: 16px; height: 16px; }
+.sa-switch { display: inline-flex; align-items: center; gap: var(--lg-space-s); min-height: var(--lg-touch); cursor: pointer; }
+.sa-users-banner { align-items: center; }
+.sa-users-banner .sa-i { color: var(--lg-warn); }
+.sa-users-card { padding: 0; overflow: hidden; }
+.sa-users-card .lg-table-wrap { border: 0; border-radius: 0; }
+.sa-users td { vertical-align: middle; height: auto; padding: 4px 12px; }
+.sa-users th { padding: 8px 12px; }
+.sa-user-main { display: grid; gap: 0; min-width: 0; }
+.sa-user-link { font: inherit; font-weight: 600; color: var(--lg-text); background: none; border: 0; padding: 0 4px; margin: -12px 0 -12px -4px; min-height: var(--lg-touch);
+                text-align: left; cursor: pointer; overflow-wrap: anywhere; border-radius: var(--lg-radius-control); }
+.sa-user-link:hover { color: var(--lg-accent); text-decoration: underline; }
+.sa-user-name { font-weight: 600; overflow-wrap: anywhere; }
+.sa-user-sub { overflow-wrap: anywhere; margin: 0; }
+.sa-chips, .sa-badges { display: flex; flex-wrap: wrap; gap: var(--lg-space-xs); list-style: none; margin: 0; padding: 0; }
+.sa-badge-i { width: 12px; height: 12px; margin-right: 3px; }
+.sa-lock { margin-right: 2px; }
+/* A greyed action shows the lock instead of its own icon. */
+.lg-btn[aria-disabled="true"] .sa-lock ~ .sa-i { display: none; }
+
+@media (max-width: 767.98px) {
+  .sa-users, .sa-users tbody { display: block; }
+  .sa-users thead { display: none; }
+  .sa-users tbody tr { display: grid; gap: var(--lg-space-xs); padding: var(--lg-space-s) var(--lg-space-m); }
+  .sa-users tbody tr + tr { box-shadow: inset 0 1px 0 var(--lg-line); }
+  .sa-users tbody tr + tr td { box-shadow: none; }
+  .sa-users td { display: block; padding: 0; min-width: 0; }
+  .sa-users tbody tr:hover { background: none; }
+  .sa-users-search { max-width: none; }
+}
+
+.sa-drawer-head { display: flex; align-items: center; justify-content: space-between; gap: var(--lg-space-s); padding: var(--lg-space-m) var(--lg-space-l) 0; }
+.sa-drawer-title { margin: 0; font-size: var(--lg-fs-title); font-weight: 650; overflow-wrap: anywhere; }
+.sa-drawer-close { padding: 0; min-width: var(--lg-touch); }
+.sa-drawer-section { display: grid; gap: var(--lg-space-s); margin-top: var(--lg-space-l); }
+.sa-drawer-section .lg-label { margin: 0; }
+.sa-user-head { display: grid; gap: var(--lg-space-s); }
+.sa-group-list { gap: 12px var(--lg-space-xs); }
+.sa-group { padding-right: 0; }
+.sa-group:not(:has(.sa-chip-remove)) { padding-right: 8px; }
+.sa-group-note { color: var(--lg-muted); font-weight: 400; }
+.sa-chip-remove { min-width: var(--lg-touch); min-height: var(--lg-touch); margin-block: -12px; padding: 0; }
+.sa-chip-remove .sa-i { width: 12px; height: 12px; }
+.sa-adder .lg-input, .sa-adder .lg-btn { width: 100%; min-height: var(--lg-touch); }
+.sa-actions { display: grid; gap: var(--lg-space-s); }
+.sa-actions .lg-btn { justify-content: flex-start; }
+.sa-help { margin: 0; }
+.sa-create-form { display: grid; gap: var(--lg-space-m); }
+.sa-create-form .lg-input, .sa-users-modal .lg-input { min-height: var(--lg-touch); }
+.sa-field-error:empty { display: none; }
+.sa-pw-row { display: flex; gap: var(--lg-space-xs); }
+.sa-pw-row .lg-input { flex: 1 1 auto; min-width: 0; }
+.sa-pw-toggle { min-width: var(--lg-touch); padding: 0; }
+.sa-fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 0; min-width: 0; }
+.sa-fieldset legend { padding: 0 0 var(--lg-space-xs); }
+.sa-checks { display: grid; }
+.sa-check { display: flex; align-items: center; flex-wrap: wrap; gap: var(--lg-space-s); min-height: var(--lg-touch); cursor: pointer; }
+.sa-check .lg-check { width: 20px; height: 20px; }
+.sa-form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--lg-space-s); margin-top: var(--lg-space-s); }
+.sa-modal-text { margin: 0 0 var(--lg-space-m); }
+.sa-modal-body { display: grid; gap: var(--lg-space-m); align-content: start; }
+.sa-modal-body .sa-modal-text { margin: 0; }
 
 /* ---- reduced motion: Låda Glass stops its own; these are ours -------------------------------- */
 @media (prefers-reduced-motion: reduce) {

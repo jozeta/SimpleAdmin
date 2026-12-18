@@ -28,7 +28,7 @@ test.describe("every section turned off", () => {
   test.use({
     serverSettings: {
       FEATURES: Object.fromEntries(
-        ["dashboard", "files", "editor", "processes", "terminal", "services", "logs", "updates", "power"].map((k) => [k, false]),
+        ["dashboard", "files", "editor", "processes", "terminal", "services", "logs", "updates", "power", "users"].map((k) => [k, false]),
       ),
     },
   });

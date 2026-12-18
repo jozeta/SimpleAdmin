@@ -10,6 +10,7 @@ import { h, icon, state } from "./dom.js";
 import { mark } from "./graphics.js";
 import { startIdleWatch } from "./idle.js";
 import { mountDashboard } from "./dashboard.js";
+import { mountUsers } from "./users.js";
 
 export const HISTORY = 150;   // 5 minutes at one frame every 2 s
 
@@ -25,6 +26,7 @@ const SECTIONS = [
     text: "Start, stop and restart system services, and see whether each one is running." },
   { id: "logs", label: "Logs", icon: "file", feature: "logs",
     text: "Read and follow the system logs, with search." },
+  { id: "users", label: "Users", icon: "users", feature: "users" },
   { id: "updates", label: "Updates", icon: "download", feature: "updates",
     text: "See which updates are waiting and install them." },
   { id: "power", label: "Power", icon: "power", feature: "power",
@@ -270,7 +272,11 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   function route(event) {
     const sec = current();
     for (const link of navLinks) {
-      if (sec && link.dataset.section === sec.id) link.setAttribute("aria-current", "page");
+      if (sec && link.dataset.section === sec.id) {
+        link.setAttribute("aria-current", "page");
+        // The phone bar scrolls inside itself when the sections don't all fit: keep the active one in view.
+        if (link.classList.contains("sa-tab") && link.scrollIntoView) link.scrollIntoView({ inline: "nearest", block: "nearest" });
+      }
       else link.removeAttribute("aria-current");
     }
     if (view) view.destroy();
@@ -296,6 +302,8 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       );
     } else if (sec.id === "dashboard") {
       view = mountDashboard(page, { system, stats: statsApi });
+    } else if (sec.id === "users") {
+      view = mountUsers(page);
     } else {
       page.append(
         h("header", { class: "sa-page-head" }, [h("h1", { class: "sa-page-title", text: sec.label })]),

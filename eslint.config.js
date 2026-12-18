@@ -12,7 +12,7 @@ export default [
         location: "readonly", console: "readonly", setTimeout: "readonly", clearTimeout: "readonly",
         setInterval: "readonly", clearInterval: "readonly", requestAnimationFrame: "readonly",
         cancelAnimationFrame: "readonly", matchMedia: "readonly", performance: "readonly",
-        Intl: "readonly", LadaGlass: "readonly", HTMLElement: "readonly", Event: "readonly",
+        Intl: "readonly", LadaGlass: "readonly", HTMLElement: "readonly", Event: "readonly", crypto: "readonly",
       },
     },
     plugins: { "no-unsanitized": nounsanitized },

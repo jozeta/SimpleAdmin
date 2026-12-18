@@ -90,3 +90,15 @@ export function openStats(onMessage, onClose) {
     },
   };
 }
+
+// The users endpoints (docs/api.md, "Users and groups"). Every change is a POST; the password only
+// ever goes into a request body here.
+const userPath = (name, action) => `/api/users/${encodeURIComponent(name)}/${action}`;
+export const usersApi = {
+  list: () => request("GET", "/api/users"),
+  create: (body) => request("POST", "/api/users", body),
+  groups: (name, add, remove) => request("POST", userPath(name, "groups"), { add, remove }),
+  password: (name, password) => request("POST", userPath(name, "password"), { password }),
+  lock: (name, locked, endSessions) => request("POST", userPath(name, "lock"), locked ? { locked, end_sessions: endSessions } : { locked }),
+  remove: (name, keepHome) => request("POST", userPath(name, "delete"), { keep_home: keepHome }),
+};
