@@ -10,7 +10,8 @@ import { machine, pulse } from "./graphics.js";
 const pct = (used, total) => (Number.isFinite(used) && Number.isFinite(total) && total > 0 ? (used / total) * 100 : null);
 const fmtPct = (v) => `${Math.round(v)}%`;
 const HIGH = 90;
-const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
+// 24-hour clock whatever the locale (HH:MM:SS).
+const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 const fmtTime = (ms) => timeFmt.format(new Date(ms));
 
 function tile(kind, label, accent) {
