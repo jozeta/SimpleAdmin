@@ -225,7 +225,8 @@ class MacBackend(LinuxBackend):
                            "sysadminctl did not create the user %s." % name)
 
     def _made_home(self, name: str, home: str, home_before: bool) -> bool:
-        """True when the account's home is `home` and that folder wasn't there before."""
+        """True when the account's record reads `home` as its home and that folder wasn't
+        there before; False when the record can't be read."""
         if home_before:
             return False
         try:
@@ -234,9 +235,9 @@ class MacBackend(LinuxBackend):
         except AccountError:
             code, out = 1, ""
         m = re.search(r"(?m)^NFSHomeDirectory:\s*(\S.*?)\s*$", out) if code == 0 else None
-        if m:
-            return os.path.normpath(m.group(1)) == home
-        return self.lexists(home)  # the record can't be read: did the folder appear?
+        # sysadminctl deletes the home the record holds: unless it was read and is the folder
+        # this create made, keep it (any doubt keeps it)
+        return bool(m) and os.path.normpath(m.group(1)) == home
 
     def _remove_partial(self, name: str, home: str, home_before: bool) -> None:
         """Delete an account a failed -addUser left behind (only ever one this call made),

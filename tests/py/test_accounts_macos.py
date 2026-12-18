@@ -255,8 +255,9 @@ class ChangeTests(unittest.TestCase):
         self.assertEqual(r.argvs()[-1],
                          ["/usr/sbin/sysadminctl", "-deleteUser", "dave", "-keepHome"])
 
-    def test_unreadable_home_record_falls_back_to_the_folder(self):
-        # NFSHomeDirectory can't be read: /Users/dave appeared during the create -> made here
+    def test_unreadable_home_record_keeps_the_home(self):
+        # NFSHomeDirectory can't be read: sysadminctl would delete whatever home the record
+        # holds, which was never read, so keep it even though /Users/dave appeared
         made = set()
 
         class MakesHome(FakePrompt):
@@ -266,7 +267,10 @@ class ChangeTests(unittest.TestCase):
         r = FakeRunner({"dscl": with_home(appears(), home=None)})
         with self.assertRaises(sa.AccountError):
             backend(r, MakesHome((1, "### Error: x")), homes=made).create_user("dave", "", "pw1")
-        self.assertEqual(r.argvs()[-1], ["/usr/sbin/sysadminctl", "-deleteUser", "dave"])
+        self.assertEqual(r.argvs()[-1],
+                         ["/usr/sbin/sysadminctl", "-deleteUser", "dave", "-keepHome"])
+        r = FakeRunner({"dscl": with_home(appears(), home=None)})  # a create that worked
+        self.assertFalse(backend(r, MakesHome((0, "")), homes=made).create_user("dave", "", "pw1"))
 
     def test_create_reports_whether_it_made_the_home(self):
         r = FakeRunner({"dscl": with_home(appears())})
