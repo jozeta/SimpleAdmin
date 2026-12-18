@@ -3,7 +3,7 @@ import os
 import pwd
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
 
 ADMIN_GROUPS: Dict[str, Tuple[str, ...]] = {
@@ -51,11 +51,12 @@ class Group:
     members: List[str]
     admin: bool
     system: bool
+    primary: List[str] = field(default_factory=list)  # users whose primary group this is
 
     def to_json(self) -> dict:
         return {
             "name": self.name, "id": self.id, "members": list(self.members),
-            "admin": self.admin, "system": self.system,
+            "admin": self.admin, "system": self.system, "primary": list(self.primary),
         }
 
 
@@ -136,7 +137,7 @@ class Accounts:
         users = {u.name: u for u in self.backend.list_users()}
 
         def enabled(g):
-            return {m for m in g.members if m != "root"
+            return {m for m in [*g.members, *g.primary] if m != "root"
                     and m in users and users[m].locked is not True}
 
         for g in self.backend.list_groups():
@@ -186,7 +187,13 @@ class Accounts:
                 raise AccountError(400, "bad_request", "The groups must be a list.")
         self._user(name)
         add, remove = self._groups(add), self._groups(remove)
+        primary = {g.name: g.primary for g in self.backend.list_groups()}
+        # Every check runs before the first write, so a refusal leaves nothing half done.
         for g in remove:
+            if name in primary.get(g, []):
+                raise AccountError(
+                    400, "bad_request",
+                    "%s is %s's primary group and can't be removed." % (g, name))
             self._guard_last_admin(name, g)
         for g in add:
             self.backend.add_to_group(name, g)

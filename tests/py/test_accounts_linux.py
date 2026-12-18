@@ -95,6 +95,7 @@ class ListTests(unittest.TestCase):
 
     def make(self, runner):
         b = backend(runner)
+        b.euid = lambda: 0
         b.read_login_defs = self.read_defs
         return b
 
@@ -113,13 +114,32 @@ class ListTests(unittest.TestCase):
         groups = {g.name: g for g in b.list_groups()}
         self.assertTrue(users["carol"].admin)
         self.assertIn("sudo", users["carol"].groups)
-        self.assertEqual(groups["sudo"].members, ["alice", "carol"])
-        # also: the user's own private group lists its primary member once
+        self.assertEqual(groups["sudo"].members, ["alice"])
+        self.assertEqual(groups["sudo"].primary, ["carol"])
+        # a user's private group lists them as primary, not as a member
         self.assertEqual(groups["bob"].members, ["bob"])
+        self.assertEqual(groups["bob"].primary, ["bob"])
 
     def test_locked_unknown_when_not_root(self):
-        users = self.make(listing_runner(status_rc=1)).list_users()
+        r = listing_runner()
+        b = self.make(r)
+        b.euid = lambda: 1000
+        users = b.list_users()
         self.assertTrue(all(u.locked is None for u in users))
+        self.assertFalse(any(a.endswith("/passwd") for a in (c[0][0] for c in r.calls)))
+
+    def test_one_failing_status_does_not_hide_later_locked_user(self):
+        def passwd(argv, input):
+            if argv[-1] == "root":
+                return (1, "", "passwd: user unknown")
+            state = "L" if argv[-1] == "alice" else "P"
+            return (0, f"{argv[-1]} {state} 2026-12-01 0 99999 7 -1\n", "")
+        r = listing_runner()
+        r.replies["passwd"] = passwd
+        users = {u.name: u for u in self.make(r).list_users()}
+        self.assertIsNone(users["root"].locked)
+        self.assertTrue(users["alice"].locked)
+        self.assertFalse(users["bob"].locked)
 
     def test_getent_failure_is_system_refused(self):
         r = FakeRunner({"getent": (2, "", "boom")})
@@ -244,6 +264,32 @@ class EndSessionsTests(unittest.TestCase):
         with self.assertRaises(sa.AccountError) as cm:
             backend(r).end_sessions("alice")
         self.assertEqual(cm.exception.code, "system_refused")
+
+
+class CleanTests(unittest.TestCase):
+    def test_secret_ending_in_space_is_fully_removed(self):
+        pw = "pass word "
+        r = FakeRunner({"chpasswd": (1, "", f"bad entry alice:{pw}")})
+        with self.assertRaises(sa.AccountError) as cm:
+            backend(r).set_password("alice", pw)
+        self.assertNotIn("pass word", cm.exception.message)
+        self.assertNotIn("word", cm.exception.message)
+        self.assertTrue(cm.exception.message.endswith("alice:***"))
+
+
+class RunnerTests(unittest.TestCase):
+    def test_utf8_with_replace(self):
+        from unittest import mock
+        with mock.patch.object(sa.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = ""
+            run.return_value.stderr = ""
+            sa.Runner()(["/bin/true"])
+        kw = run.call_args.kwargs
+        self.assertEqual(kw["encoding"], "utf-8")
+        self.assertEqual(kw["errors"], "replace")
+        self.assertNotIn("text", kw)
+        self.assertFalse(kw["shell"])
 
 
 class FindToolTests(unittest.TestCase):

@@ -55,6 +55,7 @@ class RecordTests(unittest.TestCase):
         g = sa.Group("staff", 20, ["a"], False, False)
         self.assertEqual(g.to_json(), {
             "name": "staff", "id": 20, "members": ["a"], "admin": False, "system": False,
+            "primary": [],
         })
 
 
@@ -306,3 +307,49 @@ class AccountsTests(unittest.TestCase):
     def test_unlock_never_ends_sessions(self):
         self.acc.set_locked("bob", False, True)
         self.assertEqual(self.writes(), [("unlock", "bob")])
+
+
+class PrimaryGroupServiceTests(unittest.TestCase):
+    def make(self):
+        b = FakeBackend(
+            users=[mkuser("alice", ["staff"]), mkuser("carol", [])],
+            groups=["sudo", "staff", "dev"])
+        for g in b.groups:
+            if g.name == "sudo":
+                g.primary = ["carol"]
+            if g.name == "staff":
+                g.primary = ["alice"]
+        return b
+
+    def writes(self, b):
+        return [c for c in b.calls if c[0] in ("add_to_group", "remove_from_group")]
+
+    def test_primary_admin_counts_for_last_admin(self):
+        b = self.make()
+        svc = sa.Accounts(b, platform="linux", current=set())
+        with self.assertRaises(sa.AccountError) as cm:
+            svc.delete("carol", False)
+        self.assertEqual(cm.exception.code, "last_admin")
+
+    def test_primary_group_removal_refused_without_writes(self):
+        b = self.make()
+        svc = sa.Accounts(b, platform="linux", current=set())
+        with self.assertRaises(sa.AccountError) as cm:
+            svc.change_groups("alice", ["dev"], ["staff"])
+        self.assertEqual((cm.exception.status, cm.exception.code), (400, "bad_request"))
+        self.assertIn("primary group", cm.exception.message)
+        self.assertEqual(self.writes(b), [])
+
+    def test_guard_failure_on_remove_means_no_add(self):
+        b = self.make()
+        svc = sa.Accounts(b, platform="linux", current=set())
+        # carol is the only admin (primary sudo); removing is refused as primary first,
+        # so use alice as a listed sole admin instead.
+        for g in b.groups:
+            if g.name == "sudo":
+                g.primary = []
+                g.members = ["alice"]
+        with self.assertRaises(sa.AccountError) as cm:
+            svc.change_groups("alice", ["dev"], ["sudo"])
+        self.assertEqual(cm.exception.code, "last_admin")
+        self.assertEqual(self.writes(b), [])

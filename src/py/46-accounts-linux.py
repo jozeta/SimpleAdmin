@@ -12,8 +12,8 @@ class Runner:
     def __call__(self, argv: List[str], input: Optional[str] = None,
                  timeout: float = 30) -> Tuple[int, str, str]:
         env = {"LC_ALL": "C", "PATH": ":".join(_TOOL_DIRS)}
-        p = subprocess.run(argv, input=input, capture_output=True, text=True,
-                           timeout=timeout, env=env, shell=False)
+        p = subprocess.run(argv, input=input, capture_output=True, encoding="utf-8",
+                           errors="replace", timeout=timeout, env=env, shell=False)
         return p.returncode, p.stdout, p.stderr
 
 
@@ -96,6 +96,7 @@ class LinuxBackend:
     def __init__(self, runner=None, find=find_tool):
         self.runner = runner if runner is not None else Runner()
         self.find = find
+        self.euid = os.geteuid
 
     # -- running tools ---------------------------------------------------
     def _call(self, tool: str, args: List[str], input: Optional[str] = None,
@@ -114,10 +115,9 @@ class LinuxBackend:
 
     @staticmethod
     def _clean(text: str, secret: Optional[str]) -> str:
-        text = text.strip()
         if secret:
             text = text.replace(secret, "***")
-        return text[:300]
+        return text.strip()[:300]
 
     def _run(self, tool: str, args: List[str], input: Optional[str] = None,
              secret: Optional[str] = None) -> str:
@@ -145,23 +145,23 @@ class LinuxBackend:
         by_gid = {g.id: g for g in groups}
         for u in users:  # primary-group members are not listed in /etc/group
             g = by_gid.get(gids.get(u.name))
-            if g is not None and u.name not in g.members:
-                g.members.append(u.name)
+            if g is not None:
+                g.primary.append(u.name)
         for u in users:
-            u.groups = [g.name for g in groups if u.name in g.members]
-            u.admin = any(g.admin for g in groups if u.name in g.members)
+            u.groups = [g.name for g in groups if u.name in g.members or u.name in g.primary]
+            u.admin = any(g.admin for g in groups if u.name in g.members or u.name in g.primary)
         return users, groups
 
     def list_users(self) -> List[User]:
         users, _groups = self._load()
+        if self.euid() != 0 or not self.find("passwd"):
+            return users  # only root can read the lock status of other accounts
         for u in users:
             try:
                 code, out, _err = self._call("passwd", ["-S", u.name])
             except AccountError:
-                break
-            if code != 0:  # not root: the status of other accounts is unreadable
-                break
-            u.locked = parse_passwd_status(out)
+                continue
+            u.locked = parse_passwd_status(out) if code == 0 else None
         return users
 
     def list_groups(self) -> List[Group]:
