@@ -352,6 +352,8 @@ class DataTests(ContractCase):
 
 
 @unittest.skipIf(KIND == "ps", "Windows users backend not built yet (waiver in .claude-standards)")
+@unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0,
+                 "never run account tests as root")
 class UsersTests(ContractCase):
     """Run unprivileged: they never create or change a real account."""
 
@@ -389,6 +391,24 @@ class UsersTests(ContractCase):
             resp = client.post(path, body)
             self.assertEqual((path, resp.status), (path, 403))
             self.assertEqual(resp.json()["error"], "not_elevated", path)
+
+    def test_users_elevation_is_checked_before_the_body(self):
+        running, client = self.logged_in()
+        for path in ("/api/users", "/api/users/sa-test-user/lock"):
+            resp = client.post(path, {"name": 1, "locked": "true"})
+            self.assertEqual((path, resp.status), (path, 403))
+            self.assertEqual(resp.json()["error"], "not_elevated", path)
+            junk = b"{not json"
+            cookie = "; ".join(f"{k}={v}" for k, v in client.cookies.items())
+            head = (f"POST {path} HTTP/1.1\r\nHost: {running.host}:{running.port}\r\n"
+                    f"Origin: {running.base_url}\r\nX-SimpleAdmin: 1\r\nCookie: {cookie}\r\n"
+                    f"Content-Length: {len(junk)}\r\nConnection: close\r\n\r\n")
+            sock = raw_socket(running)
+            self.addCleanup(sock.close)
+            sock.sendall(head.encode("ascii") + junk)
+            status, _, body = read_response(sock)
+            self.assertEqual(status, 403, path)
+            self.assertEqual(json.loads(body)["error"], "not_elevated", path)
 
     def test_users_unknown_paths_and_methods(self):
         _, client = self.logged_in()

@@ -114,7 +114,7 @@ the session requirement).
 `IDLE_TIMEOUT_MINUTES` accepts fractions, so `idle_timeout_s` is a number that need not be a whole
 one (it is sent as an integer when it is whole). `features`
 is the `FEATURES` setting (keys `dashboard`, `files`, `editor`, `processes`, `terminal`,
-`services`, `logs`, `updates`, `power`, each a boolean).
+`services`, `logs`, `updates`, `power`, `users`, each a boolean).
 
 `GET /api/*` without a session gives `401 not_logged_in`. A WebSocket handshake without a session or
 with a foreign `Origin` is refused before the upgrade: `401` without a session, `403` for a foreign
@@ -122,8 +122,9 @@ with a foreign `Origin` is refused before the upgrade: `401` without a session, 
 
 ## Users and groups
 
-Implemented by the Python server (macOS and Linux); the Windows server answers these paths with
-`501 not_supported` until its backend exists.
+Implemented by the Python server (macOS and Linux). The Windows server does not have these routes
+yet (they answer `404 not_found`); it will answer `501 not_supported` until its users backend is
+built.
 
 `GET /api/users` works without administrator rights (listing is read-only):
 
@@ -154,8 +155,9 @@ to `""`, the lists to `[]`). Strings must be encodable as UTF-8.
   `HTTPS = False` a password is only accepted from this machine (loopback).
 - Full name: at most 64 characters, no control characters, no `:` and no `,`.
 - Passwords never appear in a response, an error message or the console. Each change prints one
-  console line, for example `users: created alice`, `users: reset password for alice`,
-  `users: locked alice`.
+  console line, for example `User alice created (from 192.168.1.20)`, then `deleted`,
+  `password reset`, `locked`, `unlocked` or `groups changed` in the same form. Changes are made one
+  at a time.
 
 Error codes of these routes (all `{error, message}`):
 

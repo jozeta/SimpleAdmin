@@ -204,17 +204,24 @@ class UsersRouteTests(unittest.TestCase):
     def test_change_logs_one_console_line_without_password(self):
         lines, acc = [], FakeAccounts()
         secret = "hunter2-Secret"
-        sa.apply_users_change(acc, None, "create", {"name": "alice", "full_name": "Alice A",
-                                                    "password": secret, "groups": ["sudo"]},
-                              lines.append)
-        sa.apply_users_change(acc, "alice", "password", {"password": secret}, lines.append)
-        sa.apply_users_change(acc, "alice", "lock", {"locked": True}, lines.append)
-        sa.apply_users_change(acc, "alice", "lock", {"locked": False}, lines.append)
-        sa.apply_users_change(acc, "alice", "groups", {"add": ["a"], "remove": []}, lines.append)
-        sa.apply_users_change(acc, "alice", "delete", {"keep_home": True}, lines.append)
-        self.assertEqual(lines, ["users: created alice", "users: reset password for alice",
-                                 "users: locked alice", "users: unlocked alice",
-                                 "users: changed groups of alice", "users: deleted alice"])
+        ip = "192.168.1.20"
+
+        def run(name, action, body):
+            sa.apply_users_change(acc, name, action, body, lines.append, ip)
+        run(None, "create", {"name": "alice", "full_name": "Alice A",
+                             "password": secret, "groups": ["sudo"]})
+        run("alice", "password", {"password": secret})
+        run("alice", "lock", {"locked": True})
+        run("alice", "lock", {"locked": False})
+        run("alice", "groups", {"add": ["a"], "remove": []})
+        run("alice", "delete", {"keep_home": True})
+        self.assertEqual(lines, [
+            "User alice created (from 192.168.1.20)",
+            "User alice password reset (from 192.168.1.20)",
+            "User alice locked (from 192.168.1.20)",
+            "User alice unlocked (from 192.168.1.20)",
+            "User alice groups changed (from 192.168.1.20)",
+            "User alice deleted (from 192.168.1.20)"])
         self.assertNotIn(secret, " ".join(lines))
         self.assertEqual(acc.calls[0], ("create", "alice", "Alice A", secret, ["sudo"]))
         self.assertEqual(acc.calls[2], ("lock", "alice", True, False))

@@ -8350,7 +8350,7 @@ def _body_bool(body, key, default=None):
     return value
 
 
-def apply_users_change(accounts, name, action, body, log=say):
+def apply_users_change(accounts, name, action, body, log=say, client=""):
     """Check the body's types, make one change and log one console line (never a password).
 
     `action` is "create" or one of the /api/users/<name>/ actions. Raises AccountError.
@@ -8363,23 +8363,23 @@ def apply_users_change(accounts, name, action, body, log=say):
         password = _body_str(body, "password")
         groups = _body_list(body, "groups")
         accounts.create(name, full_name, password, groups)
-        line = "users: created %s" % name
+        what = "created"
     elif action == "groups":
         add, remove = _body_list(body, "add"), _body_list(body, "remove")
         accounts.change_groups(name, add, remove)
-        line = "users: changed groups of %s" % name
+        what = "groups changed"
     elif action == "password":
         accounts.reset_password(name, _body_str(body, "password"))
-        line = "users: reset password for %s" % name
+        what = "password reset"
     elif action == "lock":
         locked = _body_bool(body, "locked")
         end_sessions = _body_bool(body, "end_sessions", False)
         accounts.set_locked(name, locked, end_sessions)
-        line = "users: %s %s" % ("locked" if locked else "unlocked", name)
+        what = "locked" if locked else "unlocked"
     else:
         accounts.delete(name, _body_bool(body, "keep_home", False))
-        line = "users: deleted %s" % name
-    log(line)
+        what = "deleted"
+    log("User %s %s (from %s)" % (name, what, client))
 
 
 class IdleTracker:
@@ -8720,6 +8720,9 @@ class Handler(BaseHTTPRequestHandler):
     def _post_checks_ok(self):
         return self._origin_ok() and self.headers.get("X-SimpleAdmin") == "1"
 
+    def _client_ip(self):
+        return self.server.client_ip_override or self.client_address[0]
+
     def _token(self):
         for header in self.headers.get_all("Cookie") or ():
             for part in header.split(";"):
@@ -8843,7 +8846,7 @@ class Handler(BaseHTTPRequestHandler):
             return False
         carries_password = path == "/api/users" or path.endswith("/password")
         if carries_password and needs_https(self.server.scheme == "https",
-                                            self.client_address[0]):
+                                            self._client_ip()):
             self._error(403, "needs_https", USERS_NEEDS_HTTPS_TEXT)
             return False
         return True
@@ -8906,15 +8909,9 @@ class Handler(BaseHTTPRequestHandler):
                          "filevault": accounts.filevault_on(), **body})
 
     def _users_change(self, name, action):
-        accounts = self.server.get_accounts()
         body = self._read_json()
         try:
-            apply_users_change(accounts, name, action, body)
-            user = None
-            if action in ("create", "groups"):
-                wanted = body["name"] if action == "create" else name
-                user = next((u for u in accounts.snapshot()["users"] if u["name"] == wanted),
-                            None)
+            user = self.server.change_user(name, action, body, _printable(self._client_ip()))
         except AccountError as exc:
             self._error(exc.status, exc.code, exc.message)
             return
@@ -9035,6 +9032,8 @@ class Server(ThreadingHTTPServer):
         self._accounts = None
         self._accounts_made = False
         self._accounts_lock = threading.Lock()
+        self._users_lock = threading.Lock()
+        self.client_ip_override = None  # tests only: pretend requests come from this address
         self._euid = euid
         self.ssl_context = ssl_context
         self.scheme = "https" if ssl_context else "http"
@@ -9080,6 +9079,23 @@ class Server(ThreadingHTTPServer):
                 self._accounts = self._accounts_factory()
                 self._accounts_made = True
             return self._accounts
+
+    def change_user(self, name, action, body, client):
+        """One account change at a time (the safeguards read the current state, so two
+        requests must not interleave). Returns the user's listing entry for create and groups;
+        a listing that fails after the change must not turn it into an error."""
+        with self._users_lock:
+            accounts = self.get_accounts()
+            apply_users_change(accounts, name, action, body, say, client)
+            if action not in ("create", "groups"):
+                return None
+            wanted = body["name"] if action == "create" else name
+            try:
+                found = next((u for u in accounts.snapshot()["users"] if u["name"] == wanted),
+                             None)
+            except Exception:  # noqa: BLE001  (the change is done; report it as done)
+                found = None
+            return found or {"name": wanted}
 
     def is_elevated(self):
         return self._euid() == 0
