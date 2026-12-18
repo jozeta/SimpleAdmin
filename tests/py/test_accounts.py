@@ -11,7 +11,7 @@ class ValidationTests(unittest.TestCase):
     def test_validate_name(self):
         for ok in ("alice", "_svc", "a-b_1", "a" * 32):
             self.assertEqual(sa.validate_name(ok), ok)
-        for bad in ("Alice", "1abc", "a b", "a" * 33, "", "root;rm"):
+        for bad in ("Alice", "1abc", "a b", "a" * 33, "", "root;rm", "alice\n", "a" * 32 + "\n"):
             with self.assertRaises(sa.AccountError) as cm:
                 sa.validate_name(bad)
             self.assertEqual((cm.exception.status, cm.exception.code), (400, "bad_request"))

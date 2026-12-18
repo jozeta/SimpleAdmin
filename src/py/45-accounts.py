@@ -59,7 +59,7 @@ class Group:
 
 
 def validate_name(s) -> str:
-    if not isinstance(s, str) or not _NAME_RE.match(s):
+    if not isinstance(s, str) or not _NAME_RE.fullmatch(s):
         raise AccountError(
             400, "bad_request",
             "The user name must start with a lowercase letter or _, then use only lowercase "
