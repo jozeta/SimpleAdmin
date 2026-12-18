@@ -4,12 +4,13 @@
 // Every name and message from the server goes in as text (textContent via h()); passwords live
 // only in a password field, are sent once in a request body, and are cleared when the form closes.
 // Without administrator rights the list still works; every change action stays focusable but
-// greyed (aria-disabled) with a lock icon, and activating one explains why in a toast.
+// greyed (aria-disabled) with a lock icon, and activating one explains why in a toast (the shared
+// rule is in rights.js).
 import { ApiError, usersApi } from "./api.js";
 import { h, icon, state } from "./dom.js";
+import { NEEDS_ADMIN, createGuards } from "./rights.js";
 
 const NAME_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
-const NEEDS_ADMIN = "This needs administrator rights. Start SimpleAdmin as administrator (Windows) or with sudo (macOS/Linux).";
 const BANNER = "Run SimpleAdmin as administrator / root to manage users.";
 const NEEDS_HTTPS = "Use HTTPS to set passwords from another device.";
 const NOT_LOADED = "Users couldn't be loaded. Try Retry.";
@@ -54,7 +55,7 @@ export function mountUsers(page, { os } = {}) {
   const overlays = new Set();    // every dialog this section opened, removed on destroy
   const loaded = () => !!data;
   const elevated = () => !!(data && data.elevated);
-  const guarded = new Set();    // every guarded button, re-synced when the rights change
+  const { guard, sync: syncGuards } = createGuards({ elevated, loaded, onNotLoaded: () => toast(NOT_LOADED, { type: "bad" }) });
 
   // ---- page frame -----------------------------------------------------------------------------
   const newUserBtn = guard(button({ label: "New user", iconName: "plus", primary: true }), startCreate);
@@ -88,38 +89,6 @@ export function mountUsers(page, { os } = {}) {
     const b = h("button", { class: cls, attrs: { type: "button" } }, [iconName ? icon(iconName) : null, h("span", { text: label })]);
     b.dataset.label = label;
     return b;
-  }
-
-  // Wires `run` to a click. Without admin rights the button is greyed with a lock (aria-disabled,
-  // so it stays focusable) and a click explains instead. `block` is a reason it can't be used at
-  // all (the current user), shown as a toast too.
-  function guard(btn, run, block) {
-    const sync = () => {
-      const off = !loaded() || !elevated() || !!block;
-      if (off) btn.setAttribute("aria-disabled", "true");
-      else btn.removeAttribute("aria-disabled");
-      const lock = btn.querySelector(".sa-lock");
-      const needLock = loaded() && !elevated();
-      if (needLock && !lock) btn.prepend(icon("lock", "sa-lock"));
-      if (!needLock && lock) lock.remove();
-    };
-    btn.addEventListener("click", (event) => {
-      event.preventDefault();
-      if (!data) return void toast(NOT_LOADED, { type: "bad" });
-      if (!elevated()) return void toast(NEEDS_ADMIN, { type: "bad" });
-      if (block) return void toast(block, { type: "info" });
-      return void run(btn);
-    });
-    btn.syncGuard = sync;
-    sync();
-    guarded.add(btn);
-    return btn;
-  }
-  function syncGuards() {
-    for (const b of guarded) {
-      if (!b.isConnected) guarded.delete(b);
-      else b.syncGuard();
-    }
   }
 
   // ---- loading --------------------------------------------------------------------------------

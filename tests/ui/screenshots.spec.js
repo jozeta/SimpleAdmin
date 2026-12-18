@@ -25,7 +25,8 @@ for (const scheme of ["dark", "light"]) {
       // A made-up machine name and address, so the shots don't show the computer that took them.
       await page.route("**/api/system", async (route) => {
         const res = await route.fetch();
-        const body = { ...(await res.json()), hostname: "studio-server", elevated: true, ips: ["192.168.1.20", "fd00::20"] };
+        const body = { ...(await res.json()), hostname: "studio-server", elevated: true, ips: ["192.168.1.20", "fd00::20"],
+          reach: { lan: { reachable: true, url: "https://192.168.1.20:8443" }, internet: "blocked" } };
         await route.fulfill({ response: res, json: body });
       });
       await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });

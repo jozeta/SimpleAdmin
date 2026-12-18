@@ -237,6 +237,11 @@ button. When it stops, the UI shows that the server has stopped.
 - Every screen has empty, loading, error and success states; errors say what happened and what to
   do (e.g. "Needs administrator rights. Restart SimpleAdmin as administrator to stop this
   service.").
+- Admin-rights rule, the same in every section (`src/ui/js/rights.js`): an action that needs
+  administrator rights is greyed with a lock icon via `aria-disabled` (so it stays focusable);
+  activating it explains in a toast ("This needs administrator rights. Start SimpleAdmin as
+  administrator (Windows) or with sudo (macOS/Linux).") and does nothing else. A section where
+  nothing works without rights shows a banner. The server still answers `403 not_elevated`.
 - Footer/About shows the version (from `VERSION`, embedded at build), the hostname and whether it
   runs elevated, plus a "Stop SimpleAdmin" button.
 - Editor: plain-text editing with line numbers, for files up to 1 MB that decode as UTF-8; it warns

@@ -286,6 +286,10 @@ class DataTests(ContractCase):
         self.assertEqual(body["version"], (ROOT / "VERSION").read_text().strip())
         self.assertEqual(body["idle_timeout_s"], 30 * 60)
         self.assertIs(body["features"].get("dashboard"), True)
+        reach = body["reach"]
+        self.assertIsInstance(reach["lan"]["reachable"], bool)
+        self.assertIsInstance(reach["lan"]["url"], (str, type(None)))
+        self.assertIn(reach["internet"], ("blocked", "exposed", "port_forward_only"))
 
     def assert_stats(self, body):
         self.assertIsInstance(body["ts"], (int, float))

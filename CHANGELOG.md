@@ -4,6 +4,9 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+- Dashboard: the system card shows "Local network" and "Internet" reachability, each with an icon and words. `/api/system` gains `reach` (see docs/api.md); only direct connections are visible, so tunnels, reverse proxies and port forwards that rewrite addresses aren't detected. The indicator is worked out from the socket SimpleAdmin actually listens on, and every IPv6 wildcard spelling of `BIND` (`::`, `::0`, `0::0`) now listens on IPv4 and IPv6.
+- The admin-rights rule (greyed with a lock, a click explains, the server still answers 403) is now one shared module, `src/ui/js/rights.js`, used by the Users section and ready for the other sections. No change in behaviour.
+
 ## 0.2.0 (2026-12-18)
 
 - Users section in the web app: the accounts as a table (cards on phones) with search and a "Show system accounts" switch; a drawer per user for groups (the primary group is fixed), reset password, lock or unlock (with "Also end their open sessions now") and delete (type the name, keep or delete the home folder); a "New user" form with a password show/hide and Generate button. Without administrator rights a banner explains and every change is greyed with a lock and says why when used. The phone bottom bar now scrolls inside itself, because nine sections need more than 375 px.
