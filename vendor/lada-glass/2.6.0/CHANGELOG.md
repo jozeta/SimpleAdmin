@@ -3,6 +3,15 @@
 Newest first. Apps vendor a version under `vendor/lada-glass/<version>/`; `claude-check` reports an
 older copy as advice (DES-FAMILY-2).
 
+## 2.6.0 (2026-12-18)
+
+A fixed range for a chart's value axis. Nothing existing changed: apps copy the new files over the
+old ones (`claude-update --lada <repo>`) and opt in per chart.
+
+### Added (web)
+
+- `chart.line(el, {…, y: {min, max}})`: the value axis covers at least `min`–`max` (e.g. `{min: 0, max: 100}` for a percentage, so 3 % stays a small bump instead of filling the chart) and still widens for data outside the range, so nothing is clipped. Non-finite values are ignored. DOM tests in `design/tests/charts.dom.js`.
+
 ## 2.5.0 (2026-11-19)
 
 Dockable panels move one at a time: a dock holds frames, a frame holds panels as tabs, and any

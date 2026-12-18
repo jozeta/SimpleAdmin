@@ -1,11 +1,11 @@
-/* Låda Glass 2.5.0: behaviour for lada-glass.css (tools/design). Generated from design/js/ by build.py; do not edit. */
+/* Låda Glass 2.6.0: behaviour for lada-glass.css (tools/design). Generated from design/js/ by build.py; do not edit. */
 // Opens the wrapper that 99-foot.js closes. build.py concatenates design/js/*.js in name order
 // into lada-glass.js; every part in between is plain statements that attach to LG.
 (function (root) {
 "use strict";
 
 const LG = {};
-LG.version = "2.5.0";            // build.py: design/VERSION
+LG.version = "2.6.0";            // build.py: design/VERSION
 LG.tokens = {"accents": [{"name": "fjord", "d": "#5A93C4", "l": "#2B5B84"}, {"name": "arctic-teal", "d": "#459AA3", "l": "#216B73"}, {"name": "slate-steel", "d": "#7D91A8", "l": "#415164"}, {"name": "frost-cyan", "d": "#88C0D0", "l": "#2A7288"}, {"name": "aurora-green", "d": "#A3BE8C", "l": "#45763E"}, {"name": "aurora-violet", "d": "#B48EAD", "l": "#714D88"}, {"name": "lingonberry", "d": "#D96E75", "l": "#A83541"}, {"name": "cloudberry", "d": "#E0915C", "l": "#AD591D"}, {"name": "birch-gold", "d": "#E1BC6D", "l": "#8C6A16"}, {"name": "midnight-indigo", "d": "#8D95E3", "l": "#41479C"}]};       // build.py: { accents: [{name, d, l}, …] } from tokens.json, in its order
 LG._added = [];                      // functions called with each element added to the document (one shared MutationObserver, set up in 04-stepper.js)
 LG._init = [];                       // parts push setup functions (delegated listeners); 99-foot.js runs them once the DOM is ready
@@ -1689,7 +1689,8 @@ LG.chart.sparkline = (el, values, opts) => {
 };
 
 // Charts (LadaGlass.chart.line / bar / donut / meter): hand-made SVG on the chart core.
-//   line(el, {label, series: [{name, points: [[x, y]…]}], area = false, x: {type: "linear"|"time", format}, y: {format}})
+//   line(el, {label, series: [{name, points: [[x, y]…]}], area = false, x: {type: "linear"|"time", format}, y: {format, min, max}})
+//     y.min / y.max: the value axis covers at least that range (0–100 for a percentage) and widens for data outside it
 //   bar(el, {label, categories: [string], series: [{name, values: [number]}], stacked = false, horizontal = false})
 //   donut(el, {label, parts: [{label, value}], center})
 //   meter(el, {label, value, max = 100})
@@ -1917,7 +1918,10 @@ LG.chart.sparkline = (el, values, opts) => {
     const fy = userFmt(o.y && o.y.format, (v) => fullNum.format(v));
     const ys = all.map((p) => p[1]);
     const top = 10, bottom = 24;
-    const ax = valueAxis(arrMin(ys), arrMax(ys), H - top - bottom, userFmt(o.y && o.y.format, null));
+    // y.min / y.max: the axis covers at least this range (e.g. 0–100 for a percentage), and
+    // still widens to data outside it, so nothing is clipped. Non-finite values are ignored.
+    const yMin = fin(o.y && o.y.min) ? o.y.min : Infinity, yMax = fin(o.y && o.y.max) ? o.y.max : -Infinity;
+    const ax = valueAxis(Math.min(arrMin(ys), yMin), Math.max(arrMax(ys), yMax), H - top - bottom, userFmt(o.y && o.y.format, null));
     const y = C.scale([ax.lo, ax.hi], [H - bottom, top]);
     const left = arrMax(ax.labels.map((t) => t.length)) * CH + 12;
 

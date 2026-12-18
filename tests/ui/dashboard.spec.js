@@ -77,3 +77,15 @@ test("GPU card draws a line when gpu_pct is a number", async ({ page, server }) 
   await expect(gpuCard(page).locator(".sa-chart svg")).toBeVisible({ timeout: 4000 });
   await expect(gpuCard(page).getByText("GPU usage isn't available on this machine")).toHaveCount(0);
 });
+
+test("percentage graphs keep a 0-100 % axis however quiet the machine is", async ({ page, server }) => {
+  // A nearly idle machine: a 3 % blip must stay a small bump, not fill the chart.
+  await rewriteStats(page, { cpu_pct: 3, gpu_pct: 3 });
+  await login(page, server);
+  for (const name of ["CPU", "Memory", "GPU"]) {
+    const card = page.locator(".sa-chart-card").filter({ has: page.getByRole("heading", { name, level: 2 }) });
+    const ticks = card.locator(".lg-chart-ytick");
+    await expect(ticks.first()).toHaveText("0%", { timeout: 4000 });
+    await expect(ticks.last()).toHaveText("100%");
+  }
+});

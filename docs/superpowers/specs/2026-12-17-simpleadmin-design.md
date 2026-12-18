@@ -111,7 +111,7 @@ src/
   ps/NN-*.ps1    Windows backend
   cs/NN-*.cs     C# for the Windows backend, compiled at run time with Add-Type (see below)
 vendor/
-  lada-glass/2.5.0/   Låda Glass, copied from tools/design
+  lada-glass/2.6.0/   Låda Glass, copied from tools/design
   xterm-<version>/    xterm.js + fit add-on (terminal emulator in the browser)
 build.py         stdlib only; embeds ui + vendor + VERSION into the server templates
 dist/

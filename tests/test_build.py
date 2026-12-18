@@ -54,7 +54,7 @@ class BuildTests(unittest.TestCase):
     def test_assets_include_index_and_vendor(self) -> None:
         assets = load_built_python().ASSETS
         self.assertEqual(assets["/"][0], "text/html; charset=utf-8")
-        self.assertIn("/assets/vendor/lada-glass/2.5.0/lada-glass.css", assets)
+        self.assertIn("/assets/vendor/lada-glass/2.6.0/lada-glass.css", assets)
         self.assertIsInstance(assets["/"][1], bytes)
 
     def test_powershell_here_string_guard(self) -> None:

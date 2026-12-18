@@ -163,7 +163,7 @@ export function mountDashboard(page, { system, stats }) {
     tiles.disk.set(fullest ? fullest.p : null, fullest ? `${bytes(fullest.d.used)} of ${bytes(fullest.d.total)} on ${fullest.d.mount}` : "No disks found");
 
     // charts
-    const y = { format: fmtPct };
+    const y = { format: fmtPct, min: 0, max: 100 };  // every graph is a percentage: a fixed 0–100 axis
     const x = { type: "time", format: fmtTime };
     ensureChart(charts.cpu, { label: "CPU busy, percent", area: true, x, y, series: [] });
     ensureChart(charts.mem, { label: "Memory used, percent", area: true, x, y, series: [] });

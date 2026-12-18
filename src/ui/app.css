@@ -18,15 +18,15 @@ body { min-height: 100dvh; }
 .sa-i { display: inline-block; flex: none; width: 16px; height: 16px; background-color: currentColor; vertical-align: -3px;
         -webkit-mask: var(--sa-icon) center / contain no-repeat; mask: var(--sa-icon) center / contain no-repeat; }
 .sa-i-l { width: 22px; height: 22px; }
-.sa-i-overview { --sa-icon: url("vendor/lada-glass/2.5.0/icons/overview.svg"); }
-.sa-i-folder { --sa-icon: url("vendor/lada-glass/2.5.0/icons/folder.svg"); }
-.sa-i-activity { --sa-icon: url("vendor/lada-glass/2.5.0/icons/activity.svg"); }
-.sa-i-terminal { --sa-icon: url("vendor/lada-glass/2.5.0/icons/terminal.svg"); }
-.sa-i-file { --sa-icon: url("vendor/lada-glass/2.5.0/icons/file.svg"); }
-.sa-i-download { --sa-icon: url("vendor/lada-glass/2.5.0/icons/download.svg"); }
-.sa-i-alert { --sa-icon: url("vendor/lada-glass/2.5.0/icons/alert.svg"); }
-.sa-i-clock { --sa-icon: url("vendor/lada-glass/2.5.0/icons/clock.svg"); }
-.sa-i-box { --sa-icon: url("vendor/lada-glass/2.5.0/icons/box.svg"); }
+.sa-i-overview { --sa-icon: url("vendor/lada-glass/2.6.0/icons/overview.svg"); }
+.sa-i-folder { --sa-icon: url("vendor/lada-glass/2.6.0/icons/folder.svg"); }
+.sa-i-activity { --sa-icon: url("vendor/lada-glass/2.6.0/icons/activity.svg"); }
+.sa-i-terminal { --sa-icon: url("vendor/lada-glass/2.6.0/icons/terminal.svg"); }
+.sa-i-file { --sa-icon: url("vendor/lada-glass/2.6.0/icons/file.svg"); }
+.sa-i-download { --sa-icon: url("vendor/lada-glass/2.6.0/icons/download.svg"); }
+.sa-i-alert { --sa-icon: url("vendor/lada-glass/2.6.0/icons/alert.svg"); }
+.sa-i-clock { --sa-icon: url("vendor/lada-glass/2.6.0/icons/clock.svg"); }
+.sa-i-box { --sa-icon: url("vendor/lada-glass/2.6.0/icons/box.svg"); }
 .sa-i-power { --sa-icon: url("icons/power.svg"); }
 .sa-i-cpu { --sa-icon: url("icons/cpu.svg"); }
 .sa-i-memory { --sa-icon: url("icons/memory.svg"); }

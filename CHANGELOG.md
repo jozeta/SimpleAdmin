@@ -10,6 +10,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Turning the dashboard off in `FEATURES` now works: the app opens on the first section left (or says that every section is off) and the server refuses `/api/stats` and `/ws/stats` with `403 feature_off`.
 - `PORT` must be between 1 and 65535 (0 used to pick a random port the console didn't show).
 - Dashboard: the Disks graph is replaced by a GPU graph (busiest GPU, % busy over 5 minutes) with an empty state where GPU usage can't be read; the Fullest disk tile stays. The stats frame gains `gpu_pct`.
+- The CPU, memory and GPU graphs keep a fixed 0–100 % scale, so a small blip on a quiet machine stays small (Låda Glass 2.6.0).
 - Hardening: a request body must arrive within 15 s, an unread request body closes the connection instead of being read as the next request, and a refused request no longer resets the idle timer.
 
 ## 0.1.0 (2026-12-17)
