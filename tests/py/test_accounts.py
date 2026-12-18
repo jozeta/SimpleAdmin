@@ -73,3 +73,221 @@ class CurrentUserTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SUDO_USER": ""}), mock.patch("pwd.getpwuid") as pw:
             pw.return_value.pw_name = "bob"
             self.assertEqual(sa.current_user_names(), {"bob"})
+
+
+def mkuser(name, groups=(), locked=False, uid=1000):
+    admin = any(g in ("sudo", "admin", "wheel") for g in groups)
+    return sa.User(name, "", uid, list(groups), locked, admin, False, False)
+
+
+class FakeBackend:
+    def __init__(self, users=(), groups=(), secure=(), fail=None):
+        self.users = list(users)
+        self.groups = [sa.Group(g, 100 + i, [], g in ("sudo", "wheel", "admin"), False)
+                       for i, g in enumerate(groups)]
+        for u in self.users:
+            for g in u.groups:
+                for grp in self.groups:
+                    if grp.name == g:
+                        grp.members.append(u.name)
+        self.secure = set(secure)
+        self.fail = fail
+        self.calls = []
+
+    def _rec(self, *call):
+        self.calls.append(call)
+        if self.fail == call[0]:
+            raise sa.AccountError(502, "system_refused", "tool failed")
+
+    def list_users(self):
+        return list(self.users)
+
+    def list_groups(self):
+        return list(self.groups)
+
+    def create_user(self, name, full_name, password):
+        self._rec("create_user", name, full_name)
+
+    def delete_user(self, name, keep_home):
+        self._rec("delete_user", name, keep_home)
+
+    def add_to_group(self, name, group):
+        self._rec("add_to_group", name, group)
+
+    def remove_from_group(self, name, group):
+        self._rec("remove_from_group", name, group)
+
+    def set_password(self, name, password):
+        self._rec("set_password", name)
+
+    def lock(self, name):
+        self._rec("lock", name)
+
+    def unlock(self, name):
+        self._rec("unlock", name)
+
+    def end_sessions(self, name):
+        self._rec("end_sessions", name)
+
+    def has_secure_token(self, name):
+        return name in self.secure
+
+    def filevault_on(self):
+        return False
+
+
+def accounts(backend, platform="linux", current=("me",)):
+    return sa.Accounts(backend, platform=platform, current=set(current))
+
+
+def refused(case, status, code, fn, *a, **kw):
+    with case.assertRaises(sa.AccountError) as cm:
+        fn(*a, **kw)
+    case.assertEqual((cm.exception.status, cm.exception.code), (status, code))
+    return cm.exception
+
+
+class AccountsTests(unittest.TestCase):
+    def setUp(self):
+        self.be = FakeBackend(
+            [mkuser("me", ["sudo"]), mkuser("bob", ["staff"]), mkuser("carl", ["sudo"])],
+            ["sudo", "staff", "wheel"])
+        self.acc = accounts(self.be)
+
+    def calls(self, name):
+        return [c for c in self.be.calls if c[0] == name]
+
+    def test_snapshot(self):
+        snap = self.acc.snapshot()
+        self.assertEqual([u["name"] for u in snap["users"]], ["me", "bob", "carl"])
+        self.assertTrue(snap["users"][0]["current"])
+        self.assertFalse(snap["users"][1]["current"])
+        self.assertEqual([g["name"] for g in snap["groups"]], ["sudo", "staff", "wheel"])
+
+    def test_filevault_passthrough(self):
+        self.assertFalse(self.acc.filevault_on())
+
+    def test_unknown_user_is_404(self):
+        refused(self, 404, "no_such_user", self.acc.reset_password, "ghost", "pw")
+        refused(self, 404, "no_such_user", self.acc.set_locked, "ghost", True, False)
+        refused(self, 404, "no_such_user", self.acc.delete, "ghost", False)
+        refused(self, 404, "no_such_user", self.acc.change_groups, "ghost", [], [])
+
+    def test_unknown_group_is_400(self):
+        refused(self, 400, "bad_request", self.acc.change_groups, "bob", ["nope"], [])
+        refused(self, 400, "bad_request", self.acc.change_groups, "bob", [], ["nope"])
+        refused(self, 400, "bad_request", self.acc.create, "dan", "", "pw", ["nope"])
+        self.assertEqual(self.calls("create_user"), [])
+
+    def test_inputs_validated_before_backend(self):
+        refused(self, 400, "bad_request", self.acc.create, "Bad", "", "pw", [])
+        refused(self, 400, "bad_request", self.acc.create, "dan", "a:b", "pw", [])
+        refused(self, 400, "bad_request", self.acc.create, "dan", "", "", [])
+        refused(self, 400, "bad_request", self.acc.reset_password, "bob", "a\nb")
+        self.assertEqual(self.be.calls, [])
+
+    def test_create_refuses_existing_user(self):
+        refused(self, 409, "exists", self.acc.create, "bob", "", "pw", [])
+        self.assertEqual(self.be.calls, [])
+
+    def test_create_refuses_name_of_existing_group(self):
+        refused(self, 409, "exists", self.acc.create, "staff", "", "pw", [])
+        self.assertEqual(self.be.calls, [])
+
+    def test_create_calls_in_order(self):
+        self.acc.create("dan", "Dan", "pw", ["staff", "sudo"])
+        self.assertEqual(self.be.calls, [
+            ("create_user", "dan", "Dan"), ("add_to_group", "dan", "staff"),
+            ("add_to_group", "dan", "sudo")])
+
+    def test_create_rolls_back_on_password_failure(self):
+        self.be.fail = "create_user"
+        e = refused(self, 502, "system_refused", self.acc.create, "dan", "", "pw", ["staff"])
+        self.assertEqual(e.message, "tool failed")
+        self.assertIn(("delete_user", "dan", False), self.be.calls)
+
+    def test_create_rolls_back_on_group_failure(self):
+        self.be.fail = "add_to_group"
+        refused(self, 502, "system_refused", self.acc.create, "dan", "", "pw", ["staff"])
+        self.assertEqual(self.be.calls[-1], ("delete_user", "dan", False))
+
+    def test_rollback_failure_does_not_mask_original(self):
+        class B(FakeBackend):
+            def delete_user(self, name, keep_home):
+                raise sa.AccountError(502, "system_refused", "rollback broke")
+            def add_to_group(self, name, group):
+                raise sa.AccountError(502, "system_refused", "group broke")
+        acc = accounts(B([mkuser("me")], ["staff"]))
+        e = refused(self, 502, "system_refused", acc.create, "dan", "", "pw", ["staff"])
+        self.assertEqual(e.message, "group broke")
+
+    def test_current_user_cannot_be_locked_or_deleted(self):
+        refused(self, 409, "is_current_user", self.acc.set_locked, "me", True, False)
+        refused(self, 409, "is_current_user", self.acc.delete, "me", False)
+        acc = accounts(self.be, current=("someone", "bob"))
+        refused(self, 409, "is_current_user", acc.delete, "bob", False)
+        self.assertEqual(self.calls("lock"), [])
+        self.assertEqual(self.calls("delete_user"), [])
+
+    def test_unlocking_current_user_is_allowed(self):
+        self.acc.set_locked("me", False, False)
+        self.assertEqual(self.calls("unlock"), [("unlock", "me")])
+
+    def test_two_admins_allow_lock_delete_remove(self):
+        acc = accounts(self.be, current=("nobody",))
+        acc.set_locked("carl", True, False)
+        acc.delete("carl", True)
+        acc.change_groups("carl", [], ["sudo"])
+        self.assertEqual(len(self.be.calls), 3)
+
+    def test_last_admin_cannot_be_locked_deleted_or_removed(self):
+        be = FakeBackend([mkuser("me", ["sudo"]), mkuser("carl", ["sudo"], locked=True),
+                          mkuser("bob")], ["sudo"])
+        acc = accounts(be, current=("bob",))
+        refused(self, 409, "last_admin", acc.set_locked, "me", True, False)
+        refused(self, 409, "last_admin", acc.delete, "me", False)
+        refused(self, 409, "last_admin", acc.change_groups, "me", [], ["sudo"])
+        self.assertEqual(be.calls, [])
+
+    def test_root_does_not_count_as_admin(self):
+        be = FakeBackend([mkuser("root", ["sudo"], uid=0), mkuser("me", ["sudo"])], ["sudo"])
+        acc = accounts(be, current=("bob",))
+        refused(self, 409, "last_admin", acc.delete, "me", False)
+
+    def test_unknown_lock_state_counts_as_enabled(self):
+        be = FakeBackend([mkuser("a", ["sudo"], locked=None), mkuser("b", ["sudo"])], ["sudo"])
+        accounts(be, current=("x",)).delete("a", False)
+
+    def test_no_admins_at_all_is_not_blocked(self):
+        be = FakeBackend([mkuser("bob", ["staff"])], ["staff"])
+        accounts(be, current=("x",)).delete("bob", False)
+
+    def test_macos_uses_admin_group_only(self):
+        be = FakeBackend([mkuser("a", ["sudo"]), mkuser("me2", ["admin"])], ["sudo", "admin"])
+        acc = accounts(be, platform="darwin", current=("x",))
+        refused(self, 409, "last_admin", acc.delete, "me2", False)
+        acc.delete("a", False)
+
+    def test_change_groups_calls_backend(self):
+        self.acc.change_groups("bob", ["sudo"], ["staff"])
+        self.assertEqual(self.be.calls, [("add_to_group", "bob", "sudo"),
+                                         ("remove_from_group", "bob", "staff")])
+
+    def test_reset_password(self):
+        self.acc.reset_password("bob", "pw")
+        self.assertEqual(self.be.calls, [("set_password", "bob")])
+
+    def test_reset_refused_for_secure_token_holder(self):
+        self.be.secure.add("bob")
+        refused(self, 409, "has_secure_token", self.acc.reset_password, "bob", "pw")
+        self.assertEqual(self.be.calls, [])
+
+    def test_lock_ends_sessions_only_when_asked(self):
+        self.acc.set_locked("bob", True, False)
+        self.assertEqual(self.be.calls, [("lock", "bob")])
+        self.acc.set_locked("bob", True, True)
+        self.assertEqual(self.be.calls[-2:], [("lock", "bob"), ("end_sessions", "bob")])
+
+    def test_unlock_never_ends_sessions(self):
+        self.acc.set_locked("bob", False, True)
+        self.assertEqual(self.be.calls, [("unlock", "bob")])

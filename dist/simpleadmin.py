@@ -7431,6 +7431,7 @@ def system_info(settings, ips=None, hostname=None):
 import os
 import pwd
 import re
+import sys
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -7521,6 +7522,125 @@ def current_user_names() -> Set[str]:
     if sudo_user:
         names.add(sudo_user)
     return names
+
+
+class Accounts:
+    """Safeguards and roll-back in front of a per-OS account backend."""
+
+    def __init__(self, backend, platform: str = sys.platform,
+                 current: Optional[Set[str]] = None):
+        self.backend = backend
+        self.admin_groups = ADMIN_GROUPS["darwin" if platform == "darwin" else "linux"]
+        self.current = set(current) if current is not None else current_user_names()
+
+    def filevault_on(self) -> bool:
+        return self.backend.filevault_on()
+
+    def snapshot(self) -> dict:
+        users = self.backend.list_users()
+        for u in users:
+            u.current = u.name in self.current
+        return {"users": [u.to_json() for u in users],
+                "groups": [g.to_json() for g in self.backend.list_groups()]}
+
+    # -- helpers ---------------------------------------------------------
+    def _user(self, name):
+        validate_name(name)
+        for u in self.backend.list_users():
+            if u.name == name:
+                return u
+        raise AccountError(404, "no_such_user", "There is no user with that name.")
+
+    def _groups(self, names) -> List[str]:
+        if not isinstance(names, (list, tuple)):
+            raise AccountError(400, "bad_request", "The groups must be a list.")
+        known = {g.name for g in self.backend.list_groups()}
+        for g in names:
+            if not isinstance(g, str) or g not in known:
+                raise AccountError(400, "bad_request", "That group does not exist.")
+        return list(names)
+
+    def _last_admin(self, name, group: Optional[str] = None) -> bool:
+        """True if taking `name` out of the admin groups (or just `group`) leaves one empty."""
+        users = {u.name: u for u in self.backend.list_users()}
+
+        def enabled(g):
+            return {m for m in g.members if m != "root"
+                    and getattr(users.get(m), "locked", None) is not True}
+
+        for g in self.backend.list_groups():
+            if g.name not in self.admin_groups or (group is not None and g.name != group):
+                continue
+            now = enabled(g)
+            if name in now and len(now) == 1:
+                return True
+        return False
+
+    def _guard_current(self, name):
+        if name in self.current:
+            raise AccountError(409, "is_current_user",
+                               "You cannot lock or delete the account you are signed in with.")
+
+    def _guard_last_admin(self, name, group=None):
+        if self._last_admin(name, group):
+            raise AccountError(409, "last_admin",
+                               "That would leave the computer without an enabled administrator.")
+
+    # -- actions ---------------------------------------------------------
+    def create(self, name, full_name, password, groups):
+        validate_name(name)
+        validate_full_name(full_name)
+        validate_password(password)
+        groups = self._groups(groups)
+        if any(u.name == name for u in self.backend.list_users()) or \
+                any(g.name == name for g in self.backend.list_groups()):
+            raise AccountError(409, "exists", "A user or group with that name already exists.")
+        try:
+            self.backend.create_user(name, full_name, password)
+            for g in groups:
+                self.backend.add_to_group(name, g)
+        except AccountError:
+            try:
+                self.backend.delete_user(name, keep_home=False)
+            except AccountError:
+                pass
+            raise
+
+    def change_groups(self, name, add, remove):
+        self._user(name)
+        add, remove = self._groups(add), self._groups(remove)
+        for g in remove:
+            self._guard_last_admin(name, g)
+        for g in add:
+            self.backend.add_to_group(name, g)
+        for g in remove:
+            self.backend.remove_from_group(name, g)
+
+    def reset_password(self, name, password):
+        self._user(name)
+        validate_password(password)
+        if self.backend.has_secure_token(name):
+            raise AccountError(
+                409, "has_secure_token",
+                "This account can unlock FileVault, so its password cannot be reset here.")
+        self.backend.set_password(name, password)
+
+    def set_locked(self, name, locked, end_sessions):
+        self._user(name)
+        if locked:
+            self._guard_current(name)
+            self._guard_last_admin(name)
+            self.backend.lock(name)
+            if end_sessions:
+                self.backend.end_sessions(name)
+        else:
+            self.backend.unlock(name)
+
+    def delete(self, name, keep_home):
+        self._user(name)
+        self._guard_current(name)
+        self._guard_last_admin(name)
+        self.backend.delete_user(name, bool(keep_home))
 
 # WebSocket framing (RFC 6455): handshake key, server frames, reading masked client frames.
 import base64
