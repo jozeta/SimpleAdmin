@@ -26,7 +26,8 @@ SA_SERVER=ps python3 -m unittest tests.contract.test_api -v   # needs PowerShell
 - **Features:** an endpoint that belongs to a feature turned off in `FEATURES` gives
   `403 {"error": "feature_off", ...}` (after the session and `Origin` checks), and a WebSocket
   handshake to it is refused with `403` before the upgrade. In this version `GET /api/stats` and
-  `WS /ws/stats` belong to `dashboard`.
+  `WS /ws/stats` belong to `dashboard`, and `/api/users` and everything under `/api/users/` belong
+  to `users`.
 
 ## Allowed hosts
 
@@ -85,6 +86,12 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `GET /api/stats` | session; `dashboard` on | `{ts, cpu_pct, mem:{total, used}, disks:[{mount, total, used}], gpu_pct, idle_remaining_s}` |
 | `POST /api/keepalive` | session | `204` |
 | `POST /api/stop` | session | `202`; the process exits within 3 s, even with WebSockets open |
+| `GET /api/users` | session; `users` on | `{elevated, filevault, users[], groups[]}` (see "Users and groups") |
+| `POST /api/users` `{name, full_name, password, groups[]}` | session + origin + header; `users` on; elevated | `201 {user}` |
+| `POST /api/users/<name>/groups` `{add[], remove[]}` | as above | `200 {user}` |
+| `POST /api/users/<name>/password` `{password}` | as above | `204` |
+| `POST /api/users/<name>/lock` `{locked, end_sessions}` | as above | `204` |
+| `POST /api/users/<name>/delete` `{keep_home}` | as above | `204` |
 | `WS /ws/stats` | session + `Origin` at the handshake; `dashboard` on | A stats object (as `/api/stats`) every 2 s; closed with code 1008 within 1 s of the session ending (logout) |
 
 `gpu_pct` is the busiest GPU's busy percentage (0–100), or `null` when this machine's GPU usage
@@ -112,6 +119,59 @@ is the `FEATURES` setting (keys `dashboard`, `files`, `editor`, `processes`, `te
 `GET /api/*` without a session gives `401 not_logged_in`. A WebSocket handshake without a session or
 with a foreign `Origin` is refused before the upgrade: `401` without a session, `403` for a foreign
 `Origin`.
+
+## Users and groups
+
+Implemented by the Python server (macOS and Linux); the Windows server answers these paths with
+`501 not_supported` until its backend exists.
+
+`GET /api/users` works without administrator rights (listing is read-only):
+
+- `elevated`: the server runs as root.
+- `filevault`: FileVault is on (macOS; `false` elsewhere).
+- `users[]`: `{name, full_name, id, groups[], locked, admin, system, current}`. `locked` is `null`
+  when it can't be read without rights. `current` marks the account the server runs as (under
+  `sudo`, also the user who ran `sudo`).
+- `groups[]`: `{name, id, members[], admin, system, primary[]}`. `primary` lists the users whose
+  primary group this is; they can't be removed from it.
+
+`<name>` in a path must match `^[a-z_][a-z0-9_-]{0,31}$` and be an existing user; any other path
+under `/api/users/` gives `404 not_found`, and a `GET` on an action path `405`. Names outside that
+rule are listed but have no actions.
+
+Order of checks for every users route: network allow-list, `Host`, session (`401`), `Origin` and
+`X-SimpleAdmin` for a `POST` (`403 bad_origin`), the `users` feature (`403 feature_off`, `GET` and
+`POST`), then for a `POST` administrator rights (`403 not_elevated`, before anything about the
+body is read or checked), then, for the routes that carry a password (create and password), HTTPS
+(`403 needs_https`), then the body. Only a request that passes these resets the idle timer.
+
+Body rules (`400 bad_request` otherwise): `name`, `full_name` and `password` are strings;
+`groups`, `add` and `remove` are lists of strings naming existing groups; `locked`, `end_sessions`
+and `keep_home` are JSON booleans (`end_sessions` and `keep_home` default to `false`, `full_name`
+to `""`, the lists to `[]`). Strings must be encodable as UTF-8.
+
+- Password: 1–256 characters, no control characters, at most 512 bytes in UTF-8. With
+  `HTTPS = False` a password is only accepted from this machine (loopback).
+- Full name: at most 64 characters, no control characters, no `:` and no `,`.
+- Passwords never appear in a response, an error message or the console. Each change prints one
+  console line, for example `users: created alice`, `users: reset password for alice`,
+  `users: locked alice`.
+
+Error codes of these routes (all `{error, message}`):
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `not_elevated` | 403 | The server isn't running as administrator / root. |
+| `feature_off` | 403 | `users` is off in `FEATURES`. |
+| `needs_https` | 403 | A password was sent over plain HTTP from another machine. |
+| `bad_request` | 400 | Invalid name, full name, password, group or body field. |
+| `no_such_user` | 404 | `<name>` is not an existing user. |
+| `exists` | 409 | A user or group with that name already exists. |
+| `is_current_user` | 409 | Locking or deleting the account the server runs as. |
+| `last_admin` | 409 | It would leave no enabled administrator. |
+| `has_secure_token` | 409 | macOS: the user can unlock FileVault, so the password can't be reset here. |
+| `system_refused` | 502 | The system tool failed; `message` carries its own (password-free) text. |
+| `not_supported` | 501 | No users backend on this system. |
 
 ## Login back-off
 

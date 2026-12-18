@@ -4,6 +4,7 @@ import errno
 import ipaddress
 import json
 import math
+import os
 import re
 import signal
 import socket
@@ -40,6 +41,12 @@ BAD_HOST_TEXT = ("This address isn't allowed. Open one of the addresses SimpleAd
 # Paths that belong to one FEATURES switch; the rest are always on.
 FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard"}
 
+_USERS_ACTION_RE = re.compile(
+    r"^/api/users/([a-z_][a-z0-9_-]{0,31})/(groups|password|lock|delete)$")
+USERS_NOT_ELEVATED_TEXT = "Run SimpleAdmin as administrator / root to manage users."
+USERS_NEEDS_HTTPS_TEXT = "Passwords can only be sent over HTTPS."
+USERS_NOT_SUPPORTED_TEXT = "Managing users is not supported on this system."
+
 _print_lock = threading.Lock()
 
 
@@ -52,6 +59,99 @@ def say(line):
 def _printable(text, limit=200):
     """Request data made safe for one console line (no control characters)."""
     return "".join(ch if ch.isprintable() else "?" for ch in str(text)[:limit])
+
+
+def users_action(path):
+    """(name, action) for /api/users/<name>/<action>, or None for any other path."""
+    m = _USERS_ACTION_RE.fullmatch(path)
+    return (m.group(1), m.group(2)) if m else None
+
+
+def feature_for(path):
+    """The FEATURES key that switches this path off, or None if it is always on."""
+    if path == "/api/users" or path.startswith("/api/users/"):
+        return "users"
+    return FEATURE_PATHS.get(path)
+
+
+def needs_https(https, client):
+    """True if a password must not be sent: plain HTTP from anywhere but this machine."""
+    if https:
+        return False
+    try:
+        return not normalize_ip(client).is_loopback
+    except ValueError:
+        return True
+
+
+def make_accounts(platform=None):
+    """The account service for this OS, or None where there is no backend yet."""
+    platform = sys.platform if platform is None else platform
+    if platform == "darwin":
+        return Accounts(MacBackend(), platform="darwin")
+    if platform.startswith("linux"):
+        return Accounts(LinuxBackend(), platform="linux")
+    return None
+
+
+def _body_str(body, key, default=None):
+    value = body.get(key, default)
+    if not isinstance(value, str):
+        raise AccountError(400, "bad_request", "%s must be text." % key)
+    try:
+        value.encode("utf-8")  # a lone surrogate cannot be written to any system tool
+    except UnicodeEncodeError:
+        raise AccountError(400, "bad_request", "%s has characters that can't be used." % key) \
+            from None
+    return value
+
+
+def _body_list(body, key):
+    value = body.get(key, [])
+    if not isinstance(value, list):
+        raise AccountError(400, "bad_request", "%s must be a list." % key)
+    for item in value:
+        _body_str({key: item}, key)
+    return value
+
+
+def _body_bool(body, key, default=None):
+    value = body.get(key, default)
+    if not isinstance(value, bool):
+        raise AccountError(400, "bad_request", "%s must be true or false." % key)
+    return value
+
+
+def apply_users_change(accounts, name, action, body, log=say):
+    """Check the body's types, make one change and log one console line (never a password).
+
+    `action` is "create" or one of the /api/users/<name>/ actions. Raises AccountError.
+    """
+    if not isinstance(body, dict):
+        raise AccountError(400, "bad_request", "Send a JSON object.")
+    if action == "create":
+        name = _body_str(body, "name")
+        full_name = _body_str(body, "full_name", "")
+        password = _body_str(body, "password")
+        groups = _body_list(body, "groups")
+        accounts.create(name, full_name, password, groups)
+        line = "users: created %s" % name
+    elif action == "groups":
+        add, remove = _body_list(body, "add"), _body_list(body, "remove")
+        accounts.change_groups(name, add, remove)
+        line = "users: changed groups of %s" % name
+    elif action == "password":
+        accounts.reset_password(name, _body_str(body, "password"))
+        line = "users: reset password for %s" % name
+    elif action == "lock":
+        locked = _body_bool(body, "locked")
+        end_sessions = _body_bool(body, "end_sessions", False)
+        accounts.set_locked(name, locked, end_sessions)
+        line = "users: %s %s" % ("locked" if locked else "unlocked", name)
+    else:
+        accounts.delete(name, _body_bool(body, "keep_home", False))
+        line = "users: deleted %s" % name
+    log(line)
 
 
 class IdleTracker:
@@ -470,6 +570,12 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/api/stop"): self._api_stop,
             ("GET", "/ws/stats"): self._ws_stats,
         }
+        action = users_action(path)
+        if path == "/api/users":
+            routes[("GET", path)] = self._api_users
+            routes[("POST", path)] = self._api_users_create
+        elif action is not None:
+            routes[("POST", path)] = self._api_users_action
         handler = routes.get((method, path))
         if handler is None:
             if any(p == path for _, p in routes):
@@ -491,12 +597,32 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self._feature_on(path):
             return
+        if feature_for(path) == "users" and not self._users_gate(method, path):
+            return
         self.server.idle.touch()  # only requests that pass every check count as activity
         handler(token)
 
+    def _users_gate(self, method, path):
+        """The checks every users route passes before its body is read; False once answered."""
+        accounts = self.server.get_accounts()
+        if accounts is None:
+            self._error(501, "not_supported", USERS_NOT_SUPPORTED_TEXT)
+            return False
+        if method != "POST":
+            return True
+        if not self.server.is_elevated():
+            self._error(403, "not_elevated", USERS_NOT_ELEVATED_TEXT)
+            return False
+        carries_password = path == "/api/users" or path.endswith("/password")
+        if carries_password and needs_https(self.server.scheme == "https",
+                                            self.client_address[0]):
+            self._error(403, "needs_https", USERS_NEEDS_HTTPS_TEXT)
+            return False
+        return True
+
     def _feature_on(self, path):
         """False, after answering 403 feature_off, if FEATURES turns this path's feature off."""
-        feature = FEATURE_PATHS.get(path)
+        feature = feature_for(path)
         if feature is None or self.server.settings.features.get(feature, True):
             return True
         self._error(403, "feature_off", FEATURE_OFF_TEXT)
@@ -544,6 +670,39 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_stats(self, token):
         self._json(200, self._stats())
+
+    def _api_users(self, token):
+        accounts = self.server.get_accounts()
+        body = accounts.snapshot()
+        self._json(200, {"elevated": self.server.is_elevated(),
+                         "filevault": accounts.filevault_on(), **body})
+
+    def _users_change(self, name, action):
+        accounts = self.server.get_accounts()
+        body = self._read_json()
+        try:
+            apply_users_change(accounts, name, action, body)
+            user = None
+            if action in ("create", "groups"):
+                wanted = body["name"] if action == "create" else name
+                user = next((u for u in accounts.snapshot()["users"] if u["name"] == wanted),
+                            None)
+        except AccountError as exc:
+            self._error(exc.status, exc.code, exc.message)
+            return
+        if action == "create":
+            self._json(201, {"user": user})
+        elif action == "groups":
+            self._json(200, {"user": user})
+        else:
+            self._respond(204)
+
+    def _api_users_create(self, token):
+        self._users_change(None, "create")
+
+    def _api_users_action(self, token):
+        name, action = users_action(self._path())
+        self._users_change(name, action)
 
     def _api_keepalive(self, token):
         self._respond(204)
@@ -639,10 +798,16 @@ class Server(ThreadingHTTPServer):
     # (a browser opens several at once); MAX_CONNECTIONS still limits how many are served.
     request_queue_size = 128
 
-    def __init__(self, settings, ssl_context, idle, host_names, host_ips, hostname, ips):
+    def __init__(self, settings, ssl_context, idle, host_names, host_ips, hostname, ips,
+                 accounts_factory=None, euid=os.geteuid):
         """host_names and host_ips are the names given to the certificate; ips and hostname
         are the start-up values reused by /api/system and the console."""
         self.settings = settings
+        self._accounts_factory = accounts_factory or make_accounts
+        self._accounts = None
+        self._accounts_made = False
+        self._accounts_lock = threading.Lock()
+        self._euid = euid
         self.ssl_context = ssl_context
         self.scheme = "https" if ssl_context else "http"
         self.idle = idle
@@ -679,6 +844,17 @@ class Server(ThreadingHTTPServer):
             body = self._sampler.sample_base()
         body["gpu_pct"] = gpu
         return body
+
+    def get_accounts(self):
+        """The account service, made once on first use; None where there is no backend."""
+        with self._accounts_lock:
+            if not self._accounts_made:
+                self._accounts = self._accounts_factory()
+                self._accounts_made = True
+            return self._accounts
+
+    def is_elevated(self):
+        return self._euid() == 0
 
     def request_stop(self):
         self.stop_requested.set()

@@ -149,5 +149,110 @@ class CachedSystemInfoTests(unittest.TestCase):
         self.assertEqual(body["hostname"], "cached-host")
 
 
+class FakeAccounts:
+    def __init__(self):
+        self.calls = []
+
+    def create(self, *a):
+        self.calls.append(("create",) + a)
+
+    def change_groups(self, *a):
+        self.calls.append(("groups",) + a)
+
+    def reset_password(self, *a):
+        self.calls.append(("password",) + a)
+
+    def set_locked(self, *a):
+        self.calls.append(("lock",) + a)
+
+    def delete(self, *a):
+        self.calls.append(("delete",) + a)
+
+
+class UsersRouteTests(unittest.TestCase):
+    def test_users_route_matches_actions(self):
+        for action in ("groups", "password", "lock", "delete"):
+            self.assertEqual(sa.users_action("/api/users/alice/" + action), ("alice", action))
+        self.assertEqual(sa.users_action("/api/users/_svc-1/lock"), ("_svc-1", "lock"))
+        for bad in ("/api/users/Alice/lock", "/api/users/alice/other", "/api/users/alice/",
+                    "/api/users//lock", "/api/users/alice", "/api/users/alice/lock/x",
+                    "/api/users/1abc/lock", "/api/users/" + "a" * 33 + "/lock",
+                    "/api/users/alice/lock\n"):
+            self.assertIsNone(sa.users_action(bad), bad)
+
+    def test_users_paths_belong_to_the_users_feature(self):
+        for path in ("/api/users", "/api/users/alice/lock", "/api/users/x"):
+            self.assertEqual(sa.feature_for(path), "users")
+        self.assertEqual(sa.feature_for("/api/stats"), "dashboard")
+        self.assertIsNone(sa.feature_for("/api/system"))
+        self.assertIsNone(sa.feature_for("/api/usersx"))
+
+    def test_password_needs_https_unless_loopback(self):
+        self.assertTrue(sa.needs_https(https=False, client="192.168.1.5"))
+        self.assertFalse(sa.needs_https(https=False, client="127.0.0.1"))
+        self.assertFalse(sa.needs_https(https=False, client="::1"))
+        self.assertFalse(sa.needs_https(https=False, client="::ffff:127.0.0.1"))
+        self.assertFalse(sa.needs_https(https=True, client="192.168.1.5"))
+        self.assertTrue(sa.needs_https(https=False, client="not an address"))
+
+    def test_make_accounts_picks_backend_by_platform(self):
+        self.assertIsInstance(sa.make_accounts("darwin").backend, sa.MacBackend)
+        self.assertIsInstance(sa.make_accounts("linux").backend, sa.LinuxBackend)
+        self.assertNotIsInstance(sa.make_accounts("linux").backend, sa.MacBackend)
+        self.assertIsNone(sa.make_accounts("win32"))
+
+    def test_change_logs_one_console_line_without_password(self):
+        lines, acc = [], FakeAccounts()
+        secret = "hunter2-Secret"
+        sa.apply_users_change(acc, None, "create", {"name": "alice", "full_name": "Alice A",
+                                                    "password": secret, "groups": ["sudo"]},
+                              lines.append)
+        sa.apply_users_change(acc, "alice", "password", {"password": secret}, lines.append)
+        sa.apply_users_change(acc, "alice", "lock", {"locked": True}, lines.append)
+        sa.apply_users_change(acc, "alice", "lock", {"locked": False}, lines.append)
+        sa.apply_users_change(acc, "alice", "groups", {"add": ["a"], "remove": []}, lines.append)
+        sa.apply_users_change(acc, "alice", "delete", {"keep_home": True}, lines.append)
+        self.assertEqual(lines, ["users: created alice", "users: reset password for alice",
+                                 "users: locked alice", "users: unlocked alice",
+                                 "users: changed groups of alice", "users: deleted alice"])
+        self.assertNotIn(secret, " ".join(lines))
+        self.assertEqual(acc.calls[0], ("create", "alice", "Alice A", secret, ["sudo"]))
+        self.assertEqual(acc.calls[2], ("lock", "alice", True, False))
+        self.assertEqual(acc.calls[5], ("delete", "alice", True))
+
+    def test_failed_change_logs_nothing(self):
+        class Refuse(FakeAccounts):
+            def delete(self, *a):
+                raise sa.AccountError(409, "last_admin", "no")
+        lines = []
+        with self.assertRaises(sa.AccountError):
+            sa.apply_users_change(Refuse(), "alice", "delete", {}, lines.append)
+        self.assertEqual(lines, [])
+
+    def test_body_types_are_checked(self):
+        acc, lines = FakeAccounts(), []
+        bad = [
+            ("create", None, "x"), ("create", None, []),
+            ("create", None, {"name": 1, "password": "p"}),
+            ("create", None, {"name": "a", "password": 5}),
+            ("create", None, {"name": "a", "password": "p", "full_name": 3}),
+            ("create", None, {"name": "a", "password": "p", "groups": "sudo"}),
+            ("create", None, {"name": "a", "password": "p", "groups": [1]}),
+            ("create", None, {"name": "a", "password": "\ud800"}),
+            ("create", None, {"name": "a", "password": "p", "groups": ["\ud800"]}),
+            ("password", "a", {}), ("password", "a", {"password": None}),
+            ("groups", "a", {"add": "x"}), ("groups", "a", {"remove": [None]}),
+            ("lock", "a", {}), ("lock", "a", {"locked": 1}),
+            ("lock", "a", {"locked": True, "end_sessions": "yes"}),
+            ("delete", "a", {"keep_home": 1}), ("delete", "a", {"keep_home": "true"}),
+        ]
+        for kind, name, body in bad:
+            with self.assertRaises(sa.AccountError) as cm:
+                sa.apply_users_change(acc, name, kind, body, lines.append)
+            self.assertEqual((cm.exception.status, cm.exception.code), (400, "bad_request"),
+                             (kind, body))
+        self.assertEqual((acc.calls, lines), ([], []))
+
+
 if __name__ == "__main__":
     unittest.main()

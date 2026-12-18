@@ -4,6 +4,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+- Users and groups API (macOS and Linux): `GET /api/users` lists users and groups; `POST /api/users` and `/api/users/<name>/{groups,password,lock,delete}` change them. Changes need root (`403 not_elevated`), passwords need HTTPS unless from this machine, and `FEATURES["users"]` turns it all off.
 - Design for version 1.0 agreed: see docs/superpowers/specs/2026-12-17-simpleadmin-design.md.
 - Build pipeline: `build.py` assembles `dist/simpleadmin.py` and `dist/simpleadmin.ps1` from `src/` and the vendored Låda Glass 2.5.0; `--check` for CI.
 - Web app: login screen, sidebar (bottom bar on phones) with every section, and a live dashboard with CPU, memory and disk tiles and 5-minute graphs, a system card, an idle countdown with "Keep running", and a "Stop SimpleAdmin" button. Dark and light themes follow the system.

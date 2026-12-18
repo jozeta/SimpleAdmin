@@ -351,6 +351,74 @@ class DataTests(ContractCase):
         self.assertEqual(ws.status, 401)
 
 
+@unittest.skipIf(KIND == "ps", "Windows users backend not built yet (waiver in .claude-standards)")
+class UsersTests(ContractCase):
+    """Run unprivileged: they never create or change a real account."""
+
+    POSTS = (
+        ("/api/users", {"name": "sa-test-user", "full_name": "", "password": "x", "groups": []}),
+        ("/api/users/sa-test-user/groups", {"add": [], "remove": []}),
+        ("/api/users/sa-test-user/password", {"password": "x"}),
+        ("/api/users/sa-test-user/lock", {"locked": True}),
+        ("/api/users/sa-test-user/delete", {"keep_home": True}),
+    )
+
+    def test_users_list_shape(self):
+        _, client = self.logged_in()
+        resp = client.get("/api/users")
+        self.assertEqual(resp.status, 200)
+        body = resp.json()
+        self.assertIs(body["elevated"], False)
+        self.assertIsInstance(body["filevault"], bool)
+        self.assertIsInstance(body["users"], list)
+        self.assertIsInstance(body["groups"], list)
+        for user in body["users"]:
+            for key, kinds in (("name", str), ("full_name", str), ("id", int), ("groups", list),
+                               ("locked", (bool, type(None))), ("admin", bool),
+                               ("system", bool), ("current", bool)):
+                self.assertIsInstance(user[key], kinds, key)
+        for group in body["groups"]:
+            for key, kinds in (("name", str), ("id", int), ("members", list), ("admin", bool),
+                               ("system", bool), ("primary", list)):
+                self.assertIsInstance(group[key], kinds, key)
+        self.assertTrue(any(u["current"] for u in body["users"]), body["users"])
+
+    def test_users_changes_need_elevation(self):
+        _, client = self.logged_in()
+        for path, body in self.POSTS:
+            resp = client.post(path, body)
+            self.assertEqual((path, resp.status), (path, 403))
+            self.assertEqual(resp.json()["error"], "not_elevated", path)
+
+    def test_users_unknown_paths_and_methods(self):
+        _, client = self.logged_in()
+        for path in ("/api/users/Alice/lock", "/api/users/alice/other", "/api/users/alice"):
+            self.assertEqual(client.post(path, {}).status, 404, path)
+        self.assertEqual(client.get("/api/users/alice/lock").status, 405)
+
+    def test_users_feature_off(self):
+        _, client = self.logged_in(FEATURES={"users": False})
+        resp = client.get("/api/users")
+        self.assertEqual(resp.status, 403)
+        self.assertEqual(resp.json()["error"], "feature_off")
+        for path, body in self.POSTS:
+            resp = client.post(path, body)
+            self.assertEqual((path, resp.status), (path, 403))
+            self.assertEqual(resp.json()["error"], "feature_off", path)
+
+    def test_users_need_session(self):
+        client = self.start().client()
+        self.assertEqual(client.get("/api/users").status, 401)
+
+    def test_users_need_origin_and_header(self):
+        _, client = self.logged_in()
+        for path, body in self.POSTS:
+            for kw in ({"xsa": False}, {"origin": None}):
+                resp = client.post(path, body, **kw)
+                self.assertEqual((path, resp.status), (path, 403))
+                self.assertEqual(resp.json()["error"], "bad_origin", path)
+
+
 class HostTests(ContractCase):
     def test_foreign_host_403(self):
         running = self.start()
