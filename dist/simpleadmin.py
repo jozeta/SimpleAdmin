@@ -8597,6 +8597,12 @@ import signal
 
 _PROMPT_RE = re.compile(r"(?i)password[^\n]*[:?]\s*$")
 _FAILURE_RE = re.compile(r"(?im)\b(error|failed|failure|not authorized|denied|refused)\b")
+# sysadminctl can exit 0 after a password change failed; these are its own failure messages.
+# Its other log lines ("Failed to update keychain password", "### MKBDeviceSetGracePeriod error")
+# come after a change that worked, so they are not failures.
+_PASSWORD_FAILED_RE = re.compile(
+    r"(?im)(\bFailed\.|### Error:|password error|Incorrect password|Failed to authenticate"
+    r"|Password is required|can not be empty|not authorized|not permitted)")
 _MAC_SYSTEM_UID = 500
 _MAX_PROMPTS = 2  # password and its verification; anything more is not ours to answer
 
@@ -8710,8 +8716,8 @@ class MacBackend(LinuxBackend):
         self.prompt_runner = prompt_runner
 
     # -- running tools ---------------------------------------------------
-    def _prompt(self, tool: str, args: List[str], answer: str) -> str:
-        """Run a tool whose password prompt is answered on a pty; refusals become errors."""
+    def _prompt(self, tool: str, args: List[str], answer: str) -> Tuple[int, str]:
+        """Run a tool whose password prompt is answered on a pty: (exit code, output)."""
         path = self.find(tool)
         if not path:
             raise AccountError(502, "system_refused", "The tool %s is not available." % tool)
@@ -8723,15 +8729,17 @@ class MacBackend(LinuxBackend):
         except Exception as e:  # a pty or fork failure
             raise AccountError(502, "system_refused", "%s could not run: %s" % (
                 tool, self._clean(str(e), answer))) from None
-        self._check_outcome(tool, code, out, answer)
-        return out
+        return code, out
+
+    def _refused(self, tool: str, code: int, out: str, secret: Optional[str]) -> AccountError:
+        detail = self._clean(out, secret)
+        return AccountError(502, "system_refused", "%s failed%s" % (
+            tool, ": " + detail if detail else " (exit code %d)." % code))
 
     def _check_outcome(self, tool: str, code: int, out: str, secret: Optional[str]) -> None:
         # sysadminctl can exit 0 after logging an error, so look at its output too
         if code != 0 or _FAILURE_RE.search(out or ""):
-            detail = self._clean(out, secret)
-            raise AccountError(502, "system_refused", "%s failed%s" % (
-                tool, ": " + detail if detail else " (exit code %d)." % code))
+            raise self._refused(tool, code, out, secret)
 
     def _exists(self, name: str) -> bool:
         code, _out, _err = self._call("dscl", [".", "-read", "/Users/" + name])
@@ -8779,13 +8787,21 @@ class MacBackend(LinuxBackend):
     def create_user(self, name: str, full_name: str, password: str) -> None:
         args = ["-addUser", name] + (["-fullName", full_name] if full_name else []) \
             + ["-password", "-"]
-        self._prompt("sysadminctl", args, password)
-        if not self._exists(name):
-            raise AccountError(502, "system_refused",
-                               "sysadminctl did not create the user %s." % name)
+        code, out = self._prompt("sysadminctl", args, password)
+        if code != 0:
+            raise self._refused("sysadminctl", code, out, password)
+        if self._exists(name):
+            return  # created: the account is there whatever the tool logged
+        if _FAILURE_RE.search(out or ""):
+            raise self._refused("sysadminctl", code, out, password)
+        raise AccountError(502, "system_refused",
+                           "sysadminctl did not create the user %s." % name)
 
     def set_password(self, name: str, password: str) -> None:
-        self._prompt("sysadminctl", ["-resetPasswordFor", name, "-newPassword", "-"], password)
+        code, out = self._prompt(
+            "sysadminctl", ["-resetPasswordFor", name, "-newPassword", "-"], password)
+        if code != 0 or _PASSWORD_FAILED_RE.search(out or ""):
+            raise self._refused("sysadminctl", code, out, password)
 
     def add_to_group(self, name: str, group: str) -> None:
         self._run("dseditgroup", ["-o", "edit", "-a", name, "-t", "user", group])

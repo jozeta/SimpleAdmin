@@ -197,6 +197,42 @@ class ChangeTests(unittest.TestCase):
         self.assertEqual(len(p.calls), 1)
         self.assertEqual(r.calls, [])
 
+    def test_create_exit_zero_with_log_words_but_created_is_success(self):
+        p = FakePrompt((0, "2026 sysadminctl[1:2] ### MKBDeviceSetGracePeriod error 1\n"
+                           "Failed to update keychain password (-25300)\n"))
+        r = FakeRunner({"dscl": dscl_reply(True)})
+        backend(r, p).create_user("dave", "Dave D", "pw1")
+        self.assertEqual(r.argvs(), [["/usr/sbin/dscl", ".", "-read", "/Users/dave"]])
+
+    def test_create_exit_zero_with_error_and_not_created_reports_the_tool(self):
+        p = FakePrompt((0, "### Error:-14090 File:x Line:1"))
+        r = FakeRunner({"dscl": dscl_reply(False)})
+        with self.assertRaises(sa.AccountError) as cm:
+            backend(r, p).create_user("dave", "Dave D", "pw1")
+        self.assertEqual((cm.exception.status, cm.exception.code), (502, "system_refused"))
+        self.assertIn("Error:-14090", cm.exception.message)
+
+    def test_set_password_exit_zero_with_benign_log_words_is_success(self):
+        for out in ("2026 sysadminctl[1:2] resetting password for dave. "
+                    "(Keychain will not be updated!)\n",
+                    "Failed to update keychain password (-25300)\n",
+                    "### MKBDeviceSetGracePeriod error 1\n"):
+            backend(prompt=FakePrompt((0, out))).set_password("dave", "pw1")
+
+    def test_set_password_exit_zero_with_a_password_failure_fails(self):
+        for out in ("Failed. Your password is too short. Enter a longer password "
+                    "(eDSAuthPasswordTooShort).",
+                    "### Error:-14090 File:x Line:1",
+                    "New account password error. x (5000)",
+                    "Operation is not permitted without secure token unlock."):
+            with self.assertRaises(sa.AccountError, msg=out) as cm:
+                backend(prompt=FakePrompt((0, out))).set_password("dave", "pw1")
+            self.assertEqual(cm.exception.code, "system_refused")
+
+    def test_set_password_nonzero_fails(self):
+        with self.assertRaises(sa.AccountError):
+            backend(prompt=FakePrompt((1, ""))).set_password("dave", "pw1")
+
     def test_set_password_argv(self):
         p = FakePrompt((0, "Done"))
         backend(prompt=p).set_password("dave", "pw1")
