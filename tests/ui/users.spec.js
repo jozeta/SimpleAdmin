@@ -55,10 +55,10 @@ async function stub(page, data, respond) {
 
 async function openUsers(page, server) {
   await login(page, server);
-  await page.locator(".sa-sidebar").getByRole("link", { name: "Users" }).click();
+  await page.locator("a[data-section=users]:visible").click();
   await expect(page.getByRole("heading", { name: "Users", level: 1 })).toBeVisible();
 }
-const user = (page, name) => page.getByRole("button", { name, exact: true });
+const user = (page, name) => page.getByRole("button", { name: `Manage ${name}`, exact: true });
 const drawer = (page, name) => page.getByRole("dialog", { name });
 
 test("lists users and hides system accounts until toggled", async ({ page, server, cspErrors }) => {
@@ -338,4 +338,43 @@ test.describe("users turned off", () => {
     await login(page, server);
     await expect(page.locator(".sa-sidebar").getByRole("link", { name: "Users" })).toHaveCount(0);
   });
+});
+
+test("the whole row is the target: a visible chevron opens the user at 375 px", async ({ page, server }) => {
+  await stub(page, sampleData());
+  await page.setViewportSize({ width: 375, height: 800 });
+  await openUsers(page, server);
+  const go = page.locator('[data-user="bob"] .sa-user-go');
+  await expect(go).toBeVisible();
+  expect((await go.boundingBox()).height).toBeGreaterThanOrEqual(44);
+  await go.click();
+  await expect(drawer(page, "bob")).toBeVisible();
+});
+
+test("a click on the backdrop keeps the new-user form open", async ({ page, server }) => {
+  await stub(page, sampleData());
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openUsers(page, server);
+  await page.getByRole("button", { name: "New user" }).click();
+  const d = drawer(page, "New user");
+  await d.getByLabel("User name").fill("dave");
+  await expect(d.getByRole("button", { name: "Create user" })).toBeInViewport({ ratio: 1 });
+  await page.mouse.click(10, 10);
+  await page.waitForTimeout(700);
+  await expect(d).toBeVisible();
+  await expect(d.getByLabel("User name")).toHaveValue("dave");
+  await d.getByRole("button", { name: "Cancel" }).click();
+  await expect(d).toHaveCount(0);
+});
+
+test("New user is greyed after a failed load and says why", async ({ page, server }) => {
+  const { state } = await stub(page, sampleData());
+  state.listStatus = 502;
+  await openUsers(page, server);
+  const btn = page.getByRole("button", { name: "New user" });
+  await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
+  await expect(btn).toHaveAttribute("aria-disabled", "true");
+  await btn.click({ force: true });
+  await expect(page.getByText("Users couldn't be loaded. Try Retry.")).toBeVisible();
+  await expect(drawer(page, "New user")).toHaveCount(0);
 });

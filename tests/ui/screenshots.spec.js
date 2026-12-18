@@ -25,7 +25,7 @@ for (const scheme of ["dark", "light"]) {
       // A made-up machine name and address, so the shots don't show the computer that took them.
       await page.route("**/api/system", async (route) => {
         const res = await route.fetch();
-        const body = { ...(await res.json()), hostname: "studio-server", ips: ["192.168.1.20", "fd00::20"] };
+        const body = { ...(await res.json()), hostname: "studio-server", elevated: true, ips: ["192.168.1.20", "fd00::20"] };
         await route.fulfill({ response: res, json: body });
       });
       await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
@@ -41,7 +41,7 @@ for (const scheme of ["dark", "light"]) {
       // The users list, with made-up accounts.
       await page.route("**/api/users", (route) => route.fulfill({ json: USERS }));
       await page.locator(".sa-sidebar, .sa-tabbar").locator("a[data-section=users]:visible").click();
-      await page.getByRole("button", { name: "anna", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Manage anna", exact: true }).waitFor();
       await page.mouse.move(0, 0);
       await page.screenshot({ path: `docs/screenshots/users-${scheme}-${width}.png`, fullPage: width > 375 });
     });

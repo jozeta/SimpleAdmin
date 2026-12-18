@@ -12,6 +12,7 @@ const NAME_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
 const NEEDS_ADMIN = "This needs administrator rights. Start SimpleAdmin as administrator (Windows) or with sudo (macOS/Linux).";
 const BANNER = "Run SimpleAdmin as administrator / root to manage users.";
 const NEEDS_HTTPS = "Use HTTPS to set passwords from another device.";
+const NOT_LOADED = "Users couldn't be loaded. Try Retry.";
 const CURRENT_REASON = "You can't lock or delete the account SimpleAdmin runs as.";
 const PASSWORD_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 const PASSWORD_LENGTH = 16;
@@ -47,7 +48,8 @@ export function mountUsers(page) {
   let destroyed = false;
   let drawerView = null;         // {name, dialog, render()} while a user's drawer is open
   const overlays = new Set();    // every dialog this section opened, removed on destroy
-  const elevated = () => !data || data.elevated;   // until the list has loaded, nothing is greyed
+  const loaded = () => !!data;
+  const elevated = () => !!(data && data.elevated);
   const guarded = new Set();    // every guarded button, re-synced when the rights change
 
   // ---- page frame -----------------------------------------------------------------------------
@@ -89,16 +91,17 @@ export function mountUsers(page) {
   // all (the current user), shown as a toast too.
   function guard(btn, run, block) {
     const sync = () => {
-      const off = !elevated() || !!block;
+      const off = !loaded() || !elevated() || !!block;
       if (off) btn.setAttribute("aria-disabled", "true");
       else btn.removeAttribute("aria-disabled");
       const lock = btn.querySelector(".sa-lock");
-      if (!elevated() && !lock) btn.prepend(icon("lock", "sa-lock"));
-      if (elevated() && lock) lock.remove();
+      const needLock = loaded() && !elevated();
+      if (needLock && !lock) btn.prepend(icon("lock", "sa-lock"));
+      if (!needLock && lock) lock.remove();
     };
     btn.addEventListener("click", (event) => {
       event.preventDefault();
-      if (!data) return undefined;
+      if (!data) return void toast(NOT_LOADED, { type: "bad" });
       if (!elevated()) return void toast(NEEDS_ADMIN, { type: "bad" });
       if (block) return void toast(block, { type: "info" });
       return void run(btn);
@@ -133,6 +136,7 @@ export function mountUsers(page) {
       retry.addEventListener("click", () => load());
       listHost.replaceChildren(state({ kind: "error", title: "Couldn't load the users", text: describe(err), actions: [retry] }));
       renderBanner();
+      syncGuards();
       return false;
     }
     if (destroyed) return false;
@@ -181,6 +185,7 @@ export function mountUsers(page) {
         h("th", { attrs: { scope: "col" }, text: "User" }),
         h("th", { attrs: { scope: "col" }, text: "Groups" }),
         h("th", { attrs: { scope: "col" }, text: "Status" }),
+        h("th", { attrs: { scope: "col" } }, [h("span", { class: "lg-sr-only", text: "Open" })]),
       ])]),
       h("tbody", {}, rows.map(userRow)),
     ]);
@@ -195,7 +200,7 @@ export function mountUsers(page) {
     const ok = actionable(u);
     let nameNode;
     if (ok) {
-      nameNode = h("button", { class: "sa-user-link", text: u.name, attrs: { type: "button" } });
+      nameNode = h("button", { class: "sa-user-link", text: u.name, attrs: { type: "button", "aria-label": `Manage ${u.name}` } });
       nameNode.addEventListener("click", () => openUser(u.name, nameNode));
     } else {
       nameNode = h("span", { class: "sa-user-name", text: u.name });
@@ -214,7 +219,16 @@ export function mountUsers(page) {
       h("td", { class: "sa-user-main" }, [nameNode, h("span", { class: "sa-user-sub lg-muted lg-small", text: sub })]),
       h("td", { class: "sa-user-groups" }, [h("div", { class: "sa-chips" }, chips)]),
       h("td", { class: "sa-user-status" }, [h("div", { class: "sa-badges" }, status)]),
+      h("td", { class: "sa-user-go" }, [ok ? icon("chevron-right", "sa-i-l") : null]),
     ]);
+    if (ok) {
+      // The whole row (card on phones) opens the user; the chevron is the visible cue.
+      tr.classList.add("sa-user-open");
+      tr.addEventListener("click", (event) => {
+        if (event.target.closest("button")) return;
+        openUser(u.name, nameNode);
+      });
+    }
     return tr;
   }
 
@@ -446,7 +460,7 @@ export function mountUsers(page) {
   }
 
   // ---- a user's drawer ------------------------------------------------------------------------
-  function drawer(titleText, trigger, onClose) {
+  function drawer(titleText, trigger, onClose, fixed) {
     const titleId = uid("sa-drw");
     const body = h("div", { class: "lg-drawer-body sa-drawer-body" });
     const close = h("button", { class: "lg-btn lg-btn-ghost sa-drawer-close", attrs: { type: "button", "aria-label": "Close", "data-lg-close": true, value: "" } }, [icon("x")]);
@@ -456,6 +470,7 @@ export function mountUsers(page) {
       head,
       body,
     ]);
+    if (fixed) dialog.setAttribute("data-lg-static", "");   // a click outside never discards the form
     open(dialog, trigger, onClose);
     return { dialog, body, head };
   }
@@ -549,7 +564,7 @@ export function mountUsers(page) {
 
   // ---- new user -------------------------------------------------------------------------------
   function startCreate(trigger) {
-    const view = drawer("New user", trigger);
+    const view = drawer("New user", trigger, null, true);
     const name = h("input", { class: "lg-input", attrs: { type: "text", maxlength: "32", autocomplete: "off", autocapitalize: "off", spellcheck: "false" } });
     const full = h("input", { class: "lg-input", attrs: { type: "text", maxlength: "64", autocomplete: "off" } });
     const nameField = field("User name", name, "Lowercase letters, digits, - and _ (up to 32), starting with a letter or _.");
