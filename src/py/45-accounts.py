@@ -188,7 +188,8 @@ class Accounts:
                 self.backend.add_to_group(name, g)
         except AccountError:
             try:
-                self.backend.delete_user(name, keep_home=False)
+                # keep the home: it may predate this create (kept from an earlier delete)
+                self.backend.delete_user(name, keep_home=True)
             except AccountError:
                 pass
             raise
@@ -224,12 +225,16 @@ class Accounts:
         self.backend.set_password(name, password)
 
     def set_locked(self, name, locked, end_sessions) -> dict:
-        """Lock or unlock. Returns {"sessions_ended": bool}: a lock that worked stays a
-        success even when its open sessions could not be ended afterwards."""
+        """Lock or unlock. Returns {"sessions_ended": bool} and, for an unlock that worked
+        only in part, "warning". A lock that worked stays a success even when its open
+        sessions could not be ended afterwards."""
         self._user(name)
         if not locked:
-            self.backend.unlock(name)
-            return {"sessions_ended": False}
+            warning = self.backend.unlock(name)
+            result = {"sessions_ended": False}
+            if warning:
+                result["warning"] = warning
+            return result
         self._guard_current(name)
         self._guard_last_admin(name)
         self.backend.lock(name)

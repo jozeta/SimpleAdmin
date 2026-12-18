@@ -128,7 +128,7 @@ def apply_users_change(accounts, name, action, body, log=say, client=""):
 
     `action` is "create" or one of the /api/users/<name>/ actions. Raises AccountError.
     Returns a warning for a change that worked only in part (a lock whose open sessions
-    could not be ended), otherwise None.
+    could not be ended, an unlock whose earlier end date had passed), otherwise None.
     """
     warning = None
     if not isinstance(body, dict):
@@ -154,6 +154,8 @@ def apply_users_change(accounts, name, action, body, log=say, client=""):
         what = "locked" if locked else "unlocked"
         if locked and end_sessions and result.get("sessions_ended") is False:
             warning = "%s is locked, but their open sessions couldn't be ended." % name
+        elif not locked and isinstance(result.get("warning"), str):
+            warning = result["warning"]
     else:
         accounts.delete(name, _body_bool(body, "keep_home", True))
         what = "deleted"

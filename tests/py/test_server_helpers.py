@@ -225,6 +225,14 @@ class UsersRouteTests(unittest.TestCase):
                                                 lines.append))
         self.assertIsNone(sa.apply_users_change(acc, "bob", "delete", {}, lines.append))
 
+    def test_unlock_warning_is_passed_on_and_logs_the_unlock(self):
+        lines, acc = [], FakeAccounts()
+        w = "bob's earlier end date (2024-01-01) has passed, so the account now has no end date."
+        acc.lock_result = {"sessions_ended": False, "warning": w}
+        self.assertEqual(sa.apply_users_change(acc, "bob", "lock", {"locked": False},
+                                               lines.append, "192.168.1.20"), w)
+        self.assertEqual(lines, ["User bob unlocked (from 192.168.1.20)"])
+
     def test_change_logs_one_console_line_without_password(self):
         lines, acc = [], FakeAccounts()
         secret = "hunter2-Secret"

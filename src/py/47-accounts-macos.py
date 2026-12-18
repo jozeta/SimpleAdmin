@@ -224,7 +224,8 @@ class MacBackend(LinuxBackend):
         """Delete an account a failed -addUser left behind (only ever one this call made)."""
         try:
             if self._exists(name):
-                self._call("sysadminctl", ["-deleteUser", name])
+                # keep the home: it may predate this create (kept from an earlier delete)
+                self._call("sysadminctl", ["-deleteUser", name, "-keepHome"])
         except Exception:  # noqa: BLE001  (the create's own error is the one to report)
             pass
 

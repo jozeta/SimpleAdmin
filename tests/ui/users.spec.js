@@ -260,6 +260,17 @@ test("a lock whose sessions couldn't be ended shows the warning and reloads", as
   expect(state.listings).toBeGreaterThan(before);
 });
 
+test("an unlock whose earlier end date has passed shows the warning", async ({ page, server }) => {
+  const warning = "locky's earlier end date (2024-10-09) has passed, so the account now has no end date.";
+  await stub(page, sampleData(), () => ({ status: 200, json: { warning } }));
+  await openUsers(page, server);
+  await user(page, "locky").click();
+  await drawer(page, "locky").getByRole("button", { name: "Unlock" }).click();
+  await page.getByRole("dialog", { name: "Unlock locky" }).getByRole("button", { name: "Unlock account" }).click();
+  await expect(page.getByText(warning)).toBeVisible();
+  await expect(page.getByText("locky is unlocked")).toBeVisible();
+});
+
 test("a failed change reloads the list so the drawer isn't stale", async ({ page, server }) => {
   const data = sampleData();
   const { state } = await stub(page, data, (path, body, st) => {

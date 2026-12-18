@@ -90,7 +90,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/users` `{name, full_name, password, groups[]}` | session + origin + header; `users` on; elevated | `201 {user}` |
 | `POST /api/users/<name>/groups` `{add[], remove[]}` | as above | `200 {user}` |
 | `POST /api/users/<name>/password` `{password}` | as above | `204` |
-| `POST /api/users/<name>/lock` `{locked, end_sessions}` | as above | `204`, or `200 {warning}` when the lock worked but the open sessions couldn't be ended |
+| `POST /api/users/<name>/lock` `{locked, end_sessions}` | as above | `204`, or `200 {warning}` when the change worked only in part (see "Lock and unlock") |
 | `POST /api/users/<name>/delete` `{keep_home}` | as above | `204` |
 | `WS /ws/stats` | session + `Origin` at the handshake; `dashboard` on | A stats object (as `/api/stats`) every 2 s; closed with code 1008 within 1 s of the session ending (logout) |
 
@@ -167,9 +167,14 @@ a delete without it keeps the home folder, `full_name` to `""`, the lists to `[]
 Lock and unlock:
 
 - On Linux, Lock sets only the account expiry (`usermod -e 1`); the password hash is never
-  touched. The expiry the account had before is kept in `STATE_DIR/account-locks.json` (mode
-  0600, user name → previous shadow expiry, `""` for none; no hashes) and Unlock gives it back
-  (`usermod -e <that date>`, or `""` when there is no record). On a Mac, Lock is
+  touched. The expiry the account had before is kept, exactly, in
+  `STATE_DIR/account-locks.json` (mode 0600, user name → previous shadow expiry field, `""` for
+  none; no hashes). Lock refuses (`502 system_refused`) when the current expiry can't be read,
+  and does nothing to an account that has already expired (an existing record stays). Unlock
+  gives a recorded future date back (`usermod -e <YYYY-MM-DD>`); with no record it clears the
+  expiry; with a recorded date that has passed meanwhile it clears the expiry and answers
+  `200 {"warning": "<name>'s earlier end date (<YYYY-MM-DD>) has passed, so the account now has
+  no end date."}`, logging the normal `User <name> unlocked (from …)`. On a Mac, Lock is
   `pwpolicy disableuser` and Unlock `enableuser`.
 - With `end_sessions: true`, a lock that worked but whose open sessions couldn't be ended
   answers `200 {"warning": "<name> is locked, but their open sessions couldn't be ended."}`

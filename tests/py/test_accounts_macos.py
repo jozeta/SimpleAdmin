@@ -219,7 +219,9 @@ class ChangeTests(unittest.TestCase):
             backend(r, p).create_user("dave", "Dave D", "pw1")
         self.assertEqual((cm.exception.status, cm.exception.code), (502, "system_refused"))
         self.assertIn("something went wrong", cm.exception.message)
-        self.assertEqual(r.argvs()[-1], ["/usr/sbin/sysadminctl", "-deleteUser", "dave"])
+        # keep the home folder: it may predate this create (kept from an earlier delete)
+        self.assertEqual(r.argvs()[-1],
+                         ["/usr/sbin/sysadminctl", "-deleteUser", "dave", "-keepHome"])
 
     def test_create_cleanup_failure_keeps_the_original_error(self):
         p = FakePrompt((1, "### Error: first"))

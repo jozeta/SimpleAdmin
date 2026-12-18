@@ -8315,7 +8315,8 @@ class Accounts:
                 self.backend.add_to_group(name, g)
         except AccountError:
             try:
-                self.backend.delete_user(name, keep_home=False)
+                # keep the home: it may predate this create (kept from an earlier delete)
+                self.backend.delete_user(name, keep_home=True)
             except AccountError:
                 pass
             raise
@@ -8351,12 +8352,16 @@ class Accounts:
         self.backend.set_password(name, password)
 
     def set_locked(self, name, locked, end_sessions) -> dict:
-        """Lock or unlock. Returns {"sessions_ended": bool}: a lock that worked stays a
-        success even when its open sessions could not be ended afterwards."""
+        """Lock or unlock. Returns {"sessions_ended": bool} and, for an unlock that worked
+        only in part, "warning". A lock that worked stays a success even when its open
+        sessions could not be ended afterwards."""
         self._user(name)
         if not locked:
-            self.backend.unlock(name)
-            return {"sessions_ended": False}
+            warning = self.backend.unlock(name)
+            result = {"sessions_ended": False}
+            if warning:
+                result["warning"] = warning
+            return result
         self._guard_current(name)
         self._guard_last_admin(name)
         self.backend.lock(name)
@@ -8599,7 +8604,7 @@ class LinuxBackend:
             self.set_password(name, password)
         except AccountError:
             try:
-                self._run("userdel", ["-r", name])
+                self._run("userdel", [name])  # keep the home: it may predate this create
             except AccountError:
                 pass
             raise
@@ -8655,20 +8660,24 @@ class LinuxBackend:
                                "The lock record in %s could not be saved: %s" % (
                                    self.state_dir, e.strerror or e)) from None
 
-    def _expire_field(self, name: str) -> str:
-        """The user's shadow expiry field as it is now ("" when none or unreadable)."""
+    def _expire_field(self, name: str) -> Optional[str]:
+        """The user's shadow expiry field as it is now, or None when it can't be read."""
         for f in _shadow_rows(self._shadow() or ""):
             if f[0] == name and len(f) >= 8:
                 return f[7].strip()
-        return ""
+        return None
 
     def lock(self, name: str) -> None:
-        before = self._read_locks()
         current = self._expire_field(name)
+        if current is None:  # never record a guess: unlock would put it back
+            raise AccountError(502, "system_refused",
+                               "Couldn't read %s's current account settings, so it wasn't "
+                               "locked." % name)
+        if _expired(current, self.today()) is True:
+            return  # already expired: locked as it is; keep any record as it is
+        before = self._read_locks()
         locks = dict(before)
-        if _expired(current, self.today()) is not True or name not in locks:
-            # Already expired with a record: keep the record, it holds the real expiry.
-            locks[name] = "" if _expired(current, self.today()) is not False else current
+        locks[name] = current  # exactly as it was
         self._save_locks(locks)
         try:
             self._run("usermod", ["-e", "1", name])
@@ -8679,15 +8688,24 @@ class LinuxBackend:
                 pass
             raise
 
-    def unlock(self, name: str) -> None:
+    def unlock(self, name: str) -> Optional[str]:
+        """Give back the expiry recorded at lock time. An end date that has passed meanwhile
+        is cleared instead (unlock means "let them in again"); the warning returned says so."""
         locks = self._read_locks()
-        self._run("usermod", ["-e", expiry_argument(locks.get(name, "")), name])
+        restore = expiry_argument(locks.get(name, ""))
+        warning = None
+        if restore and _expired(locks[name], self.today()):
+            warning = ("%s's earlier end date (%s) has passed, so the account now has no end "
+                       "date." % (name, restore))
+            restore = ""
+        self._run("usermod", ["-e", restore, name])
         if name in locks:
             del locks[name]
             try:
                 self._write_locks(locks)
             except OSError:
                 pass  # the unlock worked; the next lock overwrites a stale record
+        return warning
 
     def delete_user(self, name: str, keep_home: bool) -> None:
         self._run("userdel", ([] if keep_home else ["-r"]) + [name])
@@ -8936,7 +8954,8 @@ class MacBackend(LinuxBackend):
         """Delete an account a failed -addUser left behind (only ever one this call made)."""
         try:
             if self._exists(name):
-                self._call("sysadminctl", ["-deleteUser", name])
+                # keep the home: it may predate this create (kept from an earlier delete)
+                self._call("sysadminctl", ["-deleteUser", name, "-keepHome"])
         except Exception:  # noqa: BLE001  (the create's own error is the one to report)
             pass
 
@@ -9227,7 +9246,7 @@ def apply_users_change(accounts, name, action, body, log=say, client=""):
 
     `action` is "create" or one of the /api/users/<name>/ actions. Raises AccountError.
     Returns a warning for a change that worked only in part (a lock whose open sessions
-    could not be ended), otherwise None.
+    could not be ended, an unlock whose earlier end date had passed), otherwise None.
     """
     warning = None
     if not isinstance(body, dict):
@@ -9253,6 +9272,8 @@ def apply_users_change(accounts, name, action, body, log=say, client=""):
         what = "locked" if locked else "unlocked"
         if locked and end_sessions and result.get("sessions_ended") is False:
             warning = "%s is locked, but their open sessions couldn't be ended." % name
+        elif not locked and isinstance(result.get("warning"), str):
+            warning = result["warning"]
     else:
         accounts.delete(name, _body_bool(body, "keep_home", True))
         what = "deleted"

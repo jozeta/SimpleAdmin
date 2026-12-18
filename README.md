@@ -122,9 +122,11 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
   - *Lock or unlock:* locking can also end the user's open sessions; if that part fails, the
     account is still locked and a warning says the sessions stay open. On Linux, locking only
     expires the account (`usermod -e 1`), which stops password and SSH-key logins alike; the
-    password itself is never touched. The expiry the account had before (if any) is kept in
-    `STATE_DIR/account-locks.json` and given back on unlock; an account with no record unlocks to
-    no expiry. An account is shown as locked when it has expired. An account whose password is only
+    password itself is never touched. The end date the account had before (if any) is kept in
+    `STATE_DIR/account-locks.json` and given back on unlock; if that date has passed meanwhile,
+    unlock clears it and says so, and an account with no record unlocks to no end date. Locking
+    an account that has already expired changes nothing. An account is shown as locked when it
+    has expired. An account whose password is only
     `!` or `*` (an SSH-key-only account, such as `ubuntu` on a cloud server) is not locked.
     On a Mac, locking disables the user (`pwpolicy disableuser`).
   - *Delete:* type the name to confirm and choose to keep or delete the home folder (the API keeps

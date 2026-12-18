@@ -258,7 +258,8 @@ class AccountsTests(unittest.TestCase):
     def test_create_rolls_back_on_group_failure(self):
         self.be.fail = "add_to_group"
         refused(self, 502, "system_refused", self.acc.create, "dan", "", "pw", ["staff"])
-        self.assertEqual(self.writes()[-1], ("delete_user", "dan", False))
+        # the home folder may predate this create (kept from an earlier delete): keep it
+        self.assertEqual(self.writes()[-1], ("delete_user", "dan", True))
 
     def test_rollback_failure_does_not_mask_original(self):
         class B(FakeBackend):
@@ -362,6 +363,15 @@ class AccountsTests(unittest.TestCase):
         self.be.fail = "lock"
         refused(self, 502, "system_refused", self.acc.set_locked, "bob", True, True)
         self.assertEqual(self.writes(), [("lock", "bob")])
+
+    def test_unlock_passes_on_a_backend_warning(self):
+        self.be.unlock = lambda name: "bob's earlier end date (2020-01-01) has passed, so the " \
+            "account now has no end date."
+        result = self.acc.set_locked("bob", False, False)
+        self.assertEqual(result["warning"], "bob's earlier end date (2020-01-01) has passed, so "
+                                            "the account now has no end date.")
+        self.be.unlock = lambda name: None
+        self.assertNotIn("warning", self.acc.set_locked("bob", False, False))
 
     def test_unlock_never_ends_sessions(self):
         self.acc.set_locked("bob", False, True)

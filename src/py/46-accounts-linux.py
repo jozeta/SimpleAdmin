@@ -223,7 +223,7 @@ class LinuxBackend:
             self.set_password(name, password)
         except AccountError:
             try:
-                self._run("userdel", ["-r", name])
+                self._run("userdel", [name])  # keep the home: it may predate this create
             except AccountError:
                 pass
             raise
@@ -279,20 +279,24 @@ class LinuxBackend:
                                "The lock record in %s could not be saved: %s" % (
                                    self.state_dir, e.strerror or e)) from None
 
-    def _expire_field(self, name: str) -> str:
-        """The user's shadow expiry field as it is now ("" when none or unreadable)."""
+    def _expire_field(self, name: str) -> Optional[str]:
+        """The user's shadow expiry field as it is now, or None when it can't be read."""
         for f in _shadow_rows(self._shadow() or ""):
             if f[0] == name and len(f) >= 8:
                 return f[7].strip()
-        return ""
+        return None
 
     def lock(self, name: str) -> None:
-        before = self._read_locks()
         current = self._expire_field(name)
+        if current is None:  # never record a guess: unlock would put it back
+            raise AccountError(502, "system_refused",
+                               "Couldn't read %s's current account settings, so it wasn't "
+                               "locked." % name)
+        if _expired(current, self.today()) is True:
+            return  # already expired: locked as it is; keep any record as it is
+        before = self._read_locks()
         locks = dict(before)
-        if _expired(current, self.today()) is not True or name not in locks:
-            # Already expired with a record: keep the record, it holds the real expiry.
-            locks[name] = "" if _expired(current, self.today()) is not False else current
+        locks[name] = current  # exactly as it was
         self._save_locks(locks)
         try:
             self._run("usermod", ["-e", "1", name])
@@ -303,15 +307,24 @@ class LinuxBackend:
                 pass
             raise
 
-    def unlock(self, name: str) -> None:
+    def unlock(self, name: str) -> Optional[str]:
+        """Give back the expiry recorded at lock time. An end date that has passed meanwhile
+        is cleared instead (unlock means "let them in again"); the warning returned says so."""
         locks = self._read_locks()
-        self._run("usermod", ["-e", expiry_argument(locks.get(name, "")), name])
+        restore = expiry_argument(locks.get(name, ""))
+        warning = None
+        if restore and _expired(locks[name], self.today()):
+            warning = ("%s's earlier end date (%s) has passed, so the account now has no end "
+                       "date." % (name, restore))
+            restore = ""
+        self._run("usermod", ["-e", restore, name])
         if name in locks:
             del locks[name]
             try:
                 self._write_locks(locks)
             except OSError:
                 pass  # the unlock worked; the next lock overwrites a stale record
+        return warning
 
     def delete_user(self, name: str, keep_home: bool) -> None:
         self._run("userdel", ([] if keep_home else ["-r"]) + [name])

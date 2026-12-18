@@ -198,6 +198,14 @@ class UsersHandlerTests(unittest.TestCase):
         status, _, payload = self.call("POST", "/api/users/alice/lock", {"locked": True})
         self.assertEqual((status, payload), (204, b""))
 
+    def test_unlock_with_a_warning_is_200(self):
+        acc = FakeAccounts()
+        w = "alice's earlier end date (2024-01-01) has passed, so the account now has no end date."
+        acc.lock_result = {"sessions_ended": False, "warning": w}
+        self.start(acc)
+        status, out, _ = self.call("POST", "/api/users/alice/lock", {"locked": False})
+        self.assertEqual((status, out), (200, {"warning": w}))
+
     def test_default_accounts_get_the_state_dir(self):
         settings = sa.load_settings({
             "PASSWORD": PASSWORD, "PORT": free_port(), "BIND": "127.0.0.1", "HTTPS": False,

@@ -227,6 +227,63 @@ class LockUnlockTests(unittest.TestCase):
             shadow="alice:$6$fakesalt$fakehash:19800:0:99999:7::1:\n").replies["getent"]
         b.lock("alice")
         self.assertEqual(self.records(), {"alice": str(day("2027-06-01"))})
+        self.assertEqual(len(self.usermods(r)), 1)  # the second lock changed nothing
+
+    def test_lock_of_an_already_expired_account_is_a_no_op(self):
+        # a contractor whose end date has passed: already locked, nothing to record
+        r, b = self.make(expire="19000")
+        b.lock("alice")
+        self.assertEqual(self.usermods(r), [])
+        self.assertFalse(self.locks.exists())
+
+    def test_lock_records_an_exact_future_expiry(self):
+        for expire in ("20001", "-1", "30000"):
+            if self.locks.exists():
+                self.locks.unlink()
+            r, b = self.make(expire=expire)
+            b.lock("alice")
+            self.assertEqual(self.records(), {"alice": expire}, expire)
+            self.assertEqual(self.usermods(r), [["/usr/sbin/usermod", "-e", "1", "alice"]])
+
+    def test_lock_refuses_when_the_expiry_cant_be_read(self):
+        msg = "Couldn't read alice's current account settings, so it wasn't locked."
+        cases = [listing_runner(shadow_rc=2),                                   # unreadable
+                 listing_runner(shadow="bob:$6$x$y:19800:0:99999:7:::\n")]     # no row
+        for r in cases:
+            b = rooted(r, state_dir=self.state)
+            with self.assertRaises(sa.AccountError) as cm:
+                b.lock("alice")
+            self.assertEqual((cm.exception.status, cm.exception.code, cm.exception.message),
+                             (502, "system_refused", msg))
+            self.assertEqual(self.usermods(r), [])
+            self.assertFalse(self.locks.exists())
+        r = listing_runner()
+        b = backend(r, state_dir=self.state)  # not root: shadow can't be read
+        b.euid = lambda: 1000
+        with self.assertRaises(sa.AccountError):
+            b.lock("alice")
+        self.assertEqual(self.usermods(r), [])
+
+    def test_unlock_with_a_passed_end_date_clears_it_and_warns(self):
+        r, b = self.make(expire="20005")
+        b.lock("alice")
+        b.today = lambda: 20010  # the end date passed while the account was locked
+        warning = b.unlock("alice")
+        self.assertEqual(self.usermods(r)[-1], ["/usr/sbin/usermod", "-e", "", "alice"])
+        when = (datetime.date(1970, 1, 1) + datetime.timedelta(days=20005)).isoformat()
+        self.assertEqual(warning, f"alice's earlier end date ({when}) has passed, so the "
+                                  "account now has no end date.")
+        self.assertEqual(self.records(), {})
+
+    def test_unlock_with_a_future_end_date_restores_it_without_warning(self):
+        r, b = self.make(expire="20005")
+        b.lock("alice")
+        self.assertIsNone(b.unlock("alice"))
+        self.assertEqual(self.usermods(r)[-1], ["/usr/sbin/usermod", "-e", "2024-10-09", "alice"])
+
+    def test_unlock_without_a_record_has_no_warning(self):
+        r, b = self.make(expire="1")
+        self.assertIsNone(b.unlock("alice"))
 
     def test_password_lock_hashes_are_never_touched(self):
         for hash_ in ("!$6$fakesalt$fakehash", "!", "*", "!!", "$6$fakesalt$fakehash"):
@@ -397,8 +454,8 @@ class ActionTests(unittest.TestCase):
         self.assertFalse(b.has_secure_token("alice"))
 
     def test_password_never_in_argv(self):
-        r = FakeRunner()
-        b = backend(r)
+        r = listing_runner(shadow="alice:$6$x$y:19800:0:99999:7:::\n")
+        b = rooted(r)
         pw = "Zx9-secret-pw"
         b.create_user("alice", "Alice", pw)
         b.set_password("alice", pw)
@@ -414,7 +471,8 @@ class ActionTests(unittest.TestCase):
             backend(r).create_user("alice", "Alice", "pw")
         self.assertEqual((cm.exception.status, cm.exception.code), (502, "system_refused"))
         self.assertIn("chpasswd", cm.exception.message)
-        self.assertEqual(r.argvs()[-1], ["/usr/sbin/userdel", "-r", "alice"])
+        # keep the home folder: it may predate this create (kept from an earlier delete)
+        self.assertEqual(r.argvs()[-1], ["/usr/sbin/userdel", "alice"])
 
     def test_cleanup_failure_does_not_mask_original(self):
         r = FakeRunner({"chpasswd": (1, "", "chpasswd: bad"), "userdel": (1, "", "userdel: nope")})
@@ -433,7 +491,7 @@ class ActionTests(unittest.TestCase):
     def test_missing_tool_is_system_refused(self):
         r = FakeRunner()
         with self.assertRaises(sa.AccountError) as cm:
-            backend(r, finder=lambda n: None).lock("alice")
+            backend(r, finder=lambda n: None).unlock("alice")
         self.assertEqual((cm.exception.status, cm.exception.code), (502, "system_refused"))
         self.assertIn("usermod", cm.exception.message)
         self.assertEqual(r.calls, [])
@@ -441,7 +499,7 @@ class ActionTests(unittest.TestCase):
     def test_timeout_and_oserror_are_system_refused(self):
         for exc in (subprocess.TimeoutExpired("usermod", 30), OSError("gone")):
             with self.assertRaises(sa.AccountError) as cm:
-                backend(FakeRunner({"usermod": exc})).lock("alice")
+                backend(FakeRunner({"usermod": exc})).unlock("alice")
             self.assertEqual((cm.exception.status, cm.exception.code), (502, "system_refused"))
 
     def test_tool_failure_message_has_no_password(self):
