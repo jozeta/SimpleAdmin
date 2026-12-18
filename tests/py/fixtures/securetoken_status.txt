@@ -1,0 +1,1 @@
+2026-12-18 10:24:56.005 sysadminctl[94828:149292640] Secure token is ENABLED for user Alice Andersson

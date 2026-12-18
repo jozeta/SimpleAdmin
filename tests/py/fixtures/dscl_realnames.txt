@@ -1,0 +1,9 @@
+daemon                   System Services
+nobody                   Unprivileged User
+root                     System Administrator
+_www                     World Wide Web Server
+_analyticsd              _analyticsd
+alice                    Alice Andersson
+bob
+ Bob Berg
+carol                    Carol Carlsson

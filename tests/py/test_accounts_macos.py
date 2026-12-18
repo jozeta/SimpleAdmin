@@ -1,0 +1,349 @@
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+from tests.helpers import load_built_python
+
+sa = load_built_python()
+FIX = Path(__file__).parent / "fixtures"
+
+
+def fixture(name):
+    return (FIX / name).read_text()
+
+
+def find(name):
+    return "/usr/sbin/" + name
+
+
+class FakeRunner:
+    """Records calls, answers by tool name (a tuple, a function or an exception)."""
+
+    def __init__(self, replies=None):
+        self.calls = []
+        self.replies = replies or {}
+
+    def __call__(self, argv, input=None, timeout=30):
+        self.calls.append((list(argv), input))
+        reply = self.replies.get(argv[0].rsplit("/", 1)[-1], (0, "", ""))
+        if isinstance(reply, BaseException):
+            raise reply
+        if callable(reply):
+            return reply(argv, input)
+        return reply
+
+    def argvs(self):
+        return [c[0] for c in self.calls]
+
+
+class FakePrompt:
+    def __init__(self, reply=(0, "")):
+        self.calls = []
+        self.reply = reply
+
+    def __call__(self, argv, answer, timeout=30):
+        self.calls.append((list(argv), answer))
+        if isinstance(self.reply, BaseException):
+            raise self.reply
+        return self.reply
+
+
+def dscl_reply(exists=True, auth=""):
+    def reply(argv, _input):
+        if argv[1:3] == [".", "-read"]:
+            return (0, auth or "AuthenticationAuthority: ;ShadowHash;\n", "") if exists \
+                else (56, "", "<dscl_cmd> DS Error: -14136 (eDSRecordNotFound)")
+        return 0, "", ""
+    return reply
+
+
+def backend(runner=None, prompt=None, finder=find):
+    return sa.MacBackend(runner=runner or FakeRunner(), prompt_runner=prompt or FakePrompt(),
+                         find=finder)
+
+
+class ParserTests(unittest.TestCase):
+    def test_list_numbers(self):
+        rows = dict(sa.parse_dscl_list(fixture("dscl_users.txt")))
+        self.assertEqual(rows["alice"], 501)
+        self.assertEqual(rows["nobody"], -2)
+        self.assertEqual(sa.parse_dscl_list("bad line x\n\n"), [])
+
+    def test_groups(self):
+        g = sa.parse_dscl_groups(fixture("dscl_groups.txt"))
+        self.assertEqual(g["admin"], ["root", "alice"])
+        self.assertEqual(g["everyone"], [])
+
+
+class ReadTests(unittest.TestCase):
+    def runner(self, auth_by_user=None):
+        files = {
+            "UniqueID": "dscl_users.txt", "RealName": "dscl_realnames.txt",
+            "GroupMembership": "dscl_groups.txt",
+        }
+
+        def dscl(argv, _i):
+            if argv[2] == "-list":
+                if argv[3] == "/Users" and argv[4] == "PrimaryGroupID":
+                    return 0, fixture("dscl_primary_gids.txt"), ""
+                if argv[3] == "/Groups" and argv[4] == "PrimaryGroupID":
+                    return 0, fixture("dscl_group_gids.txt"), ""
+                return 0, fixture(files[argv[4]]), ""
+            user = argv[3].rsplit("/", 1)[-1]
+            if auth_by_user and user in auth_by_user:
+                reply = auth_by_user[user]
+                if isinstance(reply, BaseException):
+                    raise reply
+                return reply
+            return 0, "AuthenticationAuthority: ;ShadowHash;\n", ""
+        return FakeRunner({"dscl": dscl})
+
+    def test_users(self):
+        users = {u.name: u for u in backend(self.runner()).list_users()}
+        self.assertEqual(users["alice"].full_name, "Alice Andersson")
+        self.assertEqual(users["bob"].full_name, "Bob Berg")
+        self.assertEqual(users["alice"].id, 501)
+        self.assertFalse(users["alice"].system)
+        self.assertTrue(users["_www"].system)
+        self.assertTrue(users["root"].system)
+        self.assertTrue(users["nobody"].system)
+
+    def test_system_by_uid_below_500(self):
+        text = "weird   400\nnormal  500\n"
+
+        def dscl(argv, _i):
+            return (0, text if argv[4] == "UniqueID" else "", "")
+        users = {u.name: u for u in backend(FakeRunner({"dscl": dscl})).list_users()}
+        self.assertTrue(users["weird"].system)
+        self.assertFalse(users["normal"].system)
+
+    def test_groups_split_primary_from_members(self):
+        groups = {g.name: g for g in backend(self.runner()).list_groups()}
+        self.assertEqual(groups["admin"].members, ["root", "alice"])
+        self.assertEqual(groups["admin"].primary, ["carol"])
+        self.assertEqual(groups["staff"].members, ["root"])
+        self.assertEqual(groups["staff"].primary, ["alice", "bob"])
+        self.assertTrue(groups["admin"].admin)
+        self.assertFalse(groups["staff"].admin)
+        self.assertTrue(groups["_analyticsusers"].system)
+        self.assertTrue(groups["admin"].system)     # gid 80 < 500
+
+    def test_primary_member_not_in_members(self):
+        text = "staff  alice bob\n"
+
+        def dscl(argv, _i):
+            if argv[3] == "/Groups":
+                return 0, text if argv[4] == "GroupMembership" else "staff 20\n", ""
+            if argv[3] == "/Users":
+                body = "alice 20\n" if argv[4] == "PrimaryGroupID" else "alice 501\nbob 502\n"
+                return 0, body, ""
+            return 0, "", ""
+        g = backend(FakeRunner({"dscl": dscl})).list_groups()[0]
+        self.assertEqual(g.members, ["bob"])
+        self.assertEqual(g.primary, ["alice"])
+
+    def test_groups_and_admin_use_members_and_primary(self):
+        users = {u.name: u for u in backend(self.runner()).list_users()}
+        self.assertEqual(users["alice"].groups, ["admin", "staff"])
+        self.assertTrue(users["alice"].admin)
+        self.assertTrue(users["carol"].admin)       # admin only through primary group 80
+        self.assertEqual(users["carol"].groups, ["admin"])
+        self.assertFalse(users["bob"].admin)
+
+    def test_locked_state(self):
+        auth = {"alice": (0, fixture("dscl_read_user.txt"), "")}
+        users = {u.name: u for u in backend(self.runner(auth)).list_users()}
+        self.assertIs(users["alice"].locked, True)
+        self.assertIs(users["bob"].locked, False)
+
+    def test_one_failed_lock_read_gives_none_and_continues(self):
+        auth = {"alice": (56, "", "no such key"), "bob": subprocess.TimeoutExpired("dscl", 30),
+                "carol": OSError("boom")}
+        users = {u.name: u for u in backend(self.runner(auth)).list_users()}
+        self.assertIsNone(users["alice"].locked)
+        self.assertIsNone(users["bob"].locked)
+        self.assertIsNone(users["carol"].locked)
+        self.assertIs(users["root"].locked, False)
+
+    def test_list_failure_is_system_refused(self):
+        r = FakeRunner({"dscl": (1, "", "boom")})
+        with self.assertRaises(sa.AccountError) as cm:
+            backend(r).list_users()
+        self.assertEqual((cm.exception.status, cm.exception.code), (502, "system_refused"))
+
+
+class ChangeTests(unittest.TestCase):
+    def test_create_argv_and_verify(self):
+        p = FakePrompt((0, ""))
+        r = FakeRunner({"dscl": dscl_reply(True)})
+        backend(r, p).create_user("dave", "Dave D", "pw1")
+        self.assertEqual(p.calls, [(["/usr/sbin/sysadminctl", "-addUser", "dave", "-fullName",
+                                     "Dave D", "-password", "-"], "pw1")])
+        self.assertEqual(r.argvs(), [["/usr/sbin/dscl", ".", "-read", "/Users/dave"]])
+
+    def test_create_exit_zero_but_not_created(self):
+        p = FakePrompt((0, "Error: could not create user"))
+        r = FakeRunner({"dscl": dscl_reply(False)})
+        with self.assertRaises(sa.AccountError) as cm:
+            backend(r, p).create_user("dave", "Dave D", "pw1")
+        self.assertEqual((cm.exception.status, cm.exception.code), (502, "system_refused"))
+
+    def test_create_nonzero_never_deletes(self):
+        p = FakePrompt((1, "refused"))
+        r = FakeRunner({"dscl": dscl_reply(False)})
+        with self.assertRaises(sa.AccountError):
+            backend(r, p).create_user("dave", "Dave D", "pw1")
+        self.assertEqual(len(p.calls), 1)
+        self.assertEqual(r.calls, [])
+
+    def test_set_password_argv(self):
+        p = FakePrompt((0, "Done"))
+        backend(prompt=p).set_password("dave", "pw1")
+        self.assertEqual(p.calls, [(["/usr/sbin/sysadminctl", "-resetPasswordFor", "dave",
+                                     "-newPassword", "-"], "pw1")])
+
+    def test_set_password_exit_zero_with_error_output(self):
+        p = FakePrompt((0, "2026 sysadminctl[1:2] Error: not authorized"))
+        with self.assertRaises(sa.AccountError) as cm:
+            backend(prompt=p).set_password("dave", "pw1")
+        self.assertEqual(cm.exception.code, "system_refused")
+
+    def test_groups(self):
+        r = FakeRunner()
+        b = backend(r)
+        b.add_to_group("dave", "staff")
+        b.remove_from_group("dave", "staff")
+        self.assertEqual(r.argvs(), [
+            ["/usr/sbin/dseditgroup", "-o", "edit", "-a", "dave", "-t", "user", "staff"],
+            ["/usr/sbin/dseditgroup", "-o", "edit", "-d", "dave", "-t", "user", "staff"]])
+
+    def test_lock_unlock(self):
+        r = FakeRunner()
+        b = backend(r)
+        b.lock("dave")
+        b.unlock("dave")
+        self.assertEqual(r.argvs(), [["/usr/sbin/pwpolicy", "-u", "dave", "disableuser"],
+                                     ["/usr/sbin/pwpolicy", "-u", "dave", "enableuser"]])
+
+    def test_delete_argv_and_verify(self):
+        r = FakeRunner({"dscl": dscl_reply(False)})
+        b = backend(r)
+        b.delete_user("dave", False)
+        b.delete_user("dave", True)
+        self.assertEqual(r.argvs()[0], ["/usr/sbin/sysadminctl", "-deleteUser", "dave"])
+        self.assertEqual(r.argvs()[2],
+                         ["/usr/sbin/sysadminctl", "-deleteUser", "dave", "-keepHome"])
+
+    def test_delete_exit_zero_but_still_there(self):
+        r = FakeRunner({"dscl": dscl_reply(True)})
+        with self.assertRaises(sa.AccountError) as cm:
+            backend(r).delete_user("dave", False)
+        self.assertEqual((cm.exception.status, cm.exception.code), (502, "system_refused"))
+
+    def test_delete_failure_message(self):
+        r = FakeRunner({"sysadminctl": (1, "", "no admin rights")})
+        with self.assertRaises(sa.AccountError) as cm:
+            backend(r).delete_user("dave", False)
+        self.assertIn("no admin rights", cm.exception.message)
+
+    def test_end_sessions(self):
+        r = FakeRunner()
+        backend(r).end_sessions("dave")
+        self.assertEqual(r.argvs(), [["/usr/sbin/pkill", "-KILL", "-u", "dave"]])
+
+    def test_end_sessions_with_none_is_ok(self):
+        backend(FakeRunner({"pkill": (1, "", "")})).end_sessions("dave")
+
+    def test_end_sessions_failure(self):
+        with self.assertRaises(sa.AccountError):
+            backend(FakeRunner({"pkill": (2, "", "bad")})).end_sessions("dave")
+
+
+class ToolFailureTests(unittest.TestCase):
+    def test_missing_tool(self):
+        with self.assertRaises(sa.AccountError) as cm:
+            backend(finder=lambda n: None).lock("dave")
+        self.assertEqual((cm.exception.status, cm.exception.code), (502, "system_refused"))
+        with self.assertRaises(sa.AccountError):
+            backend(finder=lambda n: None).create_user("dave", "", "pw1")
+
+    def test_timeout_oserror_and_pty_failures(self):
+        for exc in (subprocess.TimeoutExpired("x", 30), OSError("no pty")):
+            with self.assertRaises(sa.AccountError) as cm:
+                backend(FakeRunner({"pwpolicy": exc})).lock("dave")
+            self.assertEqual(cm.exception.code, "system_refused")
+            with self.assertRaises(sa.AccountError) as cm:
+                backend(prompt=FakePrompt(exc)).set_password("dave", "pw1")
+            self.assertEqual(cm.exception.code, "system_refused")
+
+    def test_password_never_in_argv_or_message(self):
+        p = FakePrompt((1, "failed for pw-secret-1"))
+        r = FakeRunner({"dscl": dscl_reply(False)})
+        with self.assertRaises(sa.AccountError) as cm:
+            backend(r, p).create_user("dave", "Dave", "pw-secret-1")
+        self.assertNotIn("pw-secret-1", cm.exception.message)
+        for argv in [c[0] for c in p.calls] + r.argvs():
+            self.assertFalse(any("pw-secret-1" in a for a in argv))
+        p = FakePrompt(OSError("pty failed pw-secret-1"))
+        with self.assertRaises(sa.AccountError) as cm:
+            backend(prompt=p).set_password("dave", "pw-secret-1")
+        self.assertNotIn("pw-secret-1", cm.exception.message)
+
+
+class SecureTokenTests(unittest.TestCase):
+    def test_enabled_on_stderr(self):
+        r = FakeRunner({"sysadminctl": (0, "", fixture("securetoken_status.txt"))})
+        b = backend(r)
+        self.assertTrue(b.has_secure_token("alice"))
+        self.assertEqual(r.argvs(), [["/usr/sbin/sysadminctl", "-secureTokenStatus", "alice"]])
+
+    def test_disabled_on_stdout(self):
+        r = FakeRunner({"sysadminctl": (0, "Secure token is DISABLED for user x", "")})
+        self.assertFalse(backend(r).has_secure_token("x"))
+
+    def test_unreadable_raises(self):
+        with self.assertRaises(sa.AccountError):
+            backend(FakeRunner({"sysadminctl": (0, "", "huh")})).has_secure_token("x")
+
+
+class FileVaultTests(unittest.TestCase):
+    def test_codes(self):
+        for code, expect in ((0, True), (1, False), (2, False), (-9, False)):
+            r = FakeRunner({"fdesetup": (code, "", "")})
+            self.assertIs(backend(r).filevault_on(), expect)
+            self.assertEqual(r.argvs(), [["/usr/sbin/fdesetup", "isactive"]])
+
+    def test_failure_is_off(self):
+        self.assertFalse(backend(FakeRunner({"fdesetup": OSError("x")})).filevault_on())
+        self.assertFalse(backend(finder=lambda n: None).filevault_on())
+
+
+class RunWithPromptTests(unittest.TestCase):
+    def test_run_with_prompt_answers_a_real_prompt(self):
+        code, out = sa.run_with_prompt(
+            [sys.executable, "-c",
+             "import getpass; print('got', getpass.getpass('Password:') == 'pw1')"], "pw1")
+        self.assertEqual(code, 0)
+        self.assertIn("got True", out)
+        self.assertNotIn("pw1", out)
+
+    def test_answers_each_prompt(self):
+        code, out = sa.run_with_prompt(
+            [sys.executable, "-c",
+             "import getpass\n"
+             "a=getpass.getpass('Password:'); b=getpass.getpass('Verify password:')\n"
+             "print('same', a == b == 'pw1')"], "pw1")
+        self.assertEqual(code, 0)
+        self.assertIn("same True", out)
+
+    def test_exit_code_and_timeout(self):
+        code, _out = sa.run_with_prompt([sys.executable, "-c", "raise SystemExit(3)"], "x")
+        self.assertEqual(code, 3)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            sa.run_with_prompt([sys.executable, "-c", "import time; time.sleep(30)"], "x",
+                               timeout=1)
+
+
+if __name__ == "__main__":
+    unittest.main()

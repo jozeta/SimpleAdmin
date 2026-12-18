@@ -1,0 +1,1 @@
+AuthenticationAuthority: ;ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2> ;SecureToken; ;DisabledUser; ;Kerberosv5;;alice@LKDC:SHA1.16A8

@@ -1,0 +1,5 @@
+admin                    80
+staff                    20
+wheel                    0
+_analyticsusers          250
+everyone                 12
