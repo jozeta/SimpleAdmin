@@ -12,8 +12,9 @@ class Runner:
     def __call__(self, argv: List[str], input: Optional[str] = None,
                  timeout: float = 30) -> Tuple[int, str, str]:
         env = {"LC_ALL": "C", "PATH": ":".join(_TOOL_DIRS)}
-        p = subprocess.run(argv, input=input, capture_output=True, encoding="utf-8",
-                           errors="replace", timeout=timeout, env=env, shell=False)
+        kw = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
+        p = subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, env=env, shell=False, **kw)
         return p.returncode, p.stdout, p.stderr
 
 

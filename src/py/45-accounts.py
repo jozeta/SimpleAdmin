@@ -13,6 +13,7 @@ ADMIN_GROUPS: Dict[str, Tuple[str, ...]] = {
 _NAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 _FULL_NAME_MAX = 64
 _PASSWORD_MAX = 256
+_PASSWORD_MAX_BYTES = 512  # the terminal line buffer holds 1024; stay well inside it
 
 
 class AccountError(Exception):
@@ -81,9 +82,11 @@ def validate_full_name(s) -> str:
 def validate_password(s) -> str:
     if not isinstance(s, str) or not 1 <= len(s) <= _PASSWORD_MAX:
         raise AccountError(400, "bad_request", "The password must be 1 to 256 characters.")
-    if "\n" in s or "\r" in s or "\x00" in s:
+    if any(ord(c) < 32 or ord(c) == 127 for c in s):
         raise AccountError(
-            400, "bad_request", "The password must not contain a line break or a NUL character.")
+            400, "bad_request", "The password must not contain control characters.")
+    if len(s.encode("utf-8")) > _PASSWORD_MAX_BYTES:
+        raise AccountError(400, "bad_request", "The password must be at most 512 bytes.")
     return s
 
 

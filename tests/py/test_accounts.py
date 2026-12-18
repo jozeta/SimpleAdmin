@@ -32,6 +32,18 @@ class ValidationTests(unittest.TestCase):
                 sa.validate_password(bad)
             self.assertEqual((cm.exception.status, cm.exception.code), (400, "bad_request"))
 
+    def test_control_characters_and_long_encodings(self):
+        for bad in ("ab\x7fc", "ab\x15cd", "x\x03y", "a\tb", "\x16", "x" * 10 + "\x1b"):
+            with self.assertRaises(sa.AccountError) as cm:
+                sa.validate_password(bad)
+            self.assertEqual((cm.exception.status, cm.exception.code), (400, "bad_request"))
+            self.assertNotIn(bad, cm.exception.message)
+        self.assertEqual(sa.validate_password("\u00e5" * 256), "\u00e5" * 256)  # 512 bytes
+        with self.assertRaises(sa.AccountError) as cm:
+            sa.validate_password("\U0001F600" * 129)                         # 516 bytes
+        self.assertEqual(cm.exception.code, "bad_request")
+        self.assertNotIn("\U0001F600", cm.exception.message)
+
     def test_error_messages_never_echo_password(self):
         for bad in ("secret\nvalue", "s3cret\x00pw", "Zq9" * 100):
             with self.assertRaises(sa.AccountError) as cm:

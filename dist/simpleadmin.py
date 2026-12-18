@@ -7442,6 +7442,7 @@ ADMIN_GROUPS: Dict[str, Tuple[str, ...]] = {
 _NAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 _FULL_NAME_MAX = 64
 _PASSWORD_MAX = 256
+_PASSWORD_MAX_BYTES = 512  # the terminal line buffer holds 1024; stay well inside it
 
 
 class AccountError(Exception):
@@ -7510,9 +7511,11 @@ def validate_full_name(s) -> str:
 def validate_password(s) -> str:
     if not isinstance(s, str) or not 1 <= len(s) <= _PASSWORD_MAX:
         raise AccountError(400, "bad_request", "The password must be 1 to 256 characters.")
-    if "\n" in s or "\r" in s or "\x00" in s:
+    if any(ord(c) < 32 or ord(c) == 127 for c in s):
         raise AccountError(
-            400, "bad_request", "The password must not contain a line break or a NUL character.")
+            400, "bad_request", "The password must not contain control characters.")
+    if len(s.encode("utf-8")) > _PASSWORD_MAX_BYTES:
+        raise AccountError(400, "bad_request", "The password must be at most 512 bytes.")
     return s
 
 
@@ -7670,8 +7673,9 @@ class Runner:
     def __call__(self, argv: List[str], input: Optional[str] = None,
                  timeout: float = 30) -> Tuple[int, str, str]:
         env = {"LC_ALL": "C", "PATH": ":".join(_TOOL_DIRS)}
-        p = subprocess.run(argv, input=input, capture_output=True, encoding="utf-8",
-                           errors="replace", timeout=timeout, env=env, shell=False)
+        kw = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
+        p = subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, env=env, shell=False, **kw)
         return p.returncode, p.stdout, p.stderr
 
 
@@ -7882,6 +7886,7 @@ import signal
 _PROMPT_RE = re.compile(r"(?i)password[^\n]*[:?]\s*$")
 _FAILURE_RE = re.compile(r"(?im)\b(error|failed|failure|not authorized|denied|refused)\b")
 _MAC_SYSTEM_UID = 500
+_MAX_PROMPTS = 2  # password and its verification; anything more is not ours to answer
 
 
 def run_with_prompt(argv: List[str], answer: str, timeout: float = 30) -> Tuple[int, str]:
@@ -7899,6 +7904,7 @@ def run_with_prompt(argv: List[str], answer: str, timeout: float = 30) -> Tuple[
             os._exit(127)
     buf = b""
     seen = 0  # bytes of buf already answered
+    answered = 0
     deadline = time.monotonic() + timeout
     try:
         while True:
@@ -7918,7 +7924,8 @@ def run_with_prompt(argv: List[str], answer: str, timeout: float = 30) -> Tuple[
                     break
                 buf += chunk
                 text = buf[seen:].decode("utf-8", errors="replace")
-                if _PROMPT_RE.search(text):
+                if answered < _MAX_PROMPTS and _PROMPT_RE.search(text):
+                    answered += 1
                     os.write(fd, (answer + "\n").encode("utf-8"))
                     seen = len(buf)
         _pid, status = os.waitpid(pid, 0)
@@ -8014,10 +8021,6 @@ class MacBackend(LinuxBackend):
             raise AccountError(502, "system_refused", "%s failed%s" % (
                 tool, ": " + detail if detail else " (exit code %d)." % code))
 
-    def _sysadminctl(self, args: List[str]) -> None:
-        code, out, err = self._call("sysadminctl", args)
-        self._check_outcome("sysadminctl", code, "%s\n%s" % (out, err), None)
-
     def _exists(self, name: str) -> bool:
         code, _out, _err = self._call("dscl", [".", "-read", "/Users/" + name])
         return code == 0
@@ -8085,10 +8088,13 @@ class MacBackend(LinuxBackend):
         self._run("pwpolicy", ["-u", name, "enableuser"])
 
     def delete_user(self, name: str, keep_home: bool) -> None:
-        self._sysadminctl(["-deleteUser", name] + (["-keepHome"] if keep_home else []))
-        if self._exists(name):
-            raise AccountError(502, "system_refused",
-                               "sysadminctl did not delete the user %s." % name)
+        code, out, err = self._call(
+            "sysadminctl", ["-deleteUser", name] + (["-keepHome"] if keep_home else []))
+        if not self._exists(name):
+            return  # gone: the delete worked whatever the tool logged
+        self._check_outcome("sysadminctl", code, "%s\n%s" % (out, err), None)
+        raise AccountError(502, "system_refused",
+                           "sysadminctl did not delete the user %s." % name)
 
     def end_sessions(self, name: str) -> None:
         code, _out, err = self._call("pkill", ["-KILL", "-u", name])

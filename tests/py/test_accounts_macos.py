@@ -183,7 +183,7 @@ class ChangeTests(unittest.TestCase):
         self.assertEqual(r.argvs(), [["/usr/sbin/dscl", ".", "-read", "/Users/dave"]])
 
     def test_create_exit_zero_but_not_created(self):
-        p = FakePrompt((0, "Error: could not create user"))
+        p = FakePrompt((0, ""))
         r = FakeRunner({"dscl": dscl_reply(False)})
         with self.assertRaises(sa.AccountError) as cm:
             backend(r, p).create_user("dave", "Dave D", "pw1")
@@ -241,6 +241,11 @@ class ChangeTests(unittest.TestCase):
             backend(r).delete_user("dave", False)
         self.assertEqual((cm.exception.status, cm.exception.code), (502, "system_refused"))
 
+    def test_delete_exit_zero_with_error_words_but_gone_is_success(self):
+        r = FakeRunner({"sysadminctl": (0, "", "Error: deleting the home folder"),
+                        "dscl": dscl_reply(False)})
+        backend(r).delete_user("dave", False)
+
     def test_delete_failure_message(self):
         r = FakeRunner({"sysadminctl": (1, "", "no admin rights")})
         with self.assertRaises(sa.AccountError) as cm:
@@ -258,6 +263,19 @@ class ChangeTests(unittest.TestCase):
     def test_end_sessions_failure(self):
         with self.assertRaises(sa.AccountError):
             backend(FakeRunner({"pkill": (2, "", "bad")})).end_sessions("dave")
+
+
+class RunnerStdinTests(unittest.TestCase):
+    def test_stdin_is_devnull_without_input(self):
+        import unittest.mock as mock
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(subprocess, "run", return_value=done) as run:
+            sa.Runner()(["/bin/true"])
+            self.assertIs(run.call_args.kwargs.get("stdin"), subprocess.DEVNULL)
+            self.assertNotIn("input", run.call_args.kwargs)
+            sa.Runner()(["/bin/cat"], input="x")
+            self.assertEqual(run.call_args.kwargs.get("input"), "x")
+            self.assertNotIn("stdin", run.call_args.kwargs)
 
 
 class ToolFailureTests(unittest.TestCase):
@@ -336,6 +354,19 @@ class RunWithPromptTests(unittest.TestCase):
              "print('same', a == b == 'pw1')"], "pw1")
         self.assertEqual(code, 0)
         self.assertIn("same True", out)
+
+    def test_answers_at_most_twice(self):
+        import unittest.mock as mock
+        real_write = sa.os.write
+        with mock.patch.object(sa.os, "write", wraps=real_write) as write:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                sa.run_with_prompt(
+                    [sys.executable, "-c",
+                     "import getpass\n"
+                     "for i in range(3):\n"
+                     "    getpass.getpass('Password:')"], "pw1", timeout=2)
+        answers = [c for c in write.call_args_list if c.args[1] == b"pw1\n"]
+        self.assertEqual(len(answers), 2)
 
     def test_exit_code_and_timeout(self):
         code, _out = sa.run_with_prompt([sys.executable, "-c", "raise SystemExit(3)"], "x")

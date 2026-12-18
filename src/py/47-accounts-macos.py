@@ -7,6 +7,7 @@ import signal
 _PROMPT_RE = re.compile(r"(?i)password[^\n]*[:?]\s*$")
 _FAILURE_RE = re.compile(r"(?im)\b(error|failed|failure|not authorized|denied|refused)\b")
 _MAC_SYSTEM_UID = 500
+_MAX_PROMPTS = 2  # password and its verification; anything more is not ours to answer
 
 
 def run_with_prompt(argv: List[str], answer: str, timeout: float = 30) -> Tuple[int, str]:
@@ -24,6 +25,7 @@ def run_with_prompt(argv: List[str], answer: str, timeout: float = 30) -> Tuple[
             os._exit(127)
     buf = b""
     seen = 0  # bytes of buf already answered
+    answered = 0
     deadline = time.monotonic() + timeout
     try:
         while True:
@@ -43,7 +45,8 @@ def run_with_prompt(argv: List[str], answer: str, timeout: float = 30) -> Tuple[
                     break
                 buf += chunk
                 text = buf[seen:].decode("utf-8", errors="replace")
-                if _PROMPT_RE.search(text):
+                if answered < _MAX_PROMPTS and _PROMPT_RE.search(text):
+                    answered += 1
                     os.write(fd, (answer + "\n").encode("utf-8"))
                     seen = len(buf)
         _pid, status = os.waitpid(pid, 0)
@@ -139,10 +142,6 @@ class MacBackend(LinuxBackend):
             raise AccountError(502, "system_refused", "%s failed%s" % (
                 tool, ": " + detail if detail else " (exit code %d)." % code))
 
-    def _sysadminctl(self, args: List[str]) -> None:
-        code, out, err = self._call("sysadminctl", args)
-        self._check_outcome("sysadminctl", code, "%s\n%s" % (out, err), None)
-
     def _exists(self, name: str) -> bool:
         code, _out, _err = self._call("dscl", [".", "-read", "/Users/" + name])
         return code == 0
@@ -210,10 +209,13 @@ class MacBackend(LinuxBackend):
         self._run("pwpolicy", ["-u", name, "enableuser"])
 
     def delete_user(self, name: str, keep_home: bool) -> None:
-        self._sysadminctl(["-deleteUser", name] + (["-keepHome"] if keep_home else []))
-        if self._exists(name):
-            raise AccountError(502, "system_refused",
-                               "sysadminctl did not delete the user %s." % name)
+        code, out, err = self._call(
+            "sysadminctl", ["-deleteUser", name] + (["-keepHome"] if keep_home else []))
+        if not self._exists(name):
+            return  # gone: the delete worked whatever the tool logged
+        self._check_outcome("sysadminctl", code, "%s\n%s" % (out, err), None)
+        raise AccountError(502, "system_refused",
+                           "sysadminctl did not delete the user %s." % name)
 
     def end_sessions(self, name: str) -> None:
         code, _out, err = self._call("pkill", ["-KILL", "-u", name])
