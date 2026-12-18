@@ -10335,19 +10335,13 @@ def _tls_context(cert):
     return ctx
 
 
-def _listen_addresses(bind, ips):
-    if bind not in ("0.0.0.0", "::"):
-        return [bind]
-    found = []
-    for ip in ips:
-        try:
-            addr = ipaddress.ip_address(ip)
-        except ValueError:
-            continue
-        if addr.version == 6 and (bind == "0.0.0.0" or addr.is_link_local):
-            continue
-        found.append(ip)
-    return found or (["127.0.0.1"] if bind == "0.0.0.0" else ["::1"])
+def _listen_addresses(listener, ips):
+    """Addresses for the "Listening on" lines, from the bound socket (see Listener)."""
+    served = _served(listener, ips)
+    if not listener.address.is_unspecified:
+        return [str(a) for a in served]
+    found = [str(a) for a in served if not (a.version == 6 and a.is_link_local)]
+    return found or (["127.0.0.1"] if listener.address.version == 4 else ["::1"])
 
 
 def _url_host(ip):
@@ -10362,7 +10356,7 @@ def _server_names(settings, hostname, ips):
         if not hostname.endswith(".local"):
             names.append(hostname.split(".")[0] + ".local")
     addresses = ["127.0.0.1", "::1"] + list(ips)
-    if settings.bind not in ("0.0.0.0", "::"):
+    if settings.bind and not _is_unspecified(settings.bind):  # "" is the IPv4 wildcard
         addresses.append(settings.bind)
     return names, addresses
 
@@ -10417,7 +10411,7 @@ def main(argv):
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.25},
                          daemon=True).start()
         idle.touch()  # the idle clock starts when the server is listening
-        for ip in _listen_addresses(settings.bind, ips):
+        for ip in _listen_addresses(server.listener, ips):
             say("Listening on %s://%s:%d" % (server.scheme, _url_host(ip), settings.port))
         if cert:
             say("Certificate fingerprint (SHA-256): %s" % cert.fingerprint_sha256)

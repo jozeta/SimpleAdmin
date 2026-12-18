@@ -344,3 +344,44 @@ class UsersRouteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _settings(bind):
+    return sa.load_settings({
+        "PASSWORD": "x", "PORT": 8443, "BIND": bind, "HTTPS": True, "FILE_ROOT": "~",
+        "IDLE_TIMEOUT_MINUTES": 1, "ALLOWED_NETWORKS": ["private"], "SHELL": "",
+        "FEATURES": {}, "STATE_DIR": "~/.sa",
+    })
+
+
+class WildcardSpellingTests(unittest.TestCase):
+    IPS = ["192.168.0.5", "fd00::5", "fe80::1"]
+
+    def listener(self, address, dual=False, family=None):
+        addr = sa.normalize_ip(address)
+        return sa.Listener(family or addr.version, addr, dual)
+
+    def test_console_lists_real_addresses_for_every_ipv6_wildcard_spelling(self):
+        for bind in ("::", "::0", "0::0"):
+            self.assertEqual(sa._listen_addresses(self.listener(bind, dual=True), self.IPS),
+                             ["192.168.0.5", "fd00::5"], bind)
+
+    def test_console_ipv4_wildcard_lists_ipv4_only(self):
+        self.assertEqual(sa._listen_addresses(self.listener("0.0.0.0"), self.IPS),
+                         ["192.168.0.5"])
+        self.assertEqual(sa._listen_addresses(self.listener("0.0.0.0"), []), ["127.0.0.1"])
+
+    def test_console_ipv6_only_wildcard_lists_ipv6_only(self):
+        self.assertEqual(sa._listen_addresses(self.listener("::"), self.IPS), ["fd00::5"])
+        self.assertEqual(sa._listen_addresses(self.listener("::"), []), ["::1"])
+
+    def test_console_specific_address_is_the_bound_one(self):
+        self.assertEqual(sa._listen_addresses(self.listener("::ffff:10.0.0.5", family=6),
+                                              self.IPS), ["10.0.0.5"])
+
+    def test_names_skip_every_wildcard_spelling(self):
+        for bind in ("::", "::0", "0::0", "0.0.0.0", ""):
+            _, addresses = sa._server_names(_settings(bind), "host", ["192.168.0.5"])
+            self.assertEqual(addresses, ["127.0.0.1", "::1", "192.168.0.5"], bind)
+        _, addresses = sa._server_names(_settings("10.0.0.5"), "host", ["192.168.0.5"])
+        self.assertEqual(addresses[-1], "10.0.0.5")
