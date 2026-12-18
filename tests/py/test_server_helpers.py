@@ -164,6 +164,9 @@ class FakeAccounts:
 
     def set_locked(self, *a):
         self.calls.append(("lock",) + a)
+        return self.lock_result
+
+    lock_result = None
 
     def delete(self, *a):
         self.calls.append(("delete",) + a)
@@ -200,6 +203,27 @@ class UsersRouteTests(unittest.TestCase):
         self.assertIsInstance(sa.make_accounts("linux").backend, sa.LinuxBackend)
         self.assertNotIsInstance(sa.make_accounts("linux").backend, sa.MacBackend)
         self.assertIsNone(sa.make_accounts("win32"))
+
+    def test_make_accounts_passes_the_state_dir_to_linux(self):
+        from pathlib import Path
+        acc = sa.make_accounts("linux", state_dir=Path("/tmp/sa-state-x"))
+        self.assertEqual(acc.backend.state_dir, Path("/tmp/sa-state-x"))
+
+    def test_lock_with_open_sessions_left_warns_and_logs_the_lock(self):
+        lines, acc = [], FakeAccounts()
+        acc.lock_result = {"sessions_ended": False}
+        warning = sa.apply_users_change(acc, "bob", "lock",
+                                        {"locked": True, "end_sessions": True},
+                                        lines.append, "192.168.1.20")
+        self.assertEqual(warning, "bob is locked, but their open sessions couldn't be ended.")
+        self.assertEqual(lines, ["User bob locked (from 192.168.1.20)"])
+        acc.lock_result = {"sessions_ended": True}
+        self.assertIsNone(sa.apply_users_change(
+            acc, "bob", "lock", {"locked": True, "end_sessions": True}, lines.append))
+        acc.lock_result = {"sessions_ended": False}
+        self.assertIsNone(sa.apply_users_change(acc, "bob", "lock", {"locked": True},
+                                                lines.append))
+        self.assertIsNone(sa.apply_users_change(acc, "bob", "delete", {}, lines.append))
 
     def test_change_logs_one_console_line_without_password(self):
         lines, acc = [], FakeAccounts()

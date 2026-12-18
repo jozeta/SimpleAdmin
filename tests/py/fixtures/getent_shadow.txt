@@ -4,3 +4,4 @@ alice:!$6$fakesalt$fakehash:19800:0:99999:7::1:
 bob:$6$fakesalt$fakehash:19800:0:99999:7::30000:
 carol:!:19800:0:99999:7:::
 svc:*:19800:0:99999:7::soon:
+dan:$6$fakesalt$fakehash:19800:0:99999:7::-1:

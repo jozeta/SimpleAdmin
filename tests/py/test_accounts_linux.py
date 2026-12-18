@@ -1,4 +1,10 @@
+import datetime
+import json
+import os
+import shutil
+import stat
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -36,8 +42,16 @@ def find(name):
     return "/usr/sbin/" + name
 
 
-def backend(runner, finder=find):
-    return sa.LinuxBackend(runner=runner, find=finder)
+def temp_state_dir():
+    """A fresh state folder for one backend, removed when the test run ends."""
+    d = tempfile.mkdtemp(prefix="sa-state-")
+    unittest.addModuleCleanup(shutil.rmtree, d, True)
+    return Path(d) / "state"  # not made yet: the backend makes it on first write
+
+
+def backend(runner, finder=find, state_dir=None):
+    return sa.LinuxBackend(runner=runner, find=finder,
+                           state_dir=state_dir if state_dir is not None else temp_state_dir())
 
 
 class ParserTests(unittest.TestCase):
@@ -80,10 +94,10 @@ class ParserTests(unittest.TestCase):
         self.assertIsNone(sa.parse_shadow_locked("x:*:1", today=20000)["x"])
         self.assertEqual(sa.parse_shadow_locked("", today=20000), {})
 
-    def test_password_lock_is_undoable_only_over_a_real_hash(self):
-        self.assertTrue(sa.password_lock_undoable("!$6$salt$hash"))
-        for h in ("!", "*", "!!", "!*", "", "$6$salt$hash", "!!$6$salt$hash", None):
-            self.assertFalse(sa.password_lock_undoable(h), h)
+    def test_negative_expiry_means_never(self):
+        locked = sa.parse_shadow_locked(fixture("getent_shadow.txt"), today=20000)
+        self.assertIs(locked["dan"], False)       # expire -1: never, per glibc and pam_unix
+        self.assertIs(sa.parse_shadow_locked("x:*:1:0:99999:7::-5:", today=20000)["x"], False)
 
 
 def listing_runner(shadow=None, shadow_rc=0, passwd="getent_passwd.txt",
@@ -98,8 +112,8 @@ def listing_runner(shadow=None, shadow_rc=0, passwd="getent_passwd.txt",
     return FakeRunner({"getent": getent})
 
 
-def rooted(runner):
-    b = backend(runner)
+def rooted(runner, state_dir=None):
+    b = backend(runner, state_dir=state_dir)
     b.euid = lambda: 0
     b.today = lambda: 20000
     b.read_login_defs = lambda: fixture("login_defs.txt")
@@ -145,35 +159,143 @@ class KeyOnlyAdminTests(unittest.TestCase):
         self.assertIn(["/usr/sbin/userdel", "ubuntu"], r.argvs())
 
 
-class UnlockTests(unittest.TestCase):
-    def unlock(self, hash_, shadow_rc=0):
-        r = listing_runner(shadow=f"alice:{hash_}:19800:0:99999:7::1:\n", shadow_rc=shadow_rc)
-        rooted(r).unlock("alice")
+def day(iso):
+    return (datetime.date.fromisoformat(iso) - datetime.date(1970, 1, 1)).days
+
+
+class LockUnlockTests(unittest.TestCase):
+    """Lock = account expiry only; the previous expiry is kept in the state folder."""
+
+    def setUp(self):
+        self.state = temp_state_dir()
+        self.locks = self.state / "account-locks.json"
+
+    def make(self, hash_="$6$fakesalt$fakehash", expire="", usermod=(0, "", "")):
+        shadow = (f"alice:{hash_}:19800:0:99999:7::{expire}:\n"
+                  "bob:$6$fakesalt$fakehash:19800:0:99999:7:::\n")
+        r = listing_runner(shadow=shadow)
+        r.replies["usermod"] = usermod
+        return r, rooted(r, state_dir=self.state)
+
+    @staticmethod
+    def usermods(r):
         return [a for a in r.argvs() if a[0].endswith("/usermod")]
 
-    def test_unlock_key_only_only_clears_expiry(self):
-        for hash_ in ("!", "*", "!!", "!*"):
-            self.assertEqual(self.unlock(hash_), [["/usr/sbin/usermod", "-e", "", "alice"]],
-                             hash_)
+    def records(self):
+        return json.loads(self.locks.read_text())
 
-    def test_unlock_undoes_password_lock_over_real_hash(self):
-        self.assertEqual(self.unlock("!$6$fakesalt$fakehash"),
-                         [["/usr/sbin/usermod", "-U", "-e", "", "alice"]])
+    def test_lock_records_previous_expiry_and_only_sets_expiry(self):
+        r, b = self.make(expire=str(day("2027-06-01")))
+        b.lock("alice")
+        self.assertEqual(self.usermods(r), [["/usr/sbin/usermod", "-e", "1", "alice"]])
+        self.assertEqual(self.records(), {"alice": str(day("2027-06-01"))})
 
-    def test_unlock_unlocked_hash_only_clears_expiry(self):
-        self.assertEqual(self.unlock("$6$fakesalt$fakehash"),
-                         [["/usr/sbin/usermod", "-e", "", "alice"]])
+    def test_lock_without_expiry_records_empty(self):
+        r, b = self.make()
+        b.lock("alice")
+        self.assertEqual(self.records(), {"alice": ""})
 
-    def test_unlock_without_readable_shadow_only_clears_expiry(self):
-        self.assertEqual(self.unlock("!$6$x$y", shadow_rc=2),
-                         [["/usr/sbin/usermod", "-e", "", "alice"]])
+    def test_unlock_restores_recorded_expiry(self):
+        r, b = self.make(expire=str(day("2027-06-01")))
+        b.lock("alice")
+        b.unlock("alice")
+        self.assertEqual(self.usermods(r)[-1],
+                         ["/usr/sbin/usermod", "-e", "2027-06-01", "alice"])
+        self.assertEqual(self.records(), {})
+
+    def test_unlock_restores_no_expiry(self):
+        r, b = self.make()
+        b.lock("alice")
+        b.unlock("alice")
+        self.assertEqual(self.usermods(r)[-1], ["/usr/sbin/usermod", "-e", "", "alice"])
+
+    def test_unlock_without_record_clears_expiry(self):
+        r, b = self.make(expire="1")
+        b.unlock("alice")
+        self.assertEqual(self.usermods(r), [["/usr/sbin/usermod", "-e", "", "alice"]])
+
+    def test_negative_previous_expiry_unlocks_to_none(self):
+        r, b = self.make(expire="-1")
+        b.lock("alice")
+        b.unlock("alice")
+        self.assertEqual(self.usermods(r)[-1], ["/usr/sbin/usermod", "-e", "", "alice"])
+
+    def test_locking_twice_keeps_the_first_record(self):
+        r, b = self.make(expire=str(day("2027-06-01")))
+        b.lock("alice")
+        r.replies["getent"] = listing_runner(
+            shadow="alice:$6$fakesalt$fakehash:19800:0:99999:7::1:\n").replies["getent"]
+        b.lock("alice")
+        self.assertEqual(self.records(), {"alice": str(day("2027-06-01"))})
+
+    def test_password_lock_hashes_are_never_touched(self):
+        for hash_ in ("!$6$fakesalt$fakehash", "!", "*", "!!", "$6$fakesalt$fakehash"):
+            r, b = self.make(hash_=hash_)
+            b.lock("alice")
+            b.unlock("alice")
+            for argv in self.usermods(r):
+                self.assertNotIn("-L", argv, hash_)
+                self.assertNotIn("-U", argv, hash_)
+                self.assertNotIn("-p", argv, hash_)
+
+    def test_state_file_is_private_and_has_no_hash(self):
+        r, b = self.make(hash_="!$6$fakesalt$fakehash", expire="30000")
+        b.lock("alice")
+        self.assertEqual(stat.S_IMODE(os.stat(self.locks).st_mode), 0o600)
+        self.assertNotIn("fakehash", self.locks.read_text())
+        self.assertEqual(stat.S_IMODE(os.stat(self.state).st_mode), 0o700)
+        self.assertEqual(sorted(os.listdir(self.state)), ["account-locks.json"])  # no temp left
+
+    def test_corrupt_or_odd_state_is_no_record(self):
+        for text in ("{not json", "[1, 2]", '{"alice": 5}', '{"alice": "--help"}',
+                     '{"alice": "2027-06-01"}'):
+            self.state.mkdir(parents=True, exist_ok=True)
+            self.locks.write_text(text)
+            r, b = self.make(expire="1")
+            b.unlock("alice")
+            self.assertEqual(self.usermods(r), [["/usr/sbin/usermod", "-e", "", "alice"]], text)
+
+    def test_corrupt_state_does_not_stop_a_lock(self):
+        self.state.mkdir(parents=True)
+        self.locks.write_text("{not json")
+        r, b = self.make(expire="30000")
+        b.lock("alice")
+        self.assertEqual(self.records(), {"alice": "30000"})
+
+    def test_failed_lock_keeps_no_record(self):
+        r, b = self.make(expire="30000", usermod=(1, "", "usermod: no"))
+        with self.assertRaises(sa.AccountError):
+            b.lock("alice")
+        self.assertFalse(self.locks.exists() and self.records())
+
+    def test_failed_unlock_keeps_the_record(self):
+        r, b = self.make(expire="30000")
+        b.lock("alice")
+        r.replies["usermod"] = (1, "", "usermod: no")
+        with self.assertRaises(sa.AccountError):
+            b.unlock("alice")
+        self.assertEqual(self.records(), {"alice": "30000"})
+
+    def test_unwritable_state_refuses_the_lock(self):
+        blocker = self.state.parent / "file"
+        blocker.write_text("x")
+        r = listing_runner(shadow="alice:$6$x$y:19800:0:99999:7:::\n")
+        b = rooted(r, state_dir=blocker / "state")  # a folder inside a file can't be made
+        with self.assertRaises(sa.AccountError) as cm:
+            b.lock("alice")
+        self.assertEqual(cm.exception.code, "system_refused")
+        self.assertEqual(self.usermods(r), [])
 
     def test_unlock_failure_message_has_no_hash(self):
-        r = listing_runner(shadow="alice:!$6$fakesalt$fakehash:19800:0:99999:7::1:\n")
-        r.replies["usermod"] = (1, "", "usermod: no")
+        r, b = self.make(hash_="!$6$fakesalt$fakehash", expire="1",
+                         usermod=(1, "", "usermod: no"))
         with self.assertRaises(sa.AccountError) as cm:
-            rooted(r).unlock("alice")
+            b.unlock("alice")
         self.assertNotIn("fakehash", cm.exception.message)
+
+    def test_default_state_dir_is_the_setting_default(self):
+        b = sa.LinuxBackend(runner=FakeRunner(), find=find)
+        self.assertEqual(b.state_dir, Path(sa.DEFAULT_STATE_DIR).expanduser())
 
 
 class ListTests(unittest.TestCase):
@@ -253,19 +375,17 @@ class ActionTests(unittest.TestCase):
             (["/usr/sbin/chpasswd"], "alice:pw1\n"),
         ])
 
-    def test_group_lock_delete_argv(self):
+    def test_group_delete_argv(self):
         r = FakeRunner()
         b = backend(r)
         b.add_to_group("alice", "docker")
         b.remove_from_group("alice", "docker")
-        b.lock("alice")
         b.delete_user("alice", keep_home=False)
         b.delete_user("alice", keep_home=True)
         b.set_password("alice", "pw2")
         self.assertEqual(r.calls, [
             (["/usr/sbin/gpasswd", "-a", "alice", "docker"], None),
             (["/usr/sbin/gpasswd", "-d", "alice", "docker"], None),
-            (["/usr/sbin/usermod", "-L", "-e", "1", "alice"], None),
             (["/usr/sbin/userdel", "-r", "alice"], None),
             (["/usr/sbin/userdel", "alice"], None),
             (["/usr/sbin/chpasswd"], "alice:pw2\n"),

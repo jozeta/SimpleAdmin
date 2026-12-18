@@ -338,15 +338,24 @@ export function mountUsers(page, { os } = {}) {
   }
 
   // Runs one change. Resolves true when it went through; the server's own message on a refusal.
+  // A change that worked only in part answers {warning}: shown as a longer-lived toast (Låda
+  // Glass toasts have no warn type, so info). The list reloads after every change, failed ones
+  // too, so the drawer never shows a state the server no longer has.
   async function change(name, run, { ok, failTitle }) {
+    let result;
     try {
-      await run();
+      result = await run();
     } catch (err) {
       if (err instanceof ApiError && err.code === "no_such_user") stale(name);
-      else toast(failTitle, { type: "bad", description: describe(err) });
+      else {
+        toast(failTitle, { type: "bad", description: describe(err) });
+        await load({ quiet: true });
+      }
       return false;
     }
-    toast(ok, { type: "ok" });
+    const warning = result && typeof result.warning === "string" ? result.warning : "";
+    if (warning) toast(ok, { type: "info", description: warning, duration: 10000 });
+    else toast(ok, { type: "ok" });
     await load({ quiet: true });
     return true;
   }
@@ -639,6 +648,7 @@ export function mountUsers(page, { os } = {}) {
         busy = false;
         submit.removeAttribute("aria-busy");
         toast(`Couldn't create ${n}`, { type: "bad", description: describe(err) });
+        await load({ quiet: true });
         return;
       }
       pw.clear();

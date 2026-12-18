@@ -84,13 +84,14 @@ def needs_https(https, client):
         return True
 
 
-def make_accounts(platform=None):
-    """The account service for this OS, or None where there is no backend yet."""
+def make_accounts(platform=None, state_dir=None):
+    """The account service for this OS, or None where there is no backend yet.
+    `state_dir` is where the Linux backend keeps the expiry an account had before a lock."""
     platform = sys.platform if platform is None else platform
     if platform == "darwin":
         return Accounts(MacBackend(), platform="darwin")
     if platform.startswith("linux"):
-        return Accounts(LinuxBackend(), platform="linux")
+        return Accounts(LinuxBackend(state_dir=state_dir), platform="linux")
     return None
 
 
@@ -126,7 +127,10 @@ def apply_users_change(accounts, name, action, body, log=say, client=""):
     """Check the body's types, make one change and log one console line (never a password).
 
     `action` is "create" or one of the /api/users/<name>/ actions. Raises AccountError.
+    Returns a warning for a change that worked only in part (a lock whose open sessions
+    could not be ended), otherwise None.
     """
+    warning = None
     if not isinstance(body, dict):
         raise AccountError(400, "bad_request", "Send a JSON object.")
     if action == "create":
@@ -146,12 +150,15 @@ def apply_users_change(accounts, name, action, body, log=say, client=""):
     elif action == "lock":
         locked = _body_bool(body, "locked")
         end_sessions = _body_bool(body, "end_sessions", False)
-        accounts.set_locked(name, locked, end_sessions)
+        result = accounts.set_locked(name, locked, end_sessions) or {}
         what = "locked" if locked else "unlocked"
+        if locked and end_sessions and result.get("sessions_ended") is False:
+            warning = "%s is locked, but their open sessions couldn't be ended." % name
     else:
         accounts.delete(name, _body_bool(body, "keep_home", True))
         what = "deleted"
     log("User %s %s (from %s)" % (name, what, client))
+    return warning
 
 
 class IdleTracker:
@@ -687,11 +694,14 @@ class Handler(BaseHTTPRequestHandler):
     def _users_change(self, name, action):
         body = self._read_json()
         try:
-            user = self.server.change_user(name, action, body, _printable(self._client_ip()))
+            user, warning = self.server.change_user(name, action, body,
+                                                    _printable(self._client_ip()))
         except AccountError as exc:
             self._error(exc.status, exc.code, exc.message)
             return
-        if action == "create":
+        if warning:
+            self._json(200, {"warning": warning})
+        elif action == "create":
             self._json(201, {"user": user})
         elif action == "groups":
             self._json(200, {"user": user})
@@ -804,7 +814,8 @@ class Server(ThreadingHTTPServer):
         """host_names and host_ips are the names given to the certificate; ips and hostname
         are the start-up values reused by /api/system and the console."""
         self.settings = settings
-        self._accounts_factory = accounts_factory or make_accounts
+        self._accounts_factory = accounts_factory or \
+            (lambda: make_accounts(state_dir=settings.state_dir))
         self._accounts = None
         self._accounts_made = False
         self._accounts_lock = threading.Lock()
@@ -858,20 +869,21 @@ class Server(ThreadingHTTPServer):
 
     def change_user(self, name, action, body, client):
         """One account change at a time (the safeguards read the current state, so two
-        requests must not interleave). Returns the user's listing entry for create and groups;
-        a listing that fails after the change must not turn it into an error."""
+        requests must not interleave). Returns (the user's listing entry for create and
+        groups, else None; a warning or None). A listing that fails after the change must not
+        turn it into an error."""
         with self._users_lock:
             accounts = self.get_accounts()
-            apply_users_change(accounts, name, action, body, say, client)
+            warning = apply_users_change(accounts, name, action, body, say, client)
             if action not in ("create", "groups"):
-                return None
+                return None, warning
             wanted = body["name"] if action == "create" else name
             try:
                 found = next((u for u in accounts.snapshot()["users"] if u["name"] == wanted),
                              None)
             except Exception:  # noqa: BLE001  (the change is done; report it as done)
                 found = None
-            return found or {"name": wanted}
+            return found or {"name": wanted}, warning
 
     def is_elevated(self):
         return self._euid() == 0

@@ -1,10 +1,15 @@
 # Linux account backend: reads getent; runs useradd, chpasswd, gpasswd, usermod, userdel, loginctl
 # and pkill.
+import datetime
+import json
 import subprocess
+import tempfile
 
 _TOOL_DIRS = ("/usr/sbin", "/usr/bin", "/sbin", "/bin")
 _LOGIN_DEFS = "/etc/login.defs"
 _NO_LOGIN_SHELLS = ("nologin", "false")
+_LOCKS_FILE = "account-locks.json"  # user name -> the shadow expiry field from before a lock
+_EPOCH = datetime.date(1970, 1, 1)
 
 
 class Runner:
@@ -89,39 +94,47 @@ def _shadow_rows(text: str):
             yield f
 
 
+def _expired(expire: str, today: int) -> Optional[bool]:
+    """Shadow field 8: empty or negative (-1, "never" for glibc and pam_unix) is not expired;
+    a day number on or before today is. None when it can't be read."""
+    if expire == "":
+        return False
+    try:
+        day = int(expire)
+    except ValueError:
+        return None
+    return 0 <= day <= today
+
+
 def parse_shadow_locked(text: str, today: int) -> Dict[str, Optional[bool]]:
-    """Per user: True when the account has expired (shadow field 8 set and <= today).
+    """Per user: True when the account has expired (shadow field 8 set, not negative and
+    <= today).
 
     A password hash starting with "!" or "*" is not a lock here: SSH-key-only accounts have
     one and can still sign in. None for a line that can't be read."""
     locked: Dict[str, Optional[bool]] = {}
     for f in _shadow_rows(text):
-        expire = f[7].strip() if len(f) >= 8 else None
-        if expire is None:
-            locked[f[0]] = None
-        elif expire == "":
-            locked[f[0]] = False
-        else:
-            try:
-                locked[f[0]] = int(expire) <= today
-            except ValueError:
-                locked[f[0]] = None
+        locked[f[0]] = _expired(f[7].strip(), today) if len(f) >= 8 else None
     return locked
 
 
-def password_lock_undoable(hash_: Optional[str]) -> bool:
-    """True when the hash is one "!" in front of a real hash (what `usermod -L` makes), so
-    `usermod -U` gives back a working password and never an empty one."""
-    if not hash_ or not hash_.startswith("!"):
-        return False
-    rest = hash_[1:]
-    return bool(rest) and rest[0] not in "!*"
+def expiry_argument(recorded) -> str:
+    """The `usermod -e` value that gives back a recorded shadow expiry: YYYY-MM-DD for a
+    day number, "" (no expiry) for anything else."""
+    if not isinstance(recorded, str) or not re.fullmatch(r"[0-9]{1,6}", recorded):
+        return ""
+    try:
+        return (_EPOCH + datetime.timedelta(days=int(recorded))).isoformat()
+    except OverflowError:
+        return ""
 
 
 class LinuxBackend:
-    def __init__(self, runner=None, find=find_tool):
+    def __init__(self, runner=None, find=find_tool, state_dir=None):
         self.runner = runner if runner is not None else Runner()
         self.find = find
+        self.state_dir = Path(state_dir) if state_dir is not None \
+            else Path(DEFAULT_STATE_DIR).expanduser()
         self.euid = os.geteuid
         self.today = lambda: int(time.time() // 86400)  # days since 1970, as in shadow
 
@@ -224,15 +237,81 @@ class LinuxBackend:
     def remove_from_group(self, name: str, group: str) -> None:
         self._run("gpasswd", ["-d", name, group])
 
+    # Lock = account expiry only (`usermod -e 1`): sshd and PAM refuse an expired account for
+    # passwords and keys alike, and the password hash is never touched. The expiry the account
+    # had before is kept in STATE_DIR and given back on unlock.
+    def _locks_path(self) -> Path:
+        return self.state_dir / _LOCKS_FILE
+
+    def _read_locks(self) -> Dict[str, str]:
+        """The recorded expiries; a missing or unreadable file is no records."""
+        try:
+            with open(self._locks_path(), encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
+
+    def _write_locks(self, locks: Dict[str, str]) -> None:
+        """Replace the file in one step: a private temp file, then os.replace."""
+        self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix="locks-", suffix=".tmp", dir=str(self.state_dir))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:  # mkstemp makes it 0600
+                json.dump(locks, f, sort_keys=True)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, str(self._locks_path()))
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def _save_locks(self, locks: Dict[str, str]) -> None:
+        try:
+            self._write_locks(locks)
+        except OSError as e:
+            raise AccountError(502, "system_refused",
+                               "The lock record in %s could not be saved: %s" % (
+                                   self.state_dir, e.strerror or e)) from None
+
+    def _expire_field(self, name: str) -> str:
+        """The user's shadow expiry field as it is now ("" when none or unreadable)."""
+        for f in _shadow_rows(self._shadow() or ""):
+            if f[0] == name and len(f) >= 8:
+                return f[7].strip()
+        return ""
+
     def lock(self, name: str) -> None:
-        self._run("usermod", ["-L", "-e", "1", name])
+        before = self._read_locks()
+        current = self._expire_field(name)
+        locks = dict(before)
+        if _expired(current, self.today()) is not True or name not in locks:
+            # Already expired with a record: keep the record, it holds the real expiry.
+            locks[name] = "" if _expired(current, self.today()) is not False else current
+        self._save_locks(locks)
+        try:
+            self._run("usermod", ["-e", "1", name])
+        except AccountError:
+            try:
+                self._write_locks(before)
+            except OSError:
+                pass
+            raise
 
     def unlock(self, name: str) -> None:
-        # Clear the expiry that lock set; undo the password lock only where it covers a real
-        # hash, so a key-only account ("!" or "*") never ends up with an empty password.
-        hash_ = next((f[1] for f in _shadow_rows(self._shadow() or "")
-                      if f[0] == name and len(f) > 1), None)
-        self._run("usermod", (["-U"] if password_lock_undoable(hash_) else []) + ["-e", "", name])
+        locks = self._read_locks()
+        self._run("usermod", ["-e", expiry_argument(locks.get(name, "")), name])
+        if name in locks:
+            del locks[name]
+            try:
+                self._write_locks(locks)
+            except OSError:
+                pass  # the unlock worked; the next lock overwrites a stale record
 
     def delete_user(self, name: str, keep_home: bool) -> None:
         self._run("userdel", ([] if keep_home else ["-r"]) + [name])

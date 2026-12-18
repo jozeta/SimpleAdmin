@@ -206,15 +206,27 @@ class MacBackend(LinuxBackend):
     def create_user(self, name: str, full_name: str, password: str) -> None:
         args = ["-addUser", name] + (["-fullName", full_name] if full_name else []) \
             + ["-password", "-"]
+        existed = self._exists(name)
         code, out = self._prompt("sysadminctl", args, password)
         if code != 0:
-            raise self._refused("sysadminctl", code, out, password)
+            error = self._refused("sysadminctl", code, out, password)
+            if not existed:
+                self._remove_partial(name)
+            raise error
         if self._exists(name):
             return  # created: the account is there whatever the tool logged
         if self._failure_lines(out):
             raise self._refused("sysadminctl", code, out, password)
         raise AccountError(502, "system_refused",
                            "sysadminctl did not create the user %s." % name)
+
+    def _remove_partial(self, name: str) -> None:
+        """Delete an account a failed -addUser left behind (only ever one this call made)."""
+        try:
+            if self._exists(name):
+                self._call("sysadminctl", ["-deleteUser", name])
+        except Exception:  # noqa: BLE001  (the create's own error is the one to report)
+            pass
 
     def set_password(self, name: str, password: str) -> None:
         code, out = self._prompt(

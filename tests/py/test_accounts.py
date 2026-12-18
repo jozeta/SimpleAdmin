@@ -24,6 +24,16 @@ class ValidationTests(unittest.TestCase):
                 sa.validate_full_name(bad)
             self.assertEqual(cm.exception.status, 400)
 
+    def test_full_name_must_not_start_with_a_dash(self):
+        for bad in ("-", "-addUser", "--help", "-password"):
+            with self.assertRaises(sa.AccountError) as cm:
+                sa.validate_full_name(bad)
+            self.assertEqual((cm.exception.status, cm.exception.code), (400, "bad_request"))
+            self.assertEqual(cm.exception.message,
+                             "The full name must not start with -.")
+        self.assertEqual(sa.validate_full_name("Anne-Marie"), "Anne-Marie")
+        self.assertEqual(sa.validate_full_name(""), "")
+
     def test_validate_password(self):
         for ok in ("x", "x" * 256, "pa ss:wörd"):
             self.assertEqual(sa.validate_password(ok), ok)
@@ -86,6 +96,21 @@ class CurrentUserTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SUDO_USER": ""}), mock.patch("pwd.getpwuid") as pw:
             pw.return_value.pw_name = "bob"
             self.assertEqual(sa.current_user_names(), {"bob"})
+
+    def test_uid_without_passwd_entry_is_skipped(self):
+        # containers often run as a UID that has no passwd entry
+        gone = mock.patch("pwd.getpwuid", side_effect=KeyError("getpwuid(): uid not found"))
+        with mock.patch.dict(os.environ, {"SUDO_USER": "alice"}), gone:
+            self.assertEqual(sa.current_user_names(), {"alice"})
+        env = {k: v for k, v in os.environ.items() if k != "SUDO_USER"}
+        with mock.patch.dict(os.environ, env, clear=True), gone:
+            self.assertEqual(sa.current_user_names(), set())
+
+    def test_service_builds_for_uid_without_passwd_entry(self):
+        with mock.patch("pwd.getpwuid", side_effect=KeyError("uid not found")):
+            acc = sa.Accounts(FakeBackend([mkuser("bob")], ["staff"]), platform="linux")
+            self.assertEqual(acc.current, set())
+            self.assertEqual([u["name"] for u in acc.snapshot()["users"]], ["bob"])
 
 
 def mkuser(name, groups=(), locked=False, uid=1000):
@@ -200,6 +225,7 @@ class AccountsTests(unittest.TestCase):
     def test_inputs_validated_before_backend(self):
         refused(self, 400, "bad_request", self.acc.create, "Bad", "", "pw", [])
         refused(self, 400, "bad_request", self.acc.create, "dan", "a:b", "pw", [])
+        refused(self, 400, "bad_request", self.acc.create, "dan", "-password", "pw", [])
         refused(self, 400, "bad_request", self.acc.create, "dan", "", "", [])
         refused(self, 400, "bad_request", self.acc.reset_password, "bob", "a\nb")
         refused(self, 400, "bad_request", self.acc.change_groups, "bob", "sudo", [])
@@ -320,6 +346,22 @@ class AccountsTests(unittest.TestCase):
         self.assertEqual(self.writes(), [("lock", "bob")])
         self.acc.set_locked("bob", True, True)
         self.assertEqual(self.writes()[-2:], [("lock", "bob"), ("end_sessions", "bob")])
+
+    def test_lock_result_says_whether_sessions_ended(self):
+        self.assertEqual(self.acc.set_locked("bob", True, True), {"sessions_ended": True})
+        self.assertEqual(self.acc.set_locked("bob", True, False), {"sessions_ended": False})
+        self.assertEqual(self.acc.set_locked("bob", False, False), {"sessions_ended": False})
+
+    def test_lock_that_worked_is_not_failed_by_ending_sessions(self):
+        self.be.fail = "end_sessions"
+        result = self.acc.set_locked("bob", True, True)
+        self.assertEqual(result, {"sessions_ended": False})
+        self.assertEqual(self.writes(), [("lock", "bob"), ("end_sessions", "bob")])
+
+    def test_failed_lock_still_raises(self):
+        self.be.fail = "lock"
+        refused(self, 502, "system_refused", self.acc.set_locked, "bob", True, True)
+        self.assertEqual(self.writes(), [("lock", "bob")])
 
     def test_unlock_never_ends_sessions(self):
         self.acc.set_locked("bob", False, True)

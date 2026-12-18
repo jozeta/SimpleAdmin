@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List
 
+DEFAULT_STATE_DIR = "~/.simpleadmin"
+
 PRIVATE_NETWORKS = (
     "127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
     "169.254.0.0/16", "fe80::/10", "fc00::/7",
@@ -92,5 +94,5 @@ def load_settings(ns):
         file_root=Path(file_root or "~").expanduser(),
         idle_timeout_s=float(idle) * 60 if idle else 0,
         allowed_networks=networks, shell=shell, features=features,
-        state_dir=Path(state_dir or "~/.simpleadmin").expanduser(),
+        state_dir=Path(state_dir or DEFAULT_STATE_DIR).expanduser(),
     )

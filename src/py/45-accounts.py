@@ -76,6 +76,8 @@ def validate_full_name(s) -> str:
     if ":" in s or "," in s or any(ord(c) < 32 or ord(c) == 127 for c in s):
         raise AccountError(
             400, "bad_request", "The full name must not contain control characters, : or ,.")
+    if s.startswith("-"):  # a system tool would read it as an option
+        raise AccountError(400, "bad_request", "The full name must not start with -.")
     return s
 
 
@@ -91,8 +93,15 @@ def validate_password(s) -> str:
 
 
 def current_user_names() -> Set[str]:
-    """The effective user and, under sudo, the user who ran sudo."""
-    names = {pwd.getpwuid(os.geteuid()).pw_name}
+    """The effective user and, under sudo, the user who ran sudo.
+
+    A UID with no passwd entry (common in containers) has no name to protect; it is left out.
+    """
+    names: Set[str] = set()
+    try:
+        names.add(pwd.getpwuid(os.geteuid()).pw_name)
+    except KeyError:
+        pass
     sudo_user = os.environ.get("SUDO_USER")
     if sudo_user:
         names.add(sudo_user)
@@ -214,16 +223,23 @@ class Accounts:
                 "This account can unlock FileVault, so its password cannot be reset here.")
         self.backend.set_password(name, password)
 
-    def set_locked(self, name, locked, end_sessions):
+    def set_locked(self, name, locked, end_sessions) -> dict:
+        """Lock or unlock. Returns {"sessions_ended": bool}: a lock that worked stays a
+        success even when its open sessions could not be ended afterwards."""
         self._user(name)
-        if locked:
-            self._guard_current(name)
-            self._guard_last_admin(name)
-            self.backend.lock(name)
-            if end_sessions:
-                self.backend.end_sessions(name)
-        else:
+        if not locked:
             self.backend.unlock(name)
+            return {"sessions_ended": False}
+        self._guard_current(name)
+        self._guard_last_admin(name)
+        self.backend.lock(name)
+        if not end_sessions:
+            return {"sessions_ended": False}
+        try:
+            self.backend.end_sessions(name)
+        except AccountError:
+            return {"sessions_ended": False}
+        return {"sessions_ended": True}
 
     def delete(self, name, keep_home):
         self._user(name)

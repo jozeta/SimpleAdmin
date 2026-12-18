@@ -58,6 +58,21 @@ def dscl_reply(exists=True, auth=""):
     return reply
 
 
+READ_DAVE = ["/usr/sbin/dscl", ".", "-read", "/Users/dave"]
+
+
+def appears():
+    """A dscl reply where the account is missing on the first read and there afterwards."""
+    reads = []
+
+    def reply(argv, _input):
+        if argv[1:3] == [".", "-read"]:
+            reads.append(argv)
+            return dscl_reply(len(reads) > 1)(argv, _input)
+        return 0, "", ""
+    return reply
+
+
 def backend(runner=None, prompt=None, finder=find):
     return sa.MacBackend(runner=runner or FakeRunner(), prompt_runner=prompt or FakePrompt(),
                          find=finder)
@@ -176,11 +191,11 @@ class ReadTests(unittest.TestCase):
 class ChangeTests(unittest.TestCase):
     def test_create_argv_and_verify(self):
         p = FakePrompt((0, ""))
-        r = FakeRunner({"dscl": dscl_reply(True)})
+        r = FakeRunner({"dscl": appears()})
         backend(r, p).create_user("dave", "Dave D", "pw1")
         self.assertEqual(p.calls, [(["/usr/sbin/sysadminctl", "-addUser", "dave", "-fullName",
                                      "Dave D", "-password", "-"], "pw1")])
-        self.assertEqual(r.argvs(), [["/usr/sbin/dscl", ".", "-read", "/Users/dave"]])
+        self.assertEqual(r.argvs(), [READ_DAVE, READ_DAVE])  # before and after
 
     def test_create_exit_zero_but_not_created(self):
         p = FakePrompt((0, ""))
@@ -189,20 +204,58 @@ class ChangeTests(unittest.TestCase):
             backend(r, p).create_user("dave", "Dave D", "pw1")
         self.assertEqual((cm.exception.status, cm.exception.code), (502, "system_refused"))
 
-    def test_create_nonzero_never_deletes(self):
+    def test_create_nonzero_without_account_deletes_nothing(self):
         p = FakePrompt((1, "refused"))
         r = FakeRunner({"dscl": dscl_reply(False)})
         with self.assertRaises(sa.AccountError):
             backend(r, p).create_user("dave", "Dave D", "pw1")
         self.assertEqual(len(p.calls), 1)
-        self.assertEqual(r.calls, [])
+        self.assertEqual(r.argvs(), [READ_DAVE, READ_DAVE])
+
+    def test_create_nonzero_cleans_up_the_account_it_made(self):
+        p = FakePrompt((1, "### Error: something went wrong"))
+        r = FakeRunner({"dscl": appears()})
+        with self.assertRaises(sa.AccountError) as cm:
+            backend(r, p).create_user("dave", "Dave D", "pw1")
+        self.assertEqual((cm.exception.status, cm.exception.code), (502, "system_refused"))
+        self.assertIn("something went wrong", cm.exception.message)
+        self.assertEqual(r.argvs()[-1], ["/usr/sbin/sysadminctl", "-deleteUser", "dave"])
+
+    def test_create_cleanup_failure_keeps_the_original_error(self):
+        p = FakePrompt((1, "### Error: first"))
+        r = FakeRunner({"dscl": appears(), "sysadminctl": (1, "", "### Error: cleanup")})
+        with self.assertRaises(sa.AccountError) as cm:
+            backend(r, p).create_user("dave", "Dave D", "pw1")
+        self.assertIn("first", cm.exception.message)
+        self.assertNotIn("cleanup", cm.exception.message)
+        r = FakeRunner({"dscl": appears(), "sysadminctl": OSError("gone")})
+        with self.assertRaises(sa.AccountError) as cm:
+            backend(r, FakePrompt((1, "### Error: first"))).create_user("dave", "", "pw1")
+        self.assertIn("first", cm.exception.message)
+
+    def test_create_nonzero_never_deletes_an_account_that_was_there(self):
+        p = FakePrompt((1, "### Error: exists"))
+        r = FakeRunner({"dscl": dscl_reply(True)})
+        with self.assertRaises(sa.AccountError):
+            backend(r, p).create_user("dave", "Dave D", "pw1")
+        self.assertFalse(any("-deleteUser" in a for a in r.argvs()))
 
     def test_create_exit_zero_with_log_words_but_created_is_success(self):
         p = FakePrompt((0, "2026 sysadminctl[1:2] ### MKBDeviceSetGracePeriod error 1\n"
                            "Failed to update keychain password (-25300)\n"))
-        r = FakeRunner({"dscl": dscl_reply(True)})
+        r = FakeRunner({"dscl": appears()})
         backend(r, p).create_user("dave", "Dave D", "pw1")
-        self.assertEqual(r.argvs(), [["/usr/sbin/dscl", ".", "-read", "/Users/dave"]])
+        self.assertEqual(r.argvs(), [READ_DAVE, READ_DAVE])
+
+    def test_dash_full_name_never_reaches_sysadminctl(self):
+        p = FakePrompt((0, ""))
+        r = FakeRunner({"dscl": dscl_reply(False)})
+        acc = sa.Accounts(backend(r, p), platform="darwin", current={"me"})
+        acc.backend._load = lambda: ([], [])
+        with self.assertRaises(sa.AccountError) as cm:
+            acc.create("dave", "-addUser", "pw1", [])
+        self.assertEqual((cm.exception.status, cm.exception.code), (400, "bad_request"))
+        self.assertEqual(p.calls, [])
 
     def test_create_exit_zero_with_error_and_not_created_reports_the_tool(self):
         p = FakePrompt((0, "### Error:-14090 File:x Line:1"))

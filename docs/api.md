@@ -90,7 +90,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/users` `{name, full_name, password, groups[]}` | session + origin + header; `users` on; elevated | `201 {user}` |
 | `POST /api/users/<name>/groups` `{add[], remove[]}` | as above | `200 {user}` |
 | `POST /api/users/<name>/password` `{password}` | as above | `204` |
-| `POST /api/users/<name>/lock` `{locked, end_sessions}` | as above | `204` |
+| `POST /api/users/<name>/lock` `{locked, end_sessions}` | as above | `204`, or `200 {warning}` when the lock worked but the open sessions couldn't be ended |
 | `POST /api/users/<name>/delete` `{keep_home}` | as above | `204` |
 | `WS /ws/stats` | session + `Origin` at the handshake; `dashboard` on | A stats object (as `/api/stats`) every 2 s; closed with code 1008 within 1 s of the session ending (logout) |
 
@@ -133,9 +133,9 @@ tools can't list the accounts it answers `502 system_refused` with their message
 - `filevault`: FileVault is on (macOS; `false` elsewhere).
 - `users[]`: `{name, full_name, id, groups[], locked, admin, system, current}`. `locked` is `null`
   when it can't be read without rights. On Linux, `locked` means the account has expired (shadow
-  expiry set and not in the future, read as root from `getent shadow`), which is what Lock sets; a
-  password hash of `!` or `*` alone (an SSH-key-only account) is not locked, and such an account
-  counts as an enabled administrator. `current` marks the account the server runs as (under
+  expiry set, not negative and not in the future, read as root from `getent shadow`), which is
+  what Lock sets; an expiry of `-1` means never. A password hash of `!` or `*` alone (an
+  SSH-key-only account) is not locked, and such an account counts as an enabled administrator. `current` marks the account the server runs as (under
   `sudo`, also the user who ran `sudo`).
 - `groups[]`: `{name, id, members[], admin, system, primary[]}`. `primary` lists the users whose
   primary group this is; they can't be removed from it.
@@ -157,11 +157,23 @@ a delete without it keeps the home folder, `full_name` to `""`, the lists to `[]
 
 - Password: 1–256 characters, no control characters, at most 512 bytes in UTF-8. With
   `HTTPS = False` a password is only accepted from this machine (loopback).
-- Full name: at most 64 characters, no control characters, no `:` and no `,`.
+- Full name: at most 64 characters, no control characters, no `:` and no `,`, and it must not
+  start with `-`.
 - Passwords never appear in a response, an error message or the console. Each change prints one
   console line, for example `User alice created (from 192.168.1.20)`, then `deleted`,
   `password reset`, `locked`, `unlocked` or `groups changed` in the same form. Changes are made one
   at a time.
+
+Lock and unlock:
+
+- On Linux, Lock sets only the account expiry (`usermod -e 1`); the password hash is never
+  touched. The expiry the account had before is kept in `STATE_DIR/account-locks.json` (mode
+  0600, user name → previous shadow expiry, `""` for none; no hashes) and Unlock gives it back
+  (`usermod -e <that date>`, or `""` when there is no record). On a Mac, Lock is
+  `pwpolicy disableuser` and Unlock `enableuser`.
+- With `end_sessions: true`, a lock that worked but whose open sessions couldn't be ended
+  answers `200 {"warning": "<name> is locked, but their open sessions couldn't be ended."}`
+  instead of `204`; the console line is the normal `User <name> locked (from …)`.
 
 Error codes of these routes (all `{error, message}`):
 

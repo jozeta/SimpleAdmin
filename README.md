@@ -96,7 +96,7 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
 | `ALLOWED_NETWORKS` | `["private"]` | Who may connect: `private` means this machine and private LAN addresses; or list CIDRs |
 | `SHELL` | `""` | The terminal's shell; empty means your login shell, or PowerShell on Windows |
 | `FEATURES` | all on | Turn off individual areas, such as the terminal, power or users and groups |
-| `STATE_DIR` | `~/.simpleadmin` or `%LOCALAPPDATA%\SimpleAdmin` | Where the generated certificate is kept |
+| `STATE_DIR` | `~/.simpleadmin` or `%LOCALAPPDATA%\SimpleAdmin` | Where the generated certificate is kept, and on Linux the expiry each locked account had before (`account-locks.json`) |
 
 ## How to
 
@@ -110,7 +110,7 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
 - **Manage users and groups:** open **Users**. Without administrator rights a banner says so and
   every change is greyed with a lock icon; start SimpleAdmin with `sudo` (or as root) to use them.
   - *Create:* **New user**, then a name (lowercase letters, digits, `_` and `-`, at most 32), an
-    optional full name and a password; pick groups if you like (other users' personal groups
+    optional full name (it can't start with `-`) and a password; pick groups if you like (other users' personal groups
     aren't offered). Joining an administrator group asks first, and so does, on Linux, a group
     that amounts to root: `docker`, `lxd`, `disk`, `shadow`, `libvirt` or `root`.
   - *Groups:* open a user (the whole row is clickable) and tick or untick groups. The primary group
@@ -119,11 +119,13 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
     of UTF-8, because the macOS password prompt can't carry more faithfully. This does not apply
     to SimpleAdmin's own login `PASSWORD`, which has no rules. Passwords need HTTPS unless the
     request comes from the same computer.
-  - *Lock or unlock:* locking can also end the user's open sessions. On Linux, locking expires the
-    account and locks its password (`usermod -L -e 1`), so SSH keys stop working too; an account is
-    shown as locked when it has expired. An account whose password is only `!` or `*` (an
-    SSH-key-only account, such as `ubuntu` on a cloud server) is not locked. Unlocking clears the
-    expiry and undoes only the password lock that Lock added, never leaving an empty password.
+  - *Lock or unlock:* locking can also end the user's open sessions; if that part fails, the
+    account is still locked and a warning says the sessions stay open. On Linux, locking only
+    expires the account (`usermod -e 1`), which stops password and SSH-key logins alike; the
+    password itself is never touched. The expiry the account had before (if any) is kept in
+    `STATE_DIR/account-locks.json` and given back on unlock; an account with no record unlocks to
+    no expiry. An account is shown as locked when it has expired. An account whose password is only
+    `!` or `*` (an SSH-key-only account, such as `ubuntu` on a cloud server) is not locked.
     On a Mac, locking disables the user (`pwpolicy disableuser`).
   - *Delete:* type the name to confirm and choose to keep or delete the home folder (the API keeps
     it unless told otherwise).

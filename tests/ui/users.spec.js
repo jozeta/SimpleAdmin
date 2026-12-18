@@ -242,6 +242,55 @@ test("lock offers to end open sessions (ticked); unlock has no checkbox", async 
   expect(calls[1]).toEqual({ path: "/api/users/locky/lock", body: { locked: false } });
 });
 
+test("a lock whose sessions couldn't be ended shows the warning and reloads", async ({ page, server }) => {
+  const data = sampleData();
+  const warning = "bob is locked, but their open sessions couldn't be ended.";
+  const { state } = await stub(page, data, (path, body, st) => {
+    st.data = { ...data, users: data.users.map((u) => (u.name === "bob" ? { ...u, locked: true } : u)) };
+    return { status: 200, json: { warning } };
+  });
+  await openUsers(page, server);
+  const before = state.listings;
+  await user(page, "bob").click();
+  await drawer(page, "bob").getByRole("button", { name: "Lock" }).click();
+  await page.getByRole("dialog", { name: "Lock bob" }).getByRole("button", { name: "Lock account" }).click();
+  await expect(page.getByText(warning)).toBeVisible();
+  await expect(page.locator(".lg-toast.lg-bad")).toHaveCount(0);
+  await expect(drawer(page, "bob").getByRole("button", { name: "Unlock" })).toBeVisible();
+  expect(state.listings).toBeGreaterThan(before);
+});
+
+test("a failed change reloads the list so the drawer isn't stale", async ({ page, server }) => {
+  const data = sampleData();
+  const { state } = await stub(page, data, (path, body, st) => {
+    // Someone else locked bob meanwhile; this request fails.
+    st.data = { ...data, users: data.users.map((u) => (u.name === "bob" ? { ...u, locked: true } : u)) };
+    return { status: 502, json: { error: "system_refused", message: "usermod failed: busy" } };
+  });
+  await openUsers(page, server);
+  const before = state.listings;
+  await user(page, "bob").click();
+  await drawer(page, "bob").getByRole("button", { name: "Lock" }).click();
+  await page.getByRole("dialog", { name: "Lock bob" }).getByRole("button", { name: "Lock account" }).click();
+  await expect(page.getByText("usermod failed: busy")).toBeVisible();
+  await expect.poll(() => state.listings).toBeGreaterThan(before);
+  await page.getByRole("dialog", { name: "Lock bob" }).getByRole("button", { name: "Cancel" }).click();
+  await expect(drawer(page, "bob").getByRole("button", { name: "Unlock" })).toBeVisible();
+});
+
+test("a failed create reloads the list", async ({ page, server }) => {
+  const { state } = await stub(page, sampleData(), () => ({ status: 502, json: { error: "system_refused", message: "useradd failed: no" } }));
+  await openUsers(page, server);
+  const before = state.listings;
+  await page.getByRole("button", { name: "New user" }).click();
+  const dlg = drawer(page, "New user");
+  await dlg.getByLabel("User name").fill("dan");
+  await dlg.getByLabel("Password", { exact: true }).fill("Pass-w0rd");
+  await dlg.getByRole("button", { name: "Create user" }).click();
+  await expect(page.getByText("useradd failed: no")).toBeVisible();
+  await expect.poll(() => state.listings).toBeGreaterThan(before);
+});
+
 test("reset password sends the password and clears it", async ({ page, server }) => {
   const { calls } = await stub(page, sampleData());
   await openUsers(page, server);

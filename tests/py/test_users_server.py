@@ -23,6 +23,7 @@ class FakeAccounts:
         self.active = 0
         self.overlap = False
         self.delay = 0.0
+        self.lock_result = None
 
     def _change(self, *call):
         self.active += 1
@@ -47,6 +48,7 @@ class FakeAccounts:
 
     def set_locked(self, *a):
         self._change("lock", *a)
+        return self.lock_result
 
     def delete(self, *a):
         self._change("delete", *a)
@@ -179,6 +181,37 @@ class UsersHandlerTests(unittest.TestCase):
         status, out, _ = self.call("POST", "/api/users", {"name": "carol", "password": "x"})
         self.assertEqual((status, out), (201, {"user": {"name": "carol"}}))
         self.assertEqual(len(acc.calls), 3)
+
+    def test_lock_with_sessions_left_open_is_200_with_a_warning(self):
+        acc = FakeAccounts()
+        acc.lock_result = {"sessions_ended": False}
+        self.start(acc)
+        status, out, _ = self.call("POST", "/api/users/alice/lock",
+                                   {"locked": True, "end_sessions": True})
+        self.assertEqual((status, out), (200, {
+            "warning": "alice is locked, but their open sessions couldn't be ended."}))
+        acc.lock_result = {"sessions_ended": True}
+        status, _, payload = self.call("POST", "/api/users/alice/lock",
+                                       {"locked": True, "end_sessions": True})
+        self.assertEqual((status, payload), (204, b""))
+        acc.lock_result = {"sessions_ended": False}  # not asked to end them: no warning
+        status, _, payload = self.call("POST", "/api/users/alice/lock", {"locked": True})
+        self.assertEqual((status, payload), (204, b""))
+
+    def test_default_accounts_get_the_state_dir(self):
+        settings = sa.load_settings({
+            "PASSWORD": PASSWORD, "PORT": free_port(), "BIND": "127.0.0.1", "HTTPS": False,
+            "FILE_ROOT": "~", "IDLE_TIMEOUT_MINUTES": 0, "ALLOWED_NETWORKS": ["private"],
+            "SHELL": "", "FEATURES": {}, "STATE_DIR": "/tmp/sa-state-for-tests",
+        })
+        server = sa.Server(settings, None, sa.IdleTracker(0), ["localhost"], ["127.0.0.1"],
+                           "host", ["127.0.0.1"])
+        self.addCleanup(server.server_close)
+        from unittest import mock
+        with mock.patch.object(sa.sys, "platform", "linux"):
+            acc = server.get_accounts()
+        self.assertNotIsInstance(acc.backend, sa.MacBackend)
+        self.assertEqual(str(acc.backend.state_dir), "/tmp/sa-state-for-tests")
 
     def test_changes_never_overlap(self):
         acc = FakeAccounts()

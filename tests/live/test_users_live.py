@@ -9,13 +9,16 @@ exists yet; its cleanup deletes only the exact user and group this run created. 
 "end sessions" runs ``pkill -KILL -u`` / ``loginctl terminate-user`` on the test user only.
 """
 
+import datetime
 import grp
 import os
 import pwd
 import random
+import shutil
 import string
 import subprocess
 import sys
+import tempfile
 import unittest
 
 from tests.helpers import load_built_python
@@ -43,7 +46,9 @@ def _random(n=6):
 class UsersLive(unittest.TestCase):
     def setUp(self):
         sa = load_built_python()
-        self.accounts = sa.make_accounts()
+        self.state_dir = tempfile.mkdtemp(prefix="sa-live-state-")
+        self.addCleanup(shutil.rmtree, self.state_dir, True)
+        self.accounts = sa.make_accounts(state_dir=self.state_dir)
         self.assertIsNotNone(self.accounts)
         while True:
             self.name, self.group = PREFIX + _random(), PREFIX + _random()
@@ -102,6 +107,13 @@ class UsersLive(unittest.TestCase):
                 return u
         self.fail(f"{self.name} is not listed")
 
+    def _shadow(self):
+        """(hash, expire) of the test user from `getent shadow` (Linux only)."""
+        out = subprocess.run([_tool("getent"), "shadow", self.name], check=True,
+                             capture_output=True, text=True, timeout=30).stdout
+        f = out.strip().split(":")
+        return f[1], f[7]
+
     def test_lifecycle(self):
         a = self.accounts
         self._make_group()
@@ -119,10 +131,24 @@ class UsersLive(unittest.TestCase):
 
         a.reset_password(self.name, "New-" + _random(12) + "-2")
 
-        a.set_locked(self.name, True, True)
+        linux = sys.platform.startswith("linux")
+        hash_before = self._shadow()[0] if linux else None
+        self.assertEqual(a.set_locked(self.name, True, True), {"sessions_ended": True})
         self.assertIs(self._user()["locked"], True)
+        if linux:  # lock is expiry only: the password hash is untouched
+            self.assertEqual(self._shadow(), (hash_before, "1"))
         a.set_locked(self.name, False, False)
         self.assertIs(self._user()["locked"], False)
+        if linux:  # no expiry before the lock: none after the unlock
+            self.assertEqual(self._shadow(), (hash_before, ""))
+            # an expiry set before the lock comes back on unlock
+            subprocess.run([_tool("usermod"), "-e", "2099-01-01", self.name], check=True,
+                           capture_output=True, timeout=30)
+            a.set_locked(self.name, True, False)
+            self.assertIs(self._user()["locked"], True)
+            a.set_locked(self.name, False, False)
+            day = (datetime.date(2099, 1, 1) - datetime.date(1970, 1, 1)).days
+            self.assertEqual(self._shadow(), (hash_before, str(day)))
 
         a.delete(self.name, False)
         self.assertNotIn(self.name, [u["name"] for u in a.snapshot()["users"]])
