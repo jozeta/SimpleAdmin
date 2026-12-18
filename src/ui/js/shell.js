@@ -303,7 +303,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     } else if (sec.id === "dashboard") {
       view = mountDashboard(page, { system, stats: statsApi });
     } else if (sec.id === "users") {
-      view = mountUsers(page);
+      view = mountUsers(page, { os: system && system.os });
     } else {
       page.append(
         h("header", { class: "sa-page-head" }, [h("h1", { class: "sa-page-title", text: sec.label })]),

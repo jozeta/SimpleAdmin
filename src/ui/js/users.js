@@ -1,6 +1,6 @@
 // The Users section: the accounts on this computer, their groups, and the changes an administrator
 // can make (new user, groups, password, lock, delete). API: docs/api.md, "Users and groups".
-//   mountUsers(page) -> {destroy()}
+//   mountUsers(page, {os}) -> {destroy()}   os: "Linux" or "macOS", from /api/system
 // Every name and message from the server goes in as text (textContent via h()); passwords live
 // only in a password field, are sent once in a request body, and are cleared when the form closes.
 // Without administrator rights the list still works; every change action stays focusable but
@@ -17,6 +17,10 @@ const CURRENT_REASON = "You can't lock or delete the account SimpleAdmin runs as
 const PASSWORD_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 const PASSWORD_LENGTH = 16;
 const MAX_CHIPS = 3;
+// Linux groups whose members can make themselves root (docker/lxd/libvirt run privileged
+// containers or VMs, disk reads raw disks, shadow reads password hashes, root owns system files).
+// Joining one gets the same "full control" confirmation as an administrator group.
+const ROOT_EQUIVALENT_GROUPS = ["docker", "lxd", "disk", "shadow", "libvirt", "root"];
 
 let counter = 0;
 const uid = (prefix) => `${prefix}-${++counter}`;
@@ -41,7 +45,7 @@ function describe(err) {
   return err.message;
 }
 
-export function mountUsers(page) {
+export function mountUsers(page, { os } = {}) {
   let data = null;               // the last good GET /api/users
   let showSystem = false;
   let query = "";
@@ -358,10 +362,14 @@ export function mountUsers(page) {
   }
 
   const groupByName = (name) => (data.groups || []).find((g) => g.name === name);
+  // Administrator groups, and on Linux the groups that amount to root.
+  const givesFullControl = (name) => {
+    const g = groupByName(name);
+    return !!(g && g.admin) || (os === "Linux" && ROOT_EQUIVALENT_GROUPS.includes(name));
+  };
 
   async function addToGroup(u, group) {
-    const g = groupByName(group);
-    if (g && g.admin && !(await confirmAdmin(u.name, `Add to ${group}`))) return;
+    if (givesFullControl(group) && !(await confirmAdmin(u.name, `Add to ${group}`))) return;
     await change(u.name, () => usersApi.groups(u.name, [group], []), { ok: `Added ${u.name} to ${group}`, failTitle: `Couldn't add ${u.name} to ${group}` });
   }
 
@@ -571,7 +579,9 @@ export function mountUsers(page) {
     const fullField = field("Full name", full, "Optional. No colons or commas.");
     const pw = passwordField("Password");
     const checks = [];
-    const groupRows = (data.groups || []).filter((g) => !g.system || g.admin).map((g) => {
+    // Another user's primary (personal) group is not offered: joining it opens their files.
+    const offered = (g) => g.admin || (!g.system && !(g.primary || []).length);
+    const groupRows = (data.groups || []).filter(offered).map((g) => {
       const box = h("input", { class: "lg-check", attrs: { type: "checkbox", id: uid("sa-grp"), value: g.name } });
       checks.push(box);
       return h("label", { class: "sa-check", attrs: { for: box.id } }, [
@@ -619,7 +629,7 @@ export function mountUsers(page) {
         return;
       }
       const groups = checks.filter((c) => c.checked).map((c) => c.value);
-      if (groups.some((g) => (groupByName(g) || {}).admin) && !(await confirmAdmin(n, "Create user"))) return;
+      if (groups.some(givesFullControl) && !(await confirmAdmin(n, "Create user"))) return;
       busy = true;
       submit.setAttribute("aria-busy", "true");
       const password = pw.input.value;

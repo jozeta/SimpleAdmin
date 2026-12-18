@@ -378,3 +378,76 @@ test("New user is greyed after a failed load and says why", async ({ page, serve
   await expect(page.getByText("Users couldn't be loaded. Try Retry.")).toBeVisible();
   await expect(drawer(page, "New user")).toHaveCount(0);
 });
+
+// Reports the given OS in /api/system (the rest comes from the real server).
+async function reportOs(page, os) {
+  await page.route("**/api/system", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    await route.fulfill({ response, json: { ...json, os } });
+  });
+}
+
+function linuxData() {
+  const data = sampleData();
+  data.groups.push(
+    { name: "docker", id: 1500, members: [], admin: false, system: false, primary: [] },
+    { name: "video", id: 1501, members: [], admin: false, system: false, primary: [] },
+  );
+  return data;
+}
+
+test("on Linux, a root-equivalent group asks for the full-control confirmation", async ({ page, server }) => {
+  await reportOs(page, "Linux");
+  const { calls } = await stub(page, linuxData());
+  await openUsers(page, server);
+  // Creating a user in docker asks first.
+  await page.getByRole("button", { name: "New user" }).click();
+  const d = drawer(page, "New user");
+  await d.getByLabel("User name").fill("dave");
+  await d.getByLabel("Password", { exact: true }).fill("pw12345678");
+  await d.getByLabel("docker").check();
+  await d.getByRole("button", { name: "Create user" }).click();
+  await expect(page.getByText("This gives dave full control of this computer.")).toBeVisible();
+  await page.getByRole("dialog", { name: /full control|Give/ }).getByRole("button", { name: "Cancel" }).click();
+  expect(calls).toEqual([]);
+  await d.getByRole("button", { name: "Cancel" }).click();
+  await expect(drawer(page, "New user")).toHaveCount(0);
+  // Adding bob to docker asks too.
+  await user(page, "bob").click();
+  const b = drawer(page, "bob");
+  await b.getByRole("combobox", { name: "Add to group" }).fill("dock");
+  await page.getByRole("option", { name: /^docker/ }).click();
+  await expect(page.getByText("This gives bob full control of this computer.")).toBeVisible();
+  await page.getByRole("dialog", { name: /full control|Give/ }).getByRole("button", { name: "Add to docker" }).click();
+  await expect(page.getByText("Added bob to docker")).toBeVisible();
+  expect(calls).toEqual([{ path: "/api/users/bob/groups", body: { add: ["docker"], remove: [] } }]);
+  // An ordinary group doesn't.
+  await b.getByRole("combobox", { name: "Add to group" }).fill("vid");
+  await page.getByRole("option", { name: /^video/ }).click();
+  await expect(page.getByText("Added bob to video")).toBeVisible();
+  expect(calls[1]).toEqual({ path: "/api/users/bob/groups", body: { add: ["video"], remove: [] } });
+});
+
+test("on macOS, a group named docker is an ordinary group", async ({ page, server }) => {
+  await reportOs(page, "macOS");
+  const { calls } = await stub(page, linuxData());
+  await openUsers(page, server);
+  await user(page, "bob").click();
+  const b = drawer(page, "bob");
+  await b.getByRole("combobox", { name: "Add to group" }).fill("dock");
+  await page.getByRole("option", { name: /^docker/ }).click();
+  await expect(page.getByText("Added bob to docker")).toBeVisible();
+  expect(calls).toEqual([{ path: "/api/users/bob/groups", body: { add: ["docker"], remove: [] } }]);
+});
+
+test("the new-user form hides groups that are another user's primary group", async ({ page, server }) => {
+  await stub(page, sampleData());
+  await openUsers(page, server);
+  await page.getByRole("button", { name: "New user" }).click();
+  const d = drawer(page, "New user");
+  await expect(d.getByLabel("staff")).toBeVisible();
+  await expect(d.getByLabel(/^admin/)).toBeVisible();
+  await expect(d.getByLabel("alice", { exact: true })).toHaveCount(0);
+  await expect(d.getByLabel("bob", { exact: true })).toHaveCount(0);
+});
