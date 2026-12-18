@@ -1,0 +1,993 @@
+// HTTPS server: TLS through SslStream, HTTP/1.1 with keep-alive, the routes of docs/api.md, the
+// stats WebSocket, the idle timer and stop. Each connection runs on its own background thread.
+namespace SimpleAdmin
+{
+    using System;
+    using System.Collections;
+    using System.Collections.Generic;
+    using System.Collections.Specialized;
+    using System.Globalization;
+    using System.IO;
+    using System.Net;
+    using System.Net.Security;
+    using System.Net.Sockets;
+    using System.Security.Authentication;
+    using System.Security.Cryptography.X509Certificates;
+    using System.Text;
+    using System.Text.RegularExpressions;
+    using System.Threading;
+
+    // How the core asks PowerShell for system data: "stats", "system", "gpu". Returns JSON.
+    public interface IActionHost
+    {
+        string Invoke(string name, string jsonArgs);
+    }
+
+    public static class Log
+    {
+        static readonly object Gate = new object();
+
+        // One console line; safe from any thread.
+        public static void Say(string line)
+        {
+            lock (Gate)
+            {
+                Console.Out.WriteLine(line);
+                Console.Out.Flush();
+            }
+        }
+
+        // Request data made safe for one console line (no control characters).
+        public static string Printable(string text, int limit)
+        {
+            if (text == null) return "";
+            if (text.Length > limit) text = text.Substring(0, limit);
+            StringBuilder sb = new StringBuilder(text.Length);
+            foreach (char c in text) sb.Append(char.IsControl(c) ? '?' : c);
+            return sb.ToString();
+        }
+    }
+
+    public sealed class Asset
+    {
+        public readonly string ContentType;
+        public readonly byte[] Body;
+        public Asset(string contentType, byte[] body) { ContentType = contentType; Body = body; }
+    }
+
+    public sealed class ServerStartException : Exception
+    {
+        public ServerStartException(string message) : base(message) { }
+    }
+
+    public sealed class ServerOptions
+    {
+        public static readonly string[] FeatureNames = {
+            "dashboard", "files", "editor", "processes", "terminal", "services", "logs", "updates", "power", "users",
+        };
+
+        public string Password = "";
+        public int Port = 8443;
+        public string Bind = "0.0.0.0";
+        public X509Certificate2 Certificate;  // null: plain HTTP (HTTPS = $false)
+        public SslProtocols Protocols = DefaultProtocols();
+        public double IdleTimeoutSeconds = 1800;
+        public Network[] Networks = new Network[0];
+        public string Version = "";
+        public string Hostname = "";
+        public string[] Ips = new string[0];
+        public string[] HostNames = new string[0];
+        public string[] HostAddresses = new string[0];
+        public readonly Dictionary<string, bool> Features = new Dictionary<string, bool>(StringComparer.Ordinal);
+        public readonly Dictionary<string, Asset> Assets = new Dictionary<string, Asset>(StringComparer.Ordinal);
+
+        public ServerOptions()
+        {
+            foreach (string name in FeatureNames) Features[name] = true;
+        }
+
+        public void SetFeature(string name, bool on) { Features[name] = on; }
+
+        public void AddAsset(string url, string contentType, string base64)
+        {
+            Assets[url] = new Asset(contentType, Convert.FromBase64String(base64));
+        }
+
+        // TLS 1.2, plus 1.3 where Schannel serves it (Windows 11 and Server 2022, build 20348 on).
+        public static SslProtocols DefaultProtocols()
+        {
+            int build = 0;
+            try
+            {
+                object value = Microsoft.Win32.Registry.GetValue(
+                    @"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber", "0");
+                int.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture), out build);
+            }
+            catch (Exception) { }
+            return build >= 20348 ? SslProtocols.Tls12 | (SslProtocols)12288 : SslProtocols.Tls12;
+        }
+    }
+
+    sealed class BadRequestException : Exception
+    {
+        public readonly int Status;
+        public readonly string Code;
+        public BadRequestException(int status, string code, string message) : base(message) { Status = status; Code = code; }
+    }
+
+    // Buffered reads over the connection stream; bytes past the request head stay for the body,
+    // the next request or the WebSocket.
+    sealed class Reader
+    {
+        readonly Stream stream;
+        byte[] buffer = new byte[16384];
+        int start, end;
+
+        public Reader(Stream stream) { this.stream = stream; }
+
+        // The request head without its blank line, or null if the stream ended before any byte.
+        // Throws HeadTooLargeException past max bytes and IOException if it ends mid-head.
+        public string ReadHead(int max)
+        {
+            int scanFrom = start;
+            while (true)
+            {
+                for (int i = Math.Max(scanFrom, start); i + 3 < end; i++)
+                {
+                    if (buffer[i] == '\r' && buffer[i + 1] == '\n' && buffer[i + 2] == '\r' && buffer[i + 3] == '\n')
+                    {
+                        string head = Latin1.GetString(buffer, start, i - start);
+                        start = i + 4;
+                        return head;
+                    }
+                }
+                scanFrom = Math.Max(start, end - 3);
+                if (end - start > max) throw new HeadTooLargeException();
+                if (!Fill(max + 4))
+                {
+                    if (end == start) return null;
+                    throw new IOException("the connection closed in the middle of a request");
+                }
+            }
+        }
+
+        // Up to n bytes: fewer only if the stream ended.
+        public byte[] ReadExact(int n)
+        {
+            byte[] result = new byte[n];
+            int got = Math.Min(n, end - start);
+            Buffer.BlockCopy(buffer, start, result, 0, got);
+            start += got;
+            while (got < n)
+            {
+                int read = stream.Read(result, got, n - got);
+                if (read <= 0) break;
+                got += read;
+            }
+            if (got < n) Array.Resize(ref result, got);
+            return result;
+        }
+
+        public byte[] TakeBuffered()
+        {
+            byte[] rest = new byte[end - start];
+            Buffer.BlockCopy(buffer, start, rest, 0, rest.Length);
+            start = end = 0;
+            return rest;
+        }
+
+        bool Fill(int limit)
+        {
+            if (start > 0 && start == end) start = end = 0;
+            if (end == buffer.Length)
+            {
+                if (start > 0)
+                {
+                    Buffer.BlockCopy(buffer, start, buffer, 0, end - start);
+                    end -= start;
+                    start = 0;
+                }
+                else
+                {
+                    Array.Resize(ref buffer, Math.Min(Math.Max(buffer.Length * 2, 1024), limit + 16384));
+                }
+            }
+            int read = stream.Read(buffer, end, buffer.Length - end);
+            if (read <= 0) return false;
+            end += read;
+            return true;
+        }
+
+        public static readonly Encoding Latin1 = Encoding.GetEncoding(28591);
+    }
+
+    sealed class HeadTooLargeException : Exception { }
+
+    sealed class Request
+    {
+        public string Method, Target, Path, Version, Ip;
+        public readonly List<KeyValuePair<string, string>> Headers = new List<KeyValuePair<string, string>>();
+        public bool BodyRead, Close, Responded;
+
+        public string Header(string name)
+        {
+            foreach (KeyValuePair<string, string> h in Headers)
+                if (string.Equals(h.Key, name, StringComparison.OrdinalIgnoreCase)) return h.Value;
+            return null;
+        }
+
+        public List<string> All(string name)
+        {
+            List<string> found = new List<string>();
+            foreach (KeyValuePair<string, string> h in Headers)
+                if (string.Equals(h.Key, name, StringComparison.OrdinalIgnoreCase)) found.Add(h.Value);
+            return found;
+        }
+
+        public bool IsApi { get { return Path.StartsWith("/api/", StringComparison.Ordinal); } }
+
+        // A declared body that hasn't been read: left on a kept-alive connection, it would be
+        // parsed as the next request.
+        public bool UnreadBody
+        {
+            get
+            {
+                if (BodyRead) return false;
+                string te = Header("Transfer-Encoding");
+                if (!string.IsNullOrEmpty(te)) return true;
+                string cl = Header("Content-Length");
+                return (string.IsNullOrEmpty(cl) ? "0" : cl).Trim() != "0";
+            }
+        }
+    }
+
+    sealed class Connection
+    {
+        public readonly Socket Socket;
+        public readonly string Ip;
+        public Stream Stream;
+        public Reader Reader;
+        readonly Timer deadline;
+        readonly object gate = new object();
+        bool armed;
+
+        public Connection(Socket socket, string ip)
+        {
+            Socket = socket;
+            Ip = ip;
+            deadline = new Timer(delegate { Abort(); }, null, Timeout.Infinite, Timeout.Infinite);
+        }
+
+        // Starts an absolute deadline unless one is running; when it passes, the socket closes.
+        public void Arm(int ms)
+        {
+            lock (gate)
+            {
+                if (armed) return;
+                armed = true;
+                deadline.Change(ms, Timeout.Infinite);
+            }
+        }
+
+        public void Disarm()
+        {
+            lock (gate)
+            {
+                armed = false;
+                deadline.Change(Timeout.Infinite, Timeout.Infinite);
+            }
+        }
+
+        public void Abort()
+        {
+            try { Socket.Shutdown(SocketShutdown.Both); } catch (Exception) { }
+            try { Socket.Close(); } catch (Exception) { }
+        }
+
+        public void Dispose()
+        {
+            deadline.Dispose();
+            if (Stream != null) { try { Stream.Close(); } catch (Exception) { } }
+            Abort();
+        }
+    }
+
+    public sealed class Server
+    {
+        const int MaxConnections = 64;
+        const int MaxHead = 64 * 1024;
+        const int MaxHeaders = 100;
+        const int MaxJsonBody = 64 * 1024;
+        const int ReadTimeoutMs = 10000;
+        const int HeaderDeadlineMs = 15000;
+        const int BodyDeadlineMs = 15000;
+        const int WsSendTimeoutMs = 2000;
+        const double WsPushSeconds = 2.0;
+        const double WsPollSeconds = 0.25;
+        const string CookieName = "sa_session";
+        const string JsonType = "application/json; charset=utf-8";
+        const string TextType = "text/plain; charset=utf-8";
+        const string Csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+            + "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; "
+            + "frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'";
+        const string FeatureOffText = "This feature is turned off in the settings (FEATURES).";
+        const string BadHostText = "This address isn't allowed. Open one of the addresses SimpleAdmin printed when it started.";
+        const string UsersNotSupportedText = "Managing users is not supported on this system.";
+        static readonly Regex UsersAction = new Regex("^/api/users/([a-z_][a-z0-9_-]{0,31})/(groups|password|lock|delete)$");
+        static readonly Encoding Utf8Strict = new UTF8Encoding(false, true);
+
+        readonly ServerOptions o;
+        readonly IActionHost actions;
+        readonly string scheme;
+        readonly HostSet allowedHosts;
+        readonly LoginLimiter limiter = new LoginLimiter();
+        readonly RefusalLog refusals = new RefusalLog();
+        readonly GpuReader gpu;
+        public readonly Sessions Sessions = new Sessions();
+        public readonly IdleTracker Idle;
+
+        Socket listener;
+        volatile bool stopping;
+        readonly ManualResetEvent stopRequested = new ManualResetEvent(false);
+        int open;
+        int wsCount;
+        readonly Dictionary<Connection, bool> connections = new Dictionary<Connection, bool>();
+
+        public Server(ServerOptions options, IActionHost actions)
+        {
+            o = options;
+            this.actions = actions;
+            scheme = options.Certificate != null ? "https" : "http";
+            allowedHosts = HostRules.AllowedHosts(options.HostNames, options.HostAddresses);
+            Idle = new IdleTracker(options.IdleTimeoutSeconds);
+            gpu = new GpuReader(actions);
+        }
+
+        public string Scheme { get { return scheme; } }
+
+        // ---- lifecycle
+
+        public void Start()
+        {
+            IPAddress address;
+            if (!Net.TryParseAddress(o.Bind, out address))
+                throw new ServerStartException("BIND must be an IP address such as '0.0.0.0' or '127.0.0.1', not '" + o.Bind + "'.");
+            Socket socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+            try
+            {
+                if (address.Equals(IPAddress.IPv6Any)) socket.DualMode = true;
+                socket.ExclusiveAddressUse = true;  // no other program can bind the same port meanwhile
+                socket.Bind(new IPEndPoint(address, o.Port));
+                socket.Listen(128);
+            }
+            catch (SocketException e)
+            {
+                socket.Close();
+                if (e.SocketErrorCode == SocketError.AddressAlreadyInUse)
+                    throw new ServerStartException("Port " + o.Port + " is already in use. Change PORT in the settings at the top of this file.");
+                if (e.SocketErrorCode == SocketError.AccessDenied)
+                    throw new ServerStartException("Port " + o.Port + " can't be used: another program holds it or Windows reserves it. Change PORT in the settings at the top of this file.");
+                throw new ServerStartException("Could not listen on " + o.Bind + " port " + o.Port + " (" + e.Message + ").");
+            }
+            listener = socket;
+            Idle.Touch();  // the idle clock starts when the server is listening
+            Thread accept = new Thread(AcceptLoop);
+            accept.IsBackground = true;
+            accept.Name = "SimpleAdmin accept";
+            accept.Start();
+        }
+
+        public void RequestStop() { stopRequested.Set(); }
+
+        // True once a stop was asked for (POST /api/stop, Ctrl+C) or the idle time ran out.
+        public bool WaitForStop(int milliseconds)
+        {
+            return stopRequested.WaitOne(milliseconds) || Idle.Expired();
+        }
+
+        // Stops listening, lets open WebSockets send their close (at most 1 s), then ends every
+        // connection and session.
+        public void Stop()
+        {
+            stopping = true;
+            stopRequested.Set();
+            if (listener != null) { try { listener.Close(); } catch (Exception) { } }
+            DateTime until = DateTime.UtcNow.AddSeconds(1);
+            while (Interlocked.CompareExchange(ref wsCount, 0, 0) > 0 && DateTime.UtcNow < until) Thread.Sleep(20);
+            Sessions.Clear();
+            List<Connection> all;
+            lock (connections) { all = new List<Connection>(connections.Keys); }
+            foreach (Connection c in all) c.Abort();
+            gpu.Stop();
+        }
+
+        void AcceptLoop()
+        {
+            while (!stopping)
+            {
+                Socket socket;
+                try { socket = listener.Accept(); }
+                catch (ObjectDisposedException) { return; }
+                catch (SocketException) { if (stopping) return; continue; }
+                try { OnAccept(socket); }
+                catch (Exception) { try { socket.Close(); } catch (Exception) { } }
+            }
+        }
+
+        // Runs in the accept loop: the network allow-list first, then the connection cap.
+        void OnAccept(Socket socket)
+        {
+            IPAddress remote = Net.Normalize(((IPEndPoint)socket.RemoteEndPoint).Address);
+            string ip = remote.ToString();
+            if (!Net.IsAllowed(remote, o.Networks))
+            {
+                string line = refusals.Note(ip);
+                if (line != null) Log.Say(line);
+                socket.Close();
+                return;
+            }
+            if (Interlocked.Increment(ref open) > MaxConnections)
+            {
+                Interlocked.Decrement(ref open);
+                socket.Close();
+                return;
+            }
+            try
+            {
+                Thread worker = new Thread(delegate () { Serve(socket, ip); }, 256 * 1024);
+                worker.IsBackground = true;
+                worker.Start();
+            }
+            catch (Exception)
+            {
+                Interlocked.Decrement(ref open);
+                socket.Close();
+            }
+        }
+
+        // ---- one connection
+
+        void Serve(Socket socket, string ip)
+        {
+            Connection c = new Connection(socket, ip);
+            lock (connections) { connections[c] = true; }
+            try
+            {
+                if (stopping) return;
+                socket.NoDelay = true;
+                socket.ReceiveTimeout = ReadTimeoutMs;
+                socket.SendTimeout = ReadTimeoutMs;
+                c.Arm(HeaderDeadlineMs);  // covers the TLS handshake and the first request head
+                Stream stream = new NetworkStream(socket, false);
+                c.Stream = stream;
+                if (o.Certificate != null)
+                {
+                    SslStream ssl = new SslStream(stream, false);
+                    c.Stream = ssl;
+                    try { ssl.AuthenticateAsServer(o.Certificate, false, o.Protocols, false); }
+                    catch (Exception) { return; }  // failed or too slow (e.g. the browser refused the certificate)
+                }
+                c.Reader = new Reader(c.Stream);
+                while (!stopping)
+                {
+                    c.Arm(HeaderDeadlineMs);
+                    Request r = ReadRequest(c);
+                    if (r == null) return;
+                    Handle(c, r);
+                    if (r.Close) return;
+                }
+            }
+            catch (IOException) { }
+            catch (SocketException) { }
+            catch (ObjectDisposedException) { }
+            catch (AuthenticationException) { }
+            catch (Exception e)
+            {
+                Log.Say("Warning: connection error: " + e.GetType().Name + ": " + Log.Printable(e.Message, 200));
+            }
+            finally
+            {
+                lock (connections) { connections.Remove(c); }
+                c.Dispose();
+                Interlocked.Decrement(ref open);
+            }
+        }
+
+        // The next request, or null when the client closed the connection (or a reply already
+        // ended it). The header deadline is disarmed once the head is in.
+        Request ReadRequest(Connection c)
+        {
+            string head;
+            try { head = c.Reader.ReadHead(MaxHead); }
+            catch (HeadTooLargeException)
+            {
+                Request big = new Request();
+                big.Path = "/"; big.Method = "GET"; big.Close = true; big.Ip = c.Ip;
+                c.Disarm();
+                SendText(c, big, 431, "431 Request Header Fields Too Large\n");
+                return null;
+            }
+            c.Disarm();
+            if (head == null) return null;
+            Request r = new Request();
+            r.Ip = c.Ip;
+            r.Path = "/";
+            string[] lines = head.Split(new string[] { "\r\n" }, StringSplitOptions.None);
+            string[] words = lines[0].Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length == 0) { r.Close = true; return r.Close ? null : r; }
+            if (words.Length != 3 || !Regex.IsMatch(words[2], @"^HTTP/1\.[0-9]$"))
+            {
+                r.Method = "GET"; r.Close = true;
+                if (words.Length >= 2) r.Path = words[1].Split('?')[0];
+                if (words.Length == 3 && Regex.IsMatch(words[2], @"^HTTP/[2-9]\.[0-9]$")) SendError(c, r, 505);
+                else SendError(c, r, 400);
+                return null;
+            }
+            r.Method = words[0];
+            r.Target = words[1];
+            r.Path = r.Target.Split('?')[0];
+            r.Version = words[2];
+            for (int i = 1; i < lines.Length; i++)
+            {
+                string line = lines[i];
+                int colon = line.IndexOf(':');
+                if (colon <= 0 || line[0] == ' ' || line[0] == '\t' || r.Headers.Count >= MaxHeaders)
+                {
+                    r.Close = true;
+                    if (r.Headers.Count >= MaxHeaders) SendError(c, r, 431); else SendError(c, r, 400);
+                    return null;
+                }
+                r.Headers.Add(new KeyValuePair<string, string>(line.Substring(0, colon).Trim(), line.Substring(colon + 1).Trim()));
+            }
+            string connection = (r.Header("Connection") ?? "").ToLowerInvariant();
+            if (r.Version == "HTTP/1.1") r.Close = connection.Contains("close");
+            else r.Close = !connection.Contains("keep-alive");
+            return r;
+        }
+
+        void Handle(Connection c, Request r)
+        {
+            // Allowed hosts: right after the network allow-list and before routing.
+            if (r.All("Host").Count > 1)
+            {
+                r.Close = true;
+                if (r.IsApi) SendJsonError(c, r, 400, "bad_request", "The request has more than one Host header.");
+                else SendText(c, r, 400, "400 Bad Request\n");
+                return;
+            }
+            if (!HostRules.HostOk(r.Header("Host"), allowedHosts, o.Port, scheme))
+            {
+                r.Close = true;
+                if (r.IsApi) SendJsonError(c, r, 403, "bad_host", BadHostText);
+                else SendText(c, r, 403, BadHostText + "\n");
+                return;
+            }
+            if (r.Method != "GET" && r.Method != "POST")
+            {
+                r.Close = true;
+                SendError(c, r, 501);
+                return;
+            }
+            try
+            {
+                Route(c, r);
+            }
+            catch (BadRequestException e)
+            {
+                r.Close = true;
+                SendJsonError(c, r, e.Status, e.Code, e.Message);
+            }
+            catch (IOException) { r.Close = true; }
+            catch (SocketException) { r.Close = true; }
+            catch (ObjectDisposedException) { r.Close = true; }
+            catch (Exception e)
+            {
+                r.Close = true;
+                Exception inner = e;
+                while (inner.InnerException != null) inner = inner.InnerException;
+                Log.Say("Warning: internal error on " + r.Method + " " + Log.Printable(r.Path, 200) + ": "
+                    + inner.GetType().Name + ": " + Log.Printable(inner.Message, 200));
+                if (!r.Responded)
+                {
+                    try { SendJsonError(c, r, 500, "internal", "Something went wrong on the server."); }
+                    catch (Exception) { }
+                }
+            }
+        }
+
+        // ---- responses
+
+        static string Reason(int status)
+        {
+            switch (status)
+            {
+                case 101: return "Switching Protocols";
+                case 200: return "OK";
+                case 201: return "Created";
+                case 202: return "Accepted";
+                case 204: return "No Content";
+                case 400: return "Bad Request";
+                case 401: return "Unauthorized";
+                case 403: return "Forbidden";
+                case 404: return "Not Found";
+                case 405: return "Method Not Allowed";
+                case 413: return "Request Entity Too Large";
+                case 429: return "Too Many Requests";
+                case 431: return "Request Header Fields Too Large";
+                case 500: return "Internal Server Error";
+                case 501: return "Not Implemented";
+                case 502: return "Bad Gateway";
+                case 505: return "HTTP Version Not Supported";
+                default: return "Unknown";
+            }
+        }
+
+        void Respond(Connection c, Request r, int status, byte[] body, string contentType, string[] extra)
+        {
+            if (r.UnreadBody) r.Close = true;
+            StringBuilder h = new StringBuilder();
+            h.Append("HTTP/1.1 ").Append(status).Append(' ').Append(Reason(status)).Append("\r\n");
+            h.Append("Server: SimpleAdmin\r\n");
+            h.Append("Date: ").Append(DateTime.UtcNow.ToString("r", CultureInfo.InvariantCulture)).Append("\r\n");
+            h.Append("Content-Security-Policy: ").Append(Csp).Append("\r\n");
+            h.Append("X-Content-Type-Options: nosniff\r\n");
+            h.Append("Referrer-Policy: no-referrer\r\n");
+            if (r.IsApi) h.Append("Cache-Control: no-store\r\n");
+            if (contentType != null) h.Append("Content-Type: ").Append(contentType).Append("\r\n");
+            if (extra != null)
+                for (int i = 0; i + 1 < extra.Length; i += 2) h.Append(extra[i]).Append(": ").Append(extra[i + 1]).Append("\r\n");
+            if (status != 101 && status != 204) h.Append("Content-Length: ").Append(body == null ? 0 : body.Length).Append("\r\n");
+            if (r.Close && status != 101) h.Append("Connection: close\r\n");
+            h.Append("\r\n");
+            byte[] head = Encoding.ASCII.GetBytes(h.ToString());
+            byte[] all = new byte[head.Length + (body == null ? 0 : body.Length)];
+            Buffer.BlockCopy(head, 0, all, 0, head.Length);
+            if (body != null) Buffer.BlockCopy(body, 0, all, head.Length, body.Length);
+            r.Responded = true;
+            c.Stream.Write(all, 0, all.Length);
+            c.Stream.Flush();
+        }
+
+        void SendText(Connection c, Request r, int status, string text)
+        {
+            Respond(c, r, status, Encoding.UTF8.GetBytes(text), TextType, null);
+        }
+
+        void SendJson(Connection c, Request r, int status, object value, string[] extra)
+        {
+            Respond(c, r, status, Encoding.UTF8.GetBytes(Json.Write(value)), JsonType, extra);
+        }
+
+        void SendJsonError(Connection c, Request r, int status, string code, string message)
+        {
+            SendJsonError(c, r, status, code, message, null);
+        }
+
+        void SendJsonError(Connection c, Request r, int status, string code, string message, string[] extra)
+        {
+            SendJson(c, r, status, Obj("error", code, "message", message), extra);
+        }
+
+        // The generic error page (Python's send_error): nothing from the request is echoed.
+        void SendError(Connection c, Request r, int status)
+        {
+            string phrase = Reason(status);
+            if (r.IsApi) SendJsonError(c, r, status, phrase.ToLowerInvariant().Replace(' ', '_'), phrase);
+            else SendText(c, r, status, status + " " + phrase + "\n");
+        }
+
+        static OrderedDictionary Obj(params object[] pairs)
+        {
+            OrderedDictionary d = new OrderedDictionary();
+            for (int i = 0; i + 1 < pairs.Length; i += 2) d[(string)pairs[i]] = pairs[i + 1];
+            return d;
+        }
+
+        // ---- request helpers
+
+        string Token(Request r)
+        {
+            foreach (string header in r.All("Cookie"))
+            {
+                foreach (string part in header.Split(';'))
+                {
+                    string p = part.Trim();
+                    int eq = p.IndexOf('=');
+                    if (eq > 0 && p.Substring(0, eq) == CookieName && eq + 1 < p.Length) return p.Substring(eq + 1);
+                }
+            }
+            return null;
+        }
+
+        // The valid session token, or null. Looking it up is not activity.
+        string Session(Request r)
+        {
+            string token = Token(r);
+            return token != null && Sessions.Valid(token) ? token : null;
+        }
+
+        bool OriginOk(Request r)
+        {
+            return HostRules.OriginOk(r.Header("Origin"), r.Header("Host"), allowedHosts, o.Port, scheme);
+        }
+
+        bool PostChecksOk(Request r)
+        {
+            return OriginOk(r) && r.Header("X-SimpleAdmin") == "1";
+        }
+
+        string[] Cookie(string token, bool expire)
+        {
+            string value = CookieName + "=" + token + "; HttpOnly; SameSite=Strict; Path=/";
+            if (expire) value += "; Max-Age=0";
+            if (scheme == "https") value += "; Secure";
+            return new string[] { "Set-Cookie", value };
+        }
+
+        object ReadJson(Connection c, Request r)
+        {
+            if (!string.IsNullOrEmpty(r.Header("Transfer-Encoding")))
+                throw new BadRequestException(400, "bad_request", "Chunked request bodies are not supported.");
+            string text = r.Header("Content-Length");
+            long length;
+            if (string.IsNullOrEmpty(text)) text = "0";
+            if (!long.TryParse(text.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out length) || length < 0)
+                throw new BadRequestException(400, "bad_request", "Invalid Content-Length.");
+            if (length > MaxJsonBody) throw new BadRequestException(413, "too_large", "The request body is too large.");
+            byte[] raw;
+            c.Arm(BodyDeadlineMs);
+            try { raw = c.Reader.ReadExact((int)length); }
+            finally { c.Disarm(); }
+            r.BodyRead = true;
+            if (raw.Length != length) throw new BadRequestException(400, "bad_request", "The request body was cut short.");
+            if (raw.Length == 0) return new Dictionary<string, object>();
+            try { return Json.Parse(Utf8Strict.GetString(raw)); }
+            catch (Exception) { throw new BadRequestException(400, "bad_request", "The request body is not valid JSON."); }
+        }
+
+        static string FeatureFor(string path)
+        {
+            if (path == "/api/users" || path.StartsWith("/api/users/", StringComparison.Ordinal)) return "users";
+            if (path == "/api/stats" || path == "/ws/stats") return "dashboard";
+            return null;
+        }
+
+        // False, after answering 403 feature_off, if FEATURES turns this path's feature off.
+        bool FeatureOn(Connection c, Request r)
+        {
+            string feature = FeatureFor(r.Path);
+            bool on;
+            if (feature == null || !o.Features.TryGetValue(feature, out on) || on) return true;
+            SendJsonError(c, r, 403, "feature_off", FeatureOffText);
+            return false;
+        }
+
+        // ---- routes
+
+        void Route(Connection c, Request r)
+        {
+            string path = r.Path;
+            string method = r.Method;
+            if (method == "GET" && !r.IsApi && path != "/ws/stats")
+            {
+                Asset asset;
+                if (o.Assets.TryGetValue(path, out asset)) Respond(c, r, 200, asset.Body, asset.ContentType, null);
+                else SendText(c, r, 404, "404 Not Found\n");
+                return;
+            }
+            string allowed;  // the methods this path answers
+            switch (path)
+            {
+                case "/api/session": case "/api/system": case "/api/stats": case "/ws/stats": allowed = "GET"; break;
+                case "/api/login": case "/api/logout": case "/api/keepalive": case "/api/stop": allowed = "POST"; break;
+                case "/api/users": allowed = "GET POST"; break;
+                default: allowed = UsersAction.IsMatch(path) ? "POST" : null; break;
+            }
+            if (allowed == null)
+            {
+                if (r.IsApi) SendJsonError(c, r, 404, "not_found", "There is no such API endpoint.");
+                else SendText(c, r, 404, "404 Not Found\n");
+                return;
+            }
+            if (allowed.IndexOf(method, StringComparison.Ordinal) < 0)
+            {
+                SendJsonError(c, r, 405, "method_not_allowed", "This method is not allowed here.");
+                return;
+            }
+            if (path == "/api/session") { ApiSession(c, r); return; }
+            if (path == "/api/login") { ApiLogin(c, r); return; }
+            if (path == "/ws/stats") { WsStats(c, r); return; }
+            string token = Session(r);
+            if (token == null) { SendJsonError(c, r, 401, "not_logged_in", "Log in first."); return; }
+            if (method == "POST" && !PostChecksOk(r))
+            {
+                SendJsonError(c, r, 403, "bad_origin", "The request did not come from this page.");
+                return;
+            }
+            if (!FeatureOn(c, r)) return;
+            if (FeatureFor(path) == "users")
+            {
+                // No users backend on Windows yet: every users route stops here.
+                SendJsonError(c, r, 501, "not_supported", UsersNotSupportedText);
+                return;
+            }
+            Idle.Touch();  // only requests that pass every check count as activity
+            switch (path)
+            {
+                case "/api/logout":
+                    Sessions.Drop(token);
+                    Respond(c, r, 204, null, null, Cookie("", true));
+                    break;
+                case "/api/system": SendJson(c, r, 200, SystemBody(), null); break;
+                case "/api/stats": SendJson(c, r, 200, StatsBody(), null); break;
+                case "/api/keepalive": Respond(c, r, 204, null, null, null); break;
+                case "/api/stop":
+                    r.Close = true;
+                    Respond(c, r, 202, null, null, null);
+                    RequestStop();
+                    break;
+            }
+        }
+
+        void ApiSession(Connection c, Request r)
+        {
+            SendJson(c, r, 200, Obj("authenticated", Session(r) != null, "version", o.Version), null);
+        }
+
+        void ApiLogin(Connection c, Request r)
+        {
+            if (!PostChecksOk(r))
+            {
+                SendJsonError(c, r, 403, "bad_origin", "The request did not come from this page.");
+                return;
+            }
+            IDictionary<string, object> body = ReadJson(c, r) as IDictionary<string, object>;
+            object value = null;
+            if (body != null) body.TryGetValue("password", out value);
+            string password = value as string;
+            if (password == null) throw new BadRequestException(400, "bad_request", "Send the password as {\"password\": ...}.");
+            double wait = limiter.Attempt(r.Ip);
+            if (wait > 0)
+            {
+                int retry = Math.Max(1, (int)Math.Ceiling(wait));
+                SendJson(c, r, 429, Obj("error", "too_many_attempts", "retry_after", retry,
+                    "message", "Too many attempts. Try again in " + retry + " seconds."),
+                    new string[] { "Retry-After", retry.ToString(CultureInfo.InvariantCulture) });
+                return;
+            }
+            if (!Security.PasswordsMatch(password, o.Password))
+            {
+                SendJsonError(c, r, 401, "wrong_password", "Wrong password.");
+                return;
+            }
+            limiter.Succeeded(r.Ip);
+            Idle.Touch();
+            SendJson(c, r, 200, Obj("ok", true), Cookie(Sessions.Create(), false));
+        }
+
+        static IDictionary<string, object> ActionResult(string json)
+        {
+            IDictionary<string, object> d = Json.Parse(json) as IDictionary<string, object>;
+            if (d == null) throw new InvalidOperationException("the system action did not return an object");
+            return d;
+        }
+
+        static object Get(IDictionary<string, object> d, string key)
+        {
+            object value;
+            return d.TryGetValue(key, out value) ? value : null;
+        }
+
+        OrderedDictionary SystemBody()
+        {
+            IDictionary<string, object> info = ActionResult(actions.Invoke("system", "{}"));
+            OrderedDictionary features = new OrderedDictionary();
+            foreach (string name in ServerOptions.FeatureNames)
+            {
+                bool on;
+                features[name] = !o.Features.TryGetValue(name, out on) || on;
+            }
+            double timeout = o.IdleTimeoutSeconds;
+            object timeoutValue = timeout == Math.Floor(timeout) ? (object)(long)timeout : timeout;
+            return Obj("hostname", o.Hostname, "os", Get(info, "os"), "os_version", Get(info, "os_version"),
+                "uptime_s", Get(info, "uptime_s"), "ips", o.Ips, "elevated", Get(info, "elevated"),
+                "features", features, "version", o.Version, "idle_timeout_s", timeoutValue);
+        }
+
+        OrderedDictionary StatsBody()
+        {
+            double? gpuPct = gpu.Latest();  // before the sample: a cold reader may wait briefly
+            IDictionary<string, object> s = ActionResult(actions.Invoke("stats", "{}"));
+            double? left = Idle.Remaining();
+            return Obj("ts", Get(s, "ts"), "cpu_pct", Get(s, "cpu_pct"), "mem", Get(s, "mem"), "disks", Get(s, "disks"),
+                "gpu_pct", gpuPct.HasValue ? (object)gpuPct.Value : null,
+                "idle_remaining_s", left.HasValue ? (object)Math.Round(left.Value, 1) : null);
+        }
+
+        // ---- WebSocket
+
+        void WsStats(Connection c, Request r)
+        {
+            string token = Session(r);
+            if (token == null) { SendJsonError(c, r, 401, "not_logged_in", "Log in first."); return; }
+            if (!OriginOk(r)) { SendJsonError(c, r, 403, "bad_origin", "The request did not come from this page."); return; }
+            if (!FeatureOn(c, r)) return;
+            string key = r.Header("Sec-WebSocket-Key") ?? "";
+            bool upgrade = (r.Header("Upgrade") ?? "").ToLowerInvariant() == "websocket";
+            bool connection = (r.Header("Connection") ?? "").ToLowerInvariant().Contains("upgrade");
+            bool version = r.Header("Sec-WebSocket-Version") == "13";
+            if (!(upgrade && connection && WebSocket.KeyOk(key) && version))
+            {
+                SendJsonError(c, r, 400, "bad_request", "Expected a WebSocket upgrade.");
+                return;
+            }
+            r.Close = true;
+            Respond(c, r, 101, null, null, new string[] {
+                "Upgrade", "websocket", "Connection", "Upgrade", "Sec-WebSocket-Accept", WebSocket.AcceptKey(key) });
+            Interlocked.Increment(ref wsCount);
+            try { WsLoop(c, token); }
+            finally { Interlocked.Decrement(ref wsCount); }
+        }
+
+        void WsSend(Connection c, byte[] payload, int opcode)
+        {
+            byte[] frame = WebSocket.EncodeFrame(payload, opcode);
+            c.Stream.Write(frame, 0, frame.Length);
+            c.Stream.Flush();
+        }
+
+        void WsClose(Connection c, int code)
+        {
+            try { WsSend(c, new byte[] { (byte)(code >> 8), (byte)code }, WebSocket.Close); }
+            catch (Exception) { }
+        }
+
+        void WsLoop(Connection c, string token)
+        {
+            c.Socket.SendTimeout = WsSendTimeoutMs;
+            byte[] buffer = c.Reader.TakeBuffered();
+            int length = buffer.Length;
+            byte[] chunk = new byte[16384];
+            IAsyncResult pending = null;
+            double nextPush = 0;
+            while (true)
+            {
+                if (stopping) { WsClose(c, 1001); return; }
+                if (!Sessions.Valid(token)) { WsClose(c, 1008); return; }  // logged out: the socket must not outlive it
+                double now = Clock.Monotonic();
+                if (now >= nextPush)
+                {
+                    byte[] payload;
+                    try { payload = Encoding.UTF8.GetBytes(Json.Write(StatsBody())); }
+                    catch (Exception) { WsClose(c, 1011); return; }
+                    WsSend(c, payload, WebSocket.Text);
+                    nextPush = now + WsPushSeconds;
+                }
+                while (true)
+                {
+                    WebSocketFrame frame;
+                    try { frame = WebSocket.TryReadFrame(buffer, 0, length); }
+                    catch (WebSocketProtocolException e) { WsClose(c, e.Code); return; }
+                    if (frame == null) break;
+                    Buffer.BlockCopy(buffer, frame.Length, buffer, 0, length - frame.Length);
+                    length -= frame.Length;
+                    if (frame.Opcode == WebSocket.Close) { WsClose(c, 1000); return; }
+                    if (frame.Opcode == WebSocket.Ping) WsSend(c, frame.Payload, WebSocket.Pong);
+                    // Pongs and data frames from the client are ignored in this version.
+                }
+                if (pending == null) pending = c.Stream.BeginRead(chunk, 0, chunk.Length, null, null);
+                double waitSeconds = Math.Max(0.01, Math.Min(WsPollSeconds, nextPush - Clock.Monotonic()));
+                if (pending.AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(waitSeconds)))
+                {
+                    int read = c.Stream.EndRead(pending);
+                    pending = null;
+                    if (read <= 0) return;
+                    if (length + read > buffer.Length)
+                        Array.Resize(ref buffer, Math.Max(length + read, Math.Min(buffer.Length * 2 + 16384, WebSocket.MaxPayload + 16384)));
+                    Buffer.BlockCopy(chunk, 0, buffer, length, read);
+                    length += read;
+                }
+            }
+        }
+    }
+}
