@@ -16,7 +16,7 @@
 - Untrusted data rendered with `textContent` only; no `innerHTML`; CSP and Trusted Types unchanged.
 - Each status line pairs an icon with words, never colour alone. Responsive from 375 px, 44 px targets, dark and light.
 - Copy, verbatim:
-  - LAN: "Reachable at <url>" / "Reachable on your network" (no address known) / "Only from this computer"
+  - LAN: "Reachable at <url>" / "Reachable on your network" (no address known) / "Not reachable from other devices"
   - Internet: "Blocked by your settings" (good) / "Reachable: this computer has a public address" (warning) / "Only through a port forward on your router" (neutral)
   - Rights toast: "This needs administrator rights. Start SimpleAdmin as administrator (Windows) or with sudo (macOS/Linux)."
 - Non-public address ranges: `PRIVATE_NETWORKS` (10/8, 172.16/12, 192.168/16, 127/8, ::1, 169.254/16, fe80::/10, fc00::/7) plus 100.64.0.0/10 (CGNAT).
@@ -108,7 +108,7 @@ Contract (`tests/contract/test_api.py`): `GET /api/system` has `reach.lan.reacha
 
 - [ ] **Step 1: Write the failing Playwright tests.** Stub `/api/system` with the existing `rewrite` helper.
   - `shows the local address when reachable`: the "Local network" line reads "Reachable at https://192.168.0.195:8443".
-  - `only from this computer`: with `lan.reachable` false, the line reads "Only from this computer".
+  - `only from this computer`: with `lan.reachable` false, the line reads "Not reachable from other devices".
   - `reachable on your network without an address`: with `url` null, the line reads "Reachable on your network".
   - `internet blocked / exposed / port forward`: the "Internet" line shows each verbatim copy. Each state carries a status class (good, warning, neutral) and a visible icon, so meaning never rests on colour alone.
   - `missing reach hides the lines`.

@@ -150,8 +150,8 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
   - Every change prints one line in the console, such as `User alice created (from 192.168.1.20)`.
   - Turn it off with `FEATURES["users"] = False`.
 - **Check who can reach it:** the dashboard's system card has two lines, each with an icon and words.
-  *Local network* says "Reachable at *address*" (or "Reachable on your network"), or "Only from
-  this computer" when `BIND` is loopback, `ALLOWED_NETWORKS` admits only this computer, or none of
+  *Local network* says "Reachable at *address*" (or "Reachable on your network"), or "Not reachable from
+  other devices" when `BIND` is loopback, `ALLOWED_NETWORKS` admits only this computer, or none of
   this computer's addresses is inside an allowed network.
   *Internet* is one of:
   - *Blocked by your settings*: good. `ALLOWED_NETWORKS` lets in only the `private` ranges (the

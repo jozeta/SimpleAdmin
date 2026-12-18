@@ -84,7 +84,7 @@ function reachabilityRows(reach) {
   const lan = reach.lan;
   if (lan && typeof lan.reachable === "boolean") {
     rows.push(h("dt", { text: "Local network" }));
-    if (!lan.reachable) rows.push(reachLine("neutral", "lock", "Only from this computer"));
+    if (!lan.reachable) rows.push(reachLine("neutral", "lock", "Not reachable from other devices"));
     else if (typeof lan.url === "string" && lan.url) rows.push(reachLine("good", "check-circle", `Reachable at ${lan.url}`));
     else rows.push(reachLine("good", "check-circle", "Reachable on your network"));
   }

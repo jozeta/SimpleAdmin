@@ -113,7 +113,7 @@ test("Local network line shows the address when reachable", async ({ page, serve
 test("Local network line says only from this computer", async ({ page, server }) => {
   await rewriteReach(page, lan(false, null));
   await login(page, server);
-  await expect(reachRow(page, "Local network")).toHaveText("Only from this computer");
+  await expect(reachRow(page, "Local network")).toHaveText("Not reachable from other devices");
 });
 
 test("Local network line without an address", async ({ page, server }) => {
