@@ -16,7 +16,8 @@ power. The full design, with goals, non-goals and every decision, is in
 `docs/superpowers/specs/2026-12-17-simpleadmin-design.md`. Read it before changing behaviour.
 
 Status: milestone 0.2 (foundation and dashboard) in progress: the Python server, its API and the
-web UI (login, shell, live dashboard) work; the Windows server is next. Milestones: 0.2 foundation and
+web UI (login, shell, live dashboard) work; the Users section (macOS and Linux) is built ahead of
+schedule (milestone 0.7); the Windows server is next. Milestones: 0.2 foundation and
 dashboard → 0.3 files and processes → 0.4 terminal → 0.5 services and logs → 0.6 updates and power →
 1.0 polish.
 
@@ -36,6 +37,7 @@ Tests:
 ```sh
 python3 -m unittest discover -s tests -t .           # unit tests (build, Python backend parts)
 SA_SERVER=py python3 -m unittest tests.contract.test_api   # API contract suite against dist/simpleadmin.py
+sudo SA_USERS_LIVE=1 python3 -m unittest tests.live.test_users_live   # creates a real sa-test-* user; needs root, skips otherwise; never run by Claude
 npx playwright test                                  # UI tests (dev dependency only)
 npx eslint src/ui                                    # ESLint with no-unsanitized
 .venv/bin/ruff check .                               # Python lint
@@ -51,6 +53,7 @@ npx eslint src/ui                                    # ESLint with no-unsanitize
 src/ui/            the one web app (index.html, JS modules, CSS, icons), plain JS, no framework
 src/templates/     head.py / head.ps1: shebang, param block and the config block
 src/py/NN-*.py     macOS/Linux backend, in numbered parts joined in order by build.py
+                   (45-accounts, 46-accounts-linux, 47-accounts-macos: users and groups)
 src/ps/NN-*.ps1    Windows backend: system actions in PowerShell
 src/cs/NN-*.cs     Windows network core (TLS, HTTP, WebSockets, ConPTY), compiled at start via Add-Type
 vendor/            lada-glass/2.6.0/, xterm-<version>/  (self-hosted, never a CDN)

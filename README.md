@@ -41,6 +41,7 @@ Linux, and runs only while you need it.
 | Logs | Read system logs with a filter, a time range and live follow |
 | Updates | See pending OS and package updates and apply all or some of them |
 | Power | Restart or shut down the machine |
+| Users | List users and groups; create, reset a password, lock or unlock, change groups, delete (macOS and Linux; needs root) |
 
 The UI is built on the Låda Glass design system. It has dark and light themes, works on phones,
 tablets and desktops, and respects reduced-motion settings.
@@ -106,6 +107,26 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
   elevated and explains when an action needs it.
 - **Reach it through the Windows firewall:** run it as administrator. It then adds a temporary
   firewall rule for its port and removes it when it stops.
+- **Manage users and groups:** open **Users**. Without administrator rights a banner says so and
+  every change is greyed with a lock icon; start SimpleAdmin with `sudo` (or as root) to use them.
+  - *Create:* **New user**, then a name (lowercase letters, digits, `_` and `-`, at most 32), an
+    optional full name and a password; pick groups if you like.
+  - *Groups:* open a user (the whole row is clickable) and tick or untick groups. The primary group
+    is shown as fixed and can't be removed here.
+  - *Reset password:* 1 to 256 characters, no control characters (such as tab), at most 512 bytes
+    of UTF-8, because the macOS password prompt can't carry more faithfully. This does not apply
+    to SimpleAdmin's own login `PASSWORD`, which has no rules. Passwords need HTTPS unless the
+    request comes from the same computer.
+  - *Lock or unlock:* locking can also end the user's open sessions.
+  - *Delete:* type the name to confirm and choose to keep or delete the home folder.
+  - *Safeguards:* you can't lock or delete the account SimpleAdmin runs as (or the `sudo` user who
+    started it); you can't lock, delete or remove from the admin group the last enabled
+    administrator; on a Mac, password resets are refused for users with a secure token
+    (FileVault), and new users can't unlock FileVault at startup. Accounts whose names fall
+    outside `^[a-z_][a-z0-9_-]{0,31}$` (such as a macOS name with a dot or capitals) are listed
+    read-only.
+  - Every change prints one line in the console, such as `User alice created (from 192.168.1.20)`.
+  - Turn it off with `FEATURES["users"] = False`.
 - **Keep it running while you watch:** open graphs and log follow don't count as activity. Two
   minutes before the idle timeout, the UI shows a countdown with a "Keep running" button.
 
@@ -125,7 +146,8 @@ problem.
 3. **0.4 Terminal**
 4. **0.5 Services and logs**
 5. **0.6 Updates and power**
-6. **1.0** Polish, accessibility and security review, screenshots
+6. **0.7 Users and groups** (macOS and Linux built; Windows follows with the Windows server)
+7. **1.0** Polish, accessibility and security review, screenshots
 
 ## Screenshots
 
@@ -137,6 +159,14 @@ problem.
   <tr>
     <td width="50%"><img src="docs/screenshots/dashboard-dark-375.png" alt="Dashboard on a phone, dark theme"><br>Dashboard on a phone (dark theme)</td>
     <td width="50%"><img src="docs/screenshots/login-light-375.png" alt="Login screen on a phone, light theme"><br>Login on a phone (light theme)</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/users-light-1280.png" alt="Users section with the account list, light theme, on a computer"><br>Users on a computer (light theme)</td>
+    <td width="50%"><img src="docs/screenshots/users-dark-1280.png" alt="Users section with the account list, dark theme, on a computer"><br>Users on a computer (dark theme)</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/users-light-375.png" alt="Users section on a phone, light theme"><br>Users on a phone (light theme)</td>
+    <td width="50%"><img src="docs/screenshots/users-dark-375.png" alt="Users section on a phone, dark theme"><br>Users on a phone (dark theme)</td>
   </tr>
 </table>
 

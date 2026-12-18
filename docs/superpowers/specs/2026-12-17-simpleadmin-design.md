@@ -37,6 +37,8 @@ services for one OS, or bare scripts with little or no login.
   8. **Updates:** list pending OS and package updates, apply all or selected ones, with live
      output.
   9. **Power:** restart and shut down the machine, each behind a confirmation.
+  10. **Users:** list users and groups; create, change groups, reset a password, lock or unlock,
+      delete (macOS and Linux first; see `2026-12-18-users-and-groups-design.md`).
 - A clean, modern UI with micro-animations and custom icons, in the Låda Glass family look; dark
   and light themes; responsive from 375 px phones to desktops.
 
@@ -265,7 +267,9 @@ Each one ends usable, tested and released as a minor version:
 3. **0.4 Terminal:** PTY (macOS/Linux) and ConPTY (Windows) with xterm.js.
 4. **0.5 Services and logs.**
 5. **0.6 Updates and power.**
-6. **1.0:** polish, accessibility and responsive review, threat model review, README screenshots.
+6. **0.7 Users and groups** (brought forward and built on macOS and Linux right after 0.2; the
+   Windows half follows with the Windows server).
+7. **1.0:** polish, accessibility and responsive review, threat model review, README screenshots.
 
 ## Left to the builder
 
