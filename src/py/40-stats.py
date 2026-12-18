@@ -403,8 +403,12 @@ class StatsSampler:
         return body
 
 
-def local_ips():
-    """Non-loopback IPv4 and IPv6 addresses of this machine."""
+def local_ips(probe_ipv6=True):
+    """Non-loopback IPv4 and IPv6 addresses of this machine.
+
+    probe_ipv6 adds the outbound IPv6 address; it can change between runs (privacy addresses), so
+    callers that must stay stable, like the certificate names, pass False.
+    """
     found = []
 
     def add(ip):
@@ -418,12 +422,13 @@ def local_ips():
             add(sock.getsockname()[0])
     except OSError:
         pass
-    try:
-        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
-            sock.connect(("2001:db8::1", 9))  # sends nothing; picks the outbound IPv6 address
-            add(sock.getsockname()[0])
-    except OSError:
-        pass
+    if probe_ipv6:
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
+                sock.connect(("2001:db8::1", 9))  # sends nothing; picks the outbound IPv6 address
+                add(sock.getsockname()[0])
+        except OSError:
+            pass
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None):
             add(info[4][0])
@@ -484,8 +489,10 @@ def reachability(settings, ips):
     """
     no_lan = {"lan": {"reachable": False, "url": None}, "internet": "blocked"}
     bind = (settings.bind or "").strip().lower()
+    # Match the listener (Server in 60-server.py): "" and 0.0.0.0 are IPv4 only; "::" is
+    # dual-stack; any other IPv6 address, including other spellings of unspecified, is IPv6 only.
     wildcard = bind == ""
-    ipv6_wildcard = False
+    families = {4}
     if bind == "localhost":
         return no_lan
     if bind:
@@ -496,31 +503,34 @@ def reachability(settings, ips):
         if bound is not None:
             if bound.is_loopback:
                 return no_lan
-            if bound.is_unspecified:
-                wildcard = True
-                ipv6_wildcard = bound.version == 6
+            wildcard = bound.is_unspecified
+            families = {bound.version}
+        elif ":" in bind:
+            families = {6}
+        if bind == "::":
+            families = {4, 6}
+    ipv6_wildcard = wildcard and 6 in families
     nets = settings.allowed_networks
     if all(_within(net, _LOOPBACK) for net in nets):
         return no_lan
+
+    def parsed(text):
+        try:
+            return ipaddress.ip_address(text.split("%", 1)[0])
+        except ValueError:
+            return None
 
     host = None
     reachable = True
     if not wildcard:
         host = bind
     else:
-        cands = []
-        for want in (4, 6):
-            for text in ips:
-                try:
-                    addr = ipaddress.ip_address(text.split("%", 1)[0])
-                except ValueError:
-                    continue
-                if addr.version == want and not addr.is_link_local:
-                    cands.append(addr)
+        known = [a for a in map(parsed, ips) if a is not None and not a.is_link_local]
+        cands = [a for want in (4, 6) for a in known if a.version == want and a.version in families]
         inside = [a for a in cands
                   if any(a.version == n.version and a in n and not _within(n, _LOOPBACK)
                          for n in nets)]
-        reachable = not cands or bool(inside)  # known addresses, none inside an allowed network
+        reachable = not known or bool(inside)  # known addresses, none servable and allowed
         pick = (inside or cands or [None])[0]
         host = str(pick) if pick is not None else None
     url = None
@@ -529,13 +539,15 @@ def reachability(settings, ips):
             host = "[%s]" % host
         url = "%s://%s:%d" % ("https" if settings.https else "http", host, settings.port)
 
-    seen = list(ips) + ([] if wildcard else [bind])
-    if all(_within(net, _PRIVATE) for net in nets):
+    served = [a for a in map(parsed, ips) if a is not None and a.version in families] \
+        if wildcard else [parsed(bind)]
+    public_nets = [n for n in nets if not _within(n, _PRIVATE)]
+    if not public_nets:
         internet = "blocked"
-    elif any(_is_public(text) for text in seen):
+    elif any(a is not None and _is_public(str(a))
+             and any(a.version == n.version and a in n for n in public_nets) for a in served):
         internet = "exposed"
-    elif ((not bind or ipv6_wildcard)
-          and any(n.version == 6 and not _within(n, _PRIVATE) for n in nets)
+    elif (ipv6_wildcard and any(n.version == 6 for n in public_nets)
           and not any(":" in text for text in ips)):
         internet = "exposed"  # a global IPv6 address may exist that we could not see
     else:

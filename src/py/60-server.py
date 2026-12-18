@@ -1006,6 +1006,11 @@ def _server_names(settings, hostname, ips):
     return names, addresses
 
 
+def _certificate_inputs(settings, hostname):
+    """(names, addresses) for the certificate: stable, so without the IPv6 probe address."""
+    return _server_names(settings, hostname, local_ips(probe_ipv6=False))
+
+
 def _bind(settings, ctx, idle, names, addresses, hostname, ips):
     try:
         return Server(settings, ctx, idle, names, addresses, hostname, ips)
@@ -1036,7 +1041,8 @@ def main(argv):
             hostname = socket.gethostname()
             ips = local_ips()
             names, addresses = _server_names(settings, hostname, ips)
-            cert = ensure_certificate(settings.state_dir, names, addresses) \
+            cert_names, cert_addresses = _certificate_inputs(settings, hostname)
+            cert = ensure_certificate(settings.state_dir, cert_names, cert_addresses) \
                 if settings.https else None
             ctx = _tls_context(cert) if cert else None
             idle = IdleTracker(settings.idle_timeout_s)

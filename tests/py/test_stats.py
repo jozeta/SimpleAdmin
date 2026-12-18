@@ -334,8 +334,8 @@ class ReachabilityTests(unittest.TestCase):
     def test_open_allow_list_with_public_address_is_exposed(self):
         self.assertEqual(sa.reachability(cfg(nets=["0.0.0.0/0"]), ["203.0.113.7"])["internet"],
                          "exposed")
-        self.assertEqual(sa.reachability(cfg(nets=["::/0"]), ["2a01:4f8::1"])["internet"],
-                         "exposed")
+        r = sa.reachability(cfg(bind="::", nets=["::/0"]), ["2a01:4f8::1"])
+        self.assertEqual(r["internet"], "exposed")
 
     def test_open_allow_list_without_public_address_needs_port_forward(self):
         r = sa.reachability(cfg(nets=["0.0.0.0/0"]), ["192.168.0.195"])
@@ -362,14 +362,14 @@ class ReachabilityTests(unittest.TestCase):
         self.assertEqual(sa.reachability(cfg(), [])["lan"], {"reachable": True, "url": None})
 
     def test_ipv6_url_is_bracketed_and_http_when_https_off(self):
-        r = sa.reachability(cfg(https=False), ["fd00::5"])
+        r = sa.reachability(cfg(bind="::", https=False), ["fd00::5"])
         self.assertEqual(r["lan"]["url"], "http://[fd00::5]:8443")
 
     def test_wildcard_binds_use_first_ipv4_then_ipv6(self):
         for bind in ("::", ""):
             r = sa.reachability(cfg(bind=bind), ["fd00::5", "192.168.0.9", "fe80::1"])
             self.assertEqual(r["lan"]["url"], "https://192.168.0.9:8443")
-        r = sa.reachability(cfg(), ["fe80::1", "fd00::5"])
+        r = sa.reachability(cfg(bind="::"), ["fe80::1", "fd00::5"])
         self.assertEqual(r["lan"]["url"], "https://[fd00::5]:8443")
 
     def test_specific_public_bind_counts_as_exposed(self):
@@ -395,12 +395,13 @@ class ReachabilityTests(unittest.TestCase):
         self.assertEqual(r["lan"]["url"], "https://10.0.0.5:8443")
 
     def test_partial_overlaps(self):
-        self.assertEqual(sa.reachability(cfg(nets=["192.0.0.0/2"]), ["8.8.8.8"])["internet"],
+        self.assertEqual(sa.reachability(cfg(nets=["192.0.0.0/2"]), ["203.0.113.7"])["internet"],
                          "exposed")
         self.assertEqual(sa.reachability(cfg(nets=["private", "0.0.0.0/0"]),
                                          ["8.8.8.8"])["internet"], "exposed")
+        # a public address the allow-list does not admit is not exposed
         self.assertEqual(sa.reachability(cfg(nets=["100.64.0.0/10"]),
-                                         ["8.8.8.8"])["internet"], "exposed")
+                                         ["8.8.8.8"])["internet"], "port_forward_only")
 
     def test_cgnat_allow_list_counts_as_public(self):
         # 100.64.0.0/10 is shared with other ISP customers, so admitting it is not "private only";
@@ -413,9 +414,13 @@ class ReachabilityTests(unittest.TestCase):
         self.assertEqual(r["lan"], {"reachable": False, "url": None})
 
     def test_ipv6_unspecified_spellings_are_wildcards(self):
-        for bind in ("::", "0::0", "::0", "0.0.0.0", ""):
+        for bind in ("::", "0.0.0.0", ""):
             r = sa.reachability(cfg(bind=bind), ["192.168.0.9"])
             self.assertEqual(r["lan"]["url"], "https://192.168.0.9:8443", bind)
+        # other IPv6 spellings are IPv6-only listeners, as the server binds them
+        for bind in ("0::0", "::0"):
+            r = sa.reachability(cfg(bind=bind), ["192.168.0.9", "fd00::5"])
+            self.assertEqual(r["lan"]["url"], "https://[fd00::5]:8443", bind)
         r = sa.reachability(cfg(bind="0::0", nets=["::/0"]), ["192.168.0.5"])
         self.assertEqual(r["internet"], "exposed")
 
@@ -440,6 +445,65 @@ class ReachabilityTests(unittest.TestCase):
         with mock.patch.object(sa.socket, "socket", FakeSock), \
                 mock.patch.object(sa.socket, "getaddrinfo", side_effect=OSError):
             self.assertEqual(sa.local_ips(), ["192.168.0.5", "2a01:4f8::1"])
+
+    def test_listener_family_limits_what_is_exposed(self):
+        # 0.0.0.0 listens on IPv4 only, so a public IPv6 address is not exposed.
+        r = sa.reachability(cfg(bind="0.0.0.0", nets=["0.0.0.0/0"]),
+                            ["192.168.0.5", "2a01:4f8::1"])
+        self.assertEqual(r["internet"], "port_forward_only")
+        # A specific BIND serves only that address, not the other public one.
+        r = sa.reachability(cfg(bind="192.168.0.5", nets=["0.0.0.0/0"]),
+                            ["192.168.0.5", "203.0.113.9"])
+        self.assertEqual(r["internet"], "port_forward_only")
+        # "::" is dual-stack: the public IPv4 and IPv6 addresses both count.
+        r = sa.reachability(cfg(bind="::", nets=["0.0.0.0/0"]), ["203.0.113.9"])
+        self.assertEqual(r["internet"], "exposed")
+
+    def test_public_address_needs_a_public_allowed_network_of_its_version(self):
+        r = sa.reachability(cfg(bind="::", nets=["private", "0.0.0.0/0"]),
+                            ["192.168.0.5", "2a01:4f8::1", "fd00::5"])
+        self.assertEqual(r["internet"], "port_forward_only")
+
+    def test_empty_bind_is_ipv4_only(self):
+        r = sa.reachability(cfg(bind="", nets=["0.0.0.0/0", "::/0"]), ["192.168.0.5"])
+        self.assertEqual(r["internet"], "port_forward_only")
+
+    def test_lan_candidates_follow_the_listener_family(self):
+        r = sa.reachability(cfg(bind="0.0.0.0"), ["fd00::5"])
+        self.assertEqual(r["lan"], {"reachable": False, "url": None})
+        r = sa.reachability(cfg(bind="0.0.0.0", nets=["fc00::/7"]), ["192.168.0.5", "fd00::5"])
+        self.assertEqual(r["lan"], {"reachable": False, "url": None})
+        r = sa.reachability(cfg(bind="::"), ["fd00::5"])
+        self.assertEqual(r["lan"]["url"], "https://[fd00::5]:8443")
+
+    def test_local_ips_can_skip_the_ipv6_probe(self):
+        class FakeSock:
+            def __init__(self, family=None, *a, **k):
+                self.family = family
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def connect(self, addr):
+                pass
+
+            def getsockname(self):
+                return ("192.168.0.5", 1) if self.family == sa.socket.AF_INET \
+                    else ("2a01:4f8::1", 1, 0, 0)
+
+        with mock.patch.object(sa.socket, "socket", FakeSock), \
+                mock.patch.object(sa.socket, "getaddrinfo", side_effect=OSError):
+            self.assertEqual(sa.local_ips(probe_ipv6=False), ["192.168.0.5"])
+
+    def test_certificate_addresses_leave_out_the_probe(self):
+        with mock.patch.object(sa, "local_ips", return_value=["192.168.0.5"]) as fake:
+            names, addresses = sa._certificate_inputs(cfg(), "host")
+        fake.assert_called_once_with(probe_ipv6=False)
+        self.assertIn("192.168.0.5", addresses)
+        self.assertNotIn("2a01:4f8::1", addresses)
 
     def test_system_info_carries_reach(self):
         body = sa.system_info(cfg(), ips=["192.168.0.195"], hostname="h")

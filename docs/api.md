@@ -110,20 +110,23 @@ open; a source that fails or finds nothing is skipped for a minute.
 foreign `Origin`, it gives `403 bad_origin` even with the right password (login is only exempt from
 the session requirement).
 
-`/api/system` fields: `reach` is `{lan: {reachable, url}, internet}`. `lan.url` is `BIND` when that is a
-specific address; otherwise an address of this computer inside an allowed network (IPv4 first, then
-non-link-local IPv6; IPv6 in brackets). `lan.reachable` is `true` when `BIND` is a specific
-non-loopback address, when some known address lies inside an allowed, non-loopback network, or when
-no address is known at all (then `url` is `null`).
+`/api/system` fields: `reach` is `{lan: {reachable, url}, internet}`. It follows the address families
+the listener serves: `BIND` `0.0.0.0` or empty listens on IPv4 only; `::` listens on IPv4 and IPv6; any
+other IPv6 address (including `0::0`, `::0`) on IPv6 only; a specific address serves that address
+only. `lan.url` is `BIND` when that is a specific address; otherwise a known address of a served
+family inside an allowed network (IPv4 first, then non-link-local IPv6; IPv6 in brackets).
+`lan.reachable` is `true` when `BIND` is a specific non-loopback address, when some such address lies
+inside an allowed, non-loopback network, or when no address is known at all (then `url` is `null`).
 It is `false`, with `url` `null`, when `BIND` is loopback (any loopback spelling, or `localhost`), when
-`ALLOWED_NETWORKS` admits only loopback, or when addresses are known but none is inside an allowed
-network. `BIND` set to any unspecified address (`0.0.0.0`, `::`, `0::0`, empty) counts as a wildcard.
-`internet` is `"blocked"` when `ALLOWED_NETWORKS` admits only the `private` ranges or `BIND` is
-loopback. Otherwise it is `"exposed"` when a known address, or a specific `BIND`, is public (outside
-the private ranges and `100.64.0.0/10`), or when `BIND` is an IPv6 wildcard (or empty), the list
-admits public IPv6 and no IPv6 address is known; otherwise `"port_forward_only"`. An allow-list that
-admits `100.64.0.0/10` counts as public: it is shared with other customers of the same ISP
-(carrier-grade NAT). The server works this out from its own settings and addresses; it sends no
+`ALLOWED_NETWORKS` admits only loopback, or when addresses are known but none is of a served family
+and inside an allowed network. `internet` is `"blocked"` when `ALLOWED_NETWORKS` admits only the
+`private` ranges or `BIND` is loopback. Otherwise it is `"exposed"` when a public address (outside the
+private ranges and `100.64.0.0/10`) is served by the listener (a known address of a served family for
+a wildcard `BIND`, or the specific `BIND` itself) and is inside an allowed network that is not within
+the private ranges; or when `BIND` is an IPv6 wildcard, the list admits public IPv6 and no IPv6
+address is known. Otherwise `"port_forward_only"`. An allow-list that admits `100.64.0.0/10` counts
+as public: it is shared with other customers of the same ISP (carrier-grade NAT). The IPv6 outbound
+address used for `ips` is not put in the certificate names. The server works this out from its own settings and addresses; it sends no
 request to any outside host. It sees direct connections only: a tunnel (cloudflared, ngrok), a reverse proxy, or a router port forward that rewrites the client address can expose SimpleAdmin without it showing here. (The Windows server will
 implement it when it is built.) `idle_timeout_s` is `IDLE_TIMEOUT_MINUTES * 60` (default 1800; 0 = never).
 `IDLE_TIMEOUT_MINUTES` accepts fractions, so `idle_timeout_s` is a number that need not be a whole
