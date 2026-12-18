@@ -8106,6 +8106,72 @@ def _os_version():
     return platform.release()
 
 
+_NON_PUBLIC = tuple(ipaddress.ip_network(n) for n in PRIVATE_NETWORKS) + (
+    ipaddress.ip_network("100.64.0.0/10"),  # carrier-grade NAT
+)
+_LOOPBACK = (ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("::1/128"))
+
+
+def _within(net, ranges):
+    """True when net is a subnet of one of ranges (same IP version only)."""
+    return any(net.version == r.version and net.subnet_of(r) for r in ranges)
+
+
+def _is_public(text):
+    try:
+        addr = normalize_ip(text)
+    except ValueError:
+        return False
+    if any(addr.version == r.version and addr in r for r in _NON_PUBLIC):
+        return False
+    # is_global is not used: it also rejects the documentation ranges (203.0.113.0/24 etc.).
+    return not (addr.is_multicast or addr.is_unspecified or addr.is_reserved)
+
+
+def reachability(settings, ips):
+    """Where this server can be reached from, worked out from settings and addresses alone.
+
+    Returns {"lan": {"reachable", "url"}, "internet": "blocked"|"exposed"|"port_forward_only"}.
+    Nothing is sent to any outside host.
+    """
+    no_lan = {"lan": {"reachable": False, "url": None}, "internet": "blocked"}
+    bind = (settings.bind or "").strip().lower()
+    if bind in ("127.0.0.1", "::1", "localhost"):
+        return no_lan
+    nets = settings.allowed_networks
+    if all(_within(net, _LOOPBACK) for net in nets):
+        return no_lan
+
+    host = None
+    if bind not in ("", "0.0.0.0", "::"):
+        host = bind
+    else:
+        for want in (4, 6):
+            for text in ips:
+                try:
+                    addr = ipaddress.ip_address(text.split("%", 1)[0])
+                except ValueError:
+                    continue
+                if addr.version == want and not addr.is_link_local:
+                    host = str(addr)
+                    break
+            if host:
+                break
+    url = None
+    if host:
+        if ":" in host:
+            host = "[%s]" % host
+        url = "%s://%s:%d" % ("https" if settings.https else "http", host, settings.port)
+
+    if all(_within(net, _NON_PUBLIC) for net in nets):
+        internet = "blocked"
+    elif any(_is_public(text) for text in ips):
+        internet = "exposed"
+    else:
+        internet = "port_forward_only"
+    return {"lan": {"reachable": True, "url": url}, "internet": internet}
+
+
 def system_info(settings, ips=None, hostname=None):
     """The /api/system body without version and idle_timeout_s.
 
@@ -8115,12 +8181,14 @@ def system_info(settings, ips=None, hostname=None):
         uptime = _uptime_s()
     except (OSError, ValueError, subprocess.SubprocessError):
         uptime = 0
+    ips = local_ips() if ips is None else list(ips)
     return {
         "hostname": socket.gethostname() if hostname is None else hostname,
         "os": "macOS" if sys.platform == "darwin" else "Linux",
         "os_version": _os_version(),
         "uptime_s": uptime,
-        "ips": local_ips() if ips is None else list(ips),
+        "ips": ips,
+        "reach": reachability(settings, ips),
         "elevated": os.geteuid() == 0,
         "features": dict(settings.features),
     }

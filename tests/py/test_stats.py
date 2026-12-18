@@ -296,8 +296,8 @@ class LiveTests(unittest.TestCase):
             "IDLE_TIMEOUT_MINUTES": 1, "ALLOWED_NETWORKS": ["private"], "SHELL": "",
             "FEATURES": {}, "STATE_DIR": "~/.sa"})
         d = sa.system_info(settings)
-        self.assertEqual(set(d), {"hostname", "os", "os_version", "uptime_s", "ips", "elevated",
-                                  "features"})
+        self.assertEqual(set(d), {"hostname", "os", "os_version", "uptime_s", "ips",
+                                  "reach", "elevated", "features"})
         self.assertIn(d["os"], ("macOS", "Linux"))
         self.assertGreater(d["uptime_s"], 0)
         self.assertIsInstance(d["elevated"], bool)
@@ -311,6 +311,70 @@ class LiveTests(unittest.TestCase):
                 mock.patch.object(sa, "_run", return_value=out) as run:
             self.assertGreater(sa._uptime_s(), 0)
         run.assert_called_once_with(["/usr/sbin/sysctl", "-n", "kern.boottime"])
+
+
+def cfg(bind="0.0.0.0", nets=None, https=True, port=8443):
+    return sa.load_settings({
+        "PASSWORD": "x", "PORT": port, "BIND": bind, "HTTPS": https, "FILE_ROOT": "~",
+        "IDLE_TIMEOUT_MINUTES": 30, "ALLOWED_NETWORKS": nets or ["private"], "SHELL": "",
+        "FEATURES": {}, "STATE_DIR": "~/.simpleadmin",
+    })
+
+
+class ReachabilityTests(unittest.TestCase):
+    def test_default_private_allow_list_blocks_internet(self):
+        r = sa.reachability(cfg(bind="0.0.0.0"), ["192.168.0.195"])
+        self.assertEqual(r, {"lan": {"reachable": True, "url": "https://192.168.0.195:8443"},
+                             "internet": "blocked"})
+
+    def test_global_ipv6_with_private_allow_list_is_blocked(self):
+        self.assertEqual(sa.reachability(cfg(), ["192.168.0.195", "2a01:4f8::1"])["internet"],
+                         "blocked")
+
+    def test_open_allow_list_with_public_address_is_exposed(self):
+        self.assertEqual(sa.reachability(cfg(nets=["0.0.0.0/0"]), ["203.0.113.7"])["internet"],
+                         "exposed")
+        self.assertEqual(sa.reachability(cfg(nets=["::/0"]), ["2a01:4f8::1"])["internet"],
+                         "exposed")
+
+    def test_open_allow_list_without_public_address_needs_port_forward(self):
+        r = sa.reachability(cfg(nets=["0.0.0.0/0"]), ["192.168.0.195"])
+        self.assertEqual(r["internet"], "port_forward_only")
+
+    def test_cgnat_is_not_public(self):
+        r = sa.reachability(cfg(nets=["0.0.0.0/0"]), ["100.64.3.4"])
+        self.assertEqual(r["internet"], "port_forward_only")
+
+    def test_loopback_bind_is_only_this_computer(self):
+        r = sa.reachability(cfg(bind="127.0.0.1"), ["192.168.0.195"])
+        self.assertEqual(r, {"lan": {"reachable": False, "url": None}, "internet": "blocked"})
+
+    def test_specific_bind_address_is_the_url(self):
+        r = sa.reachability(cfg(bind="10.0.0.5"), ["192.168.0.195", "10.0.0.5"])
+        self.assertEqual(r["lan"]["url"], "https://10.0.0.5:8443")
+
+    def test_loopback_only_allow_list_is_not_lan_reachable(self):
+        r = sa.reachability(cfg(bind="0.0.0.0", nets=["127.0.0.1/32"]), ["192.168.0.195"])
+        self.assertIs(r["lan"]["reachable"], False)
+        self.assertEqual(r["internet"], "blocked")
+
+    def test_no_known_address_has_no_url(self):
+        self.assertEqual(sa.reachability(cfg(), [])["lan"], {"reachable": True, "url": None})
+
+    def test_ipv6_url_is_bracketed_and_http_when_https_off(self):
+        r = sa.reachability(cfg(https=False), ["fd00::5"])
+        self.assertEqual(r["lan"]["url"], "http://[fd00::5]:8443")
+
+    def test_wildcard_binds_use_first_ipv4_then_ipv6(self):
+        for bind in ("::", ""):
+            r = sa.reachability(cfg(bind=bind), ["fd00::5", "192.168.0.9", "fe80::1"])
+            self.assertEqual(r["lan"]["url"], "https://192.168.0.9:8443")
+        r = sa.reachability(cfg(), ["fe80::1", "fd00::5"])
+        self.assertEqual(r["lan"]["url"], "https://[fd00::5]:8443")
+
+    def test_system_info_carries_reach(self):
+        body = sa.system_info(cfg(), ips=["192.168.0.195"], hostname="h")
+        self.assertEqual(body["reach"], sa.reachability(cfg(), ["192.168.0.195"]))
 
 
 if __name__ == "__main__":

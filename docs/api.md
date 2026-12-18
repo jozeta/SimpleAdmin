@@ -82,7 +82,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `GET /api/session` | none | `{authenticated, version}` |
 | `POST /api/login` `{password}` | origin + header | `200 {ok:true}` and sets the cookie; `401 wrong_password`; `429 too_many_attempts {retry_after}` with a `Retry-After` header (same seconds) |
 | `POST /api/logout` | session | `204` |
-| `GET /api/system` | session | `{hostname, os, os_version, uptime_s, ips[], elevated, version, idle_timeout_s, features{}}` |
+| `GET /api/system` | session | `{hostname, os, os_version, uptime_s, ips[], reach{}, elevated, version, idle_timeout_s, features{}}` |
 | `GET /api/stats` | session; `dashboard` on | `{ts, cpu_pct, mem:{total, used}, disks:[{mount, total, used}], gpu_pct, idle_remaining_s}` |
 | `POST /api/keepalive` | session | `204` |
 | `POST /api/stop` | session | `202`; the process exits within 3 s, even with WebSockets open |
@@ -110,7 +110,15 @@ open; a source that fails or finds nothing is skipped for a minute.
 foreign `Origin`, it gives `403 bad_origin` even with the right password (login is only exempt from
 the session requirement).
 
-`/api/system` fields: `idle_timeout_s` is `IDLE_TIMEOUT_MINUTES * 60` (default 1800; 0 = never).
+`/api/system` fields: `reach` is `{lan: {reachable, url}, internet}`. `lan.reachable` is `false` when
+`BIND` is loopback or `ALLOWED_NETWORKS` admits only loopback; otherwise `true`, and `lan.url` is the
+address to open (`BIND` if it is a specific address, else the first IPv4 in `ips`, else the first
+non-link-local IPv6; `null` when none is known; IPv6 in brackets). `internet` is `"blocked"` when
+`ALLOWED_NETWORKS` admits no public address, `"exposed"` when it does and this computer has a public
+address (outside the private, loopback, link-local and `100.64.0.0/10` ranges), and
+`"port_forward_only"` when it does but every address is non-public. The server works this out from
+its own settings and addresses; it sends no request to any outside host. (The Windows server will
+implement it when it is built.) `idle_timeout_s` is `IDLE_TIMEOUT_MINUTES * 60` (default 1800; 0 = never).
 `IDLE_TIMEOUT_MINUTES` accepts fractions, so `idle_timeout_s` is a number that need not be a whole
 one (it is sent as an integer when it is whole). `features`
 is the `FEATURES` setting (keys `dashboard`, `files`, `editor`, `processes`, `terminal`,
