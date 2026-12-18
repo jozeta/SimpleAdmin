@@ -203,29 +203,48 @@ class MacBackend(LinuxBackend):
         return users
 
     # -- changing --------------------------------------------------------
-    def create_user(self, name: str, full_name: str, password: str) -> None:
+    def create_user(self, name: str, full_name: str, password: str) -> bool:
+        """Create the account. Returns True when this create made its home folder (so a
+        roll-back may remove it); a folder that was there before, or any doubt, gives False."""
         args = ["-addUser", name] + (["-fullName", full_name] if full_name else []) \
             + ["-password", "-"]
+        home = "/Users/" + name
+        home_before = self.lexists(home)
         existed = self._exists(name)
         code, out = self._prompt("sysadminctl", args, password)
         if code != 0:
             error = self._refused("sysadminctl", code, out, password)
             if not existed:
-                self._remove_partial(name)
+                self._remove_partial(name, home, home_before)
             raise error
-        if self._exists(name):
-            return  # created: the account is there whatever the tool logged
+        if self._exists(name):  # created: the account is there whatever the tool logged
+            return self._made_home(name, home, home_before)
         if self._failure_lines(out):
             raise self._refused("sysadminctl", code, out, password)
         raise AccountError(502, "system_refused",
                            "sysadminctl did not create the user %s." % name)
 
-    def _remove_partial(self, name: str) -> None:
-        """Delete an account a failed -addUser left behind (only ever one this call made)."""
+    def _made_home(self, name: str, home: str, home_before: bool) -> bool:
+        """True when the account's home is `home` and that folder wasn't there before."""
+        if home_before:
+            return False
+        try:
+            code, out, _err = self._call(
+                "dscl", [".", "-read", "/Users/" + name, "NFSHomeDirectory"])
+        except AccountError:
+            code, out = 1, ""
+        m = re.search(r"(?m)^NFSHomeDirectory:\s*(\S.*?)\s*$", out) if code == 0 else None
+        if m:
+            return os.path.normpath(m.group(1)) == home
+        return self.lexists(home)  # the record can't be read: did the folder appear?
+
+    def _remove_partial(self, name: str, home: str, home_before: bool) -> None:
+        """Delete an account a failed -addUser left behind (only ever one this call made),
+        and its home folder only when this call made that too."""
         try:
             if self._exists(name):
-                # keep the home: it may predate this create (kept from an earlier delete)
-                self._call("sysadminctl", ["-deleteUser", name, "-keepHome"])
+                keep = [] if self._made_home(name, home, home_before) else ["-keepHome"]
+                self._call("sysadminctl", ["-deleteUser", name] + keep)
         except Exception:  # noqa: BLE001  (the create's own error is the one to report)
             pass
 

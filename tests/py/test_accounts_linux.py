@@ -49,9 +49,26 @@ def temp_state_dir():
     return Path(d) / "state"  # not made yet: the backend makes it on first write
 
 
-def backend(runner, finder=find, state_dir=None):
-    return sa.LinuxBackend(runner=runner, find=finder,
-                           state_dir=state_dir if state_dir is not None else temp_state_dir())
+def backend(runner, finder=find, state_dir=None, homes=()):
+    b = sa.LinuxBackend(runner=runner, find=finder,
+                        state_dir=state_dir if state_dir is not None else temp_state_dir())
+    b.lexists = lambda path: path in homes  # never look at the real file system
+    return b
+
+
+def create_runner(base="HOME=/home", passwd_home="/home/alice", chpasswd=(0, "", ""),
+                  defaults_rc=0):
+    """useradd -D answers `base`; getent passwd alice gives `passwd_home`."""
+    def useradd(argv, _input):
+        if argv[1:] == ["-D"]:
+            return (defaults_rc, f"GROUP=100\n{base}\nINACTIVE=-1\nSHELL=/bin/sh\n", "")
+        return (0, "", "")
+
+    def getent(argv, _input):
+        if argv[1:] == ["passwd", "alice"]:
+            return (0, f"alice:x:1001:1001:Alice:{passwd_home}:/bin/bash\n", "")
+        return (2, "", "")
+    return FakeRunner({"useradd": useradd, "getent": getent, "chpasswd": chpasswd})
 
 
 class ParserTests(unittest.TestCase):
@@ -425,12 +442,40 @@ class ListTests(unittest.TestCase):
 
 class ActionTests(unittest.TestCase):
     def test_create_user_argv(self):
-        r = FakeRunner()
-        backend(r).create_user("alice", "Alice A", "pw1")
+        r = create_runner()
+        self.assertTrue(backend(r).create_user("alice", "Alice A", "pw1"))  # made the home
         self.assertEqual(r.calls, [
+            (["/usr/sbin/useradd", "-D"], None),
             (["/usr/sbin/useradd", "-m", "-c", "Alice A", "alice"], None),
+            (["/usr/sbin/getent", "passwd", "alice"], None),
             (["/usr/sbin/chpasswd"], "alice:pw1\n"),
         ])
+
+    def test_failed_create_removes_the_home_it_made(self):
+        r = create_runner(chpasswd=(1, "", "chpasswd: bad"))
+        with self.assertRaises(sa.AccountError):
+            backend(r).create_user("alice", "Alice", "pw")
+        self.assertEqual(r.argvs()[-1], ["/usr/sbin/userdel", "-r", "alice"])
+
+    def test_failed_create_keeps_a_home_that_was_there(self):
+        r = create_runner(chpasswd=(1, "", "chpasswd: bad"))
+        b = backend(r, homes={"/home/alice"})
+        with self.assertRaises(sa.AccountError):
+            b.create_user("alice", "Alice", "pw")
+        self.assertEqual(r.argvs()[-1], ["/usr/sbin/userdel", "alice"])
+
+    def test_failed_create_keeps_the_home_when_unsure(self):
+        unsure = [dict(defaults_rc=1),                       # useradd -D failed
+                  dict(base="SHELL=/bin/sh"),                # no HOME= line
+                  dict(base="HOME=relative"),                # not an absolute path
+                  dict(passwd_home="/srv/alice")]            # the account's home is elsewhere
+        for kw in unsure:
+            r = create_runner(chpasswd=(1, "", "chpasswd: bad"), **kw)
+            with self.assertRaises(sa.AccountError):
+                backend(r).create_user("alice", "Alice", "pw")
+            self.assertEqual(r.argvs()[-1], ["/usr/sbin/userdel", "alice"], kw)
+        r = create_runner()
+        self.assertFalse(backend(r, homes={"/home/alice"}).create_user("alice", "A", "pw"))
 
     def test_group_delete_argv(self):
         r = FakeRunner()
@@ -471,7 +516,7 @@ class ActionTests(unittest.TestCase):
             backend(r).create_user("alice", "Alice", "pw")
         self.assertEqual((cm.exception.status, cm.exception.code), (502, "system_refused"))
         self.assertIn("chpasswd", cm.exception.message)
-        # keep the home folder: it may predate this create (kept from an earlier delete)
+        # no home this create made (useradd -D said nothing): keep it
         self.assertEqual(r.argvs()[-1], ["/usr/sbin/userdel", "alice"])
 
     def test_cleanup_failure_does_not_mask_original(self):
@@ -486,7 +531,7 @@ class ActionTests(unittest.TestCase):
         with self.assertRaises(sa.AccountError) as cm:
             backend(r).create_user("alice", "Alice", "pw")
         self.assertEqual(cm.exception.code, "system_refused")
-        self.assertEqual(len(r.calls), 1)
+        self.assertFalse(any(a[0].endswith("/userdel") for a in r.argvs()))
 
     def test_missing_tool_is_system_refused(self):
         r = FakeRunner()

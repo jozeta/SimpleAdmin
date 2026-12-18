@@ -135,6 +135,7 @@ class LinuxBackend:
         self.find = find
         self.state_dir = Path(state_dir) if state_dir is not None \
             else Path(DEFAULT_STATE_DIR).expanduser()
+        self.lexists = os.path.lexists
         self.euid = os.geteuid
         self.today = lambda: int(time.time() // 86400)  # days since 1970, as in shadow
 
@@ -217,16 +218,47 @@ class LinuxBackend:
         return self._load()[1]
 
     # -- changing --------------------------------------------------------
-    def create_user(self, name: str, full_name: str, password: str) -> None:
+    def _home_base(self) -> Optional[str]:
+        """useradd's HOME default (`useradd -D`), or None when it can't be read."""
+        try:
+            code, out, _err = self._call("useradd", ["-D"])
+        except AccountError:
+            return None
+        if code != 0:
+            return None
+        for line in out.splitlines():
+            if line.startswith("HOME="):
+                base = line[5:].strip()
+                return base if base.startswith("/") else None
+        return None
+
+    def _account_home(self, name: str) -> Optional[str]:
+        """The home folder in the account's passwd entry, or None."""
+        try:
+            code, out, _err = self._call("getent", ["passwd", name])
+        except AccountError:
+            return None
+        f = out.strip().split(":")
+        return f[5] if code == 0 and len(f) >= 7 and f[0] == name else None
+
+    def create_user(self, name: str, full_name: str, password: str) -> bool:
+        """Create the account. Returns True when this create made its home folder (so a
+        roll-back may remove it); a folder that was there before, or any doubt, gives False."""
+        base = self._home_base()
+        home = os.path.normpath(os.path.join(base, name)) if base else None
+        home_before = self.lexists(home) if home else True
         self._run("useradd", ["-m", "-c", full_name, name])
+        account_home = None if home_before else self._account_home(name)
+        made_home = account_home is not None and os.path.normpath(account_home) == home
         try:
             self.set_password(name, password)
         except AccountError:
             try:
-                self._run("userdel", [name])  # keep the home: it may predate this create
+                self._run("userdel", (["-r"] if made_home else []) + [name])
             except AccountError:
                 pass
             raise
+        return made_home
 
     def set_password(self, name: str, password: str) -> None:
         self._run("chpasswd", [], input="%s:%s\n" % (name, password), secret=password)

@@ -182,14 +182,15 @@ class Accounts:
             raise AccountError(409, "exists", "A user or group with that name already exists.")
         # A failed create_user never rolls back: the name may belong to someone else, and a
         # partial create is the backend's own job to clean up.
-        self.backend.create_user(name, full_name, password)
+        made_home = self.backend.create_user(name, full_name, password) is True
         try:
             for g in groups:
                 self.backend.add_to_group(name, g)
         except AccountError:
             try:
-                # keep the home: it may predate this create (kept from an earlier delete)
-                self.backend.delete_user(name, keep_home=True)
+                # remove the home only when this create made it: one kept from an earlier
+                # delete (or any doubt) stays
+                self.backend.delete_user(name, keep_home=not made_home)
             except AccountError:
                 pass
             raise

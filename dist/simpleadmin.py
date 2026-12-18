@@ -8309,14 +8309,15 @@ class Accounts:
             raise AccountError(409, "exists", "A user or group with that name already exists.")
         # A failed create_user never rolls back: the name may belong to someone else, and a
         # partial create is the backend's own job to clean up.
-        self.backend.create_user(name, full_name, password)
+        made_home = self.backend.create_user(name, full_name, password) is True
         try:
             for g in groups:
                 self.backend.add_to_group(name, g)
         except AccountError:
             try:
-                # keep the home: it may predate this create (kept from an earlier delete)
-                self.backend.delete_user(name, keep_home=True)
+                # remove the home only when this create made it: one kept from an earlier
+                # delete (or any doubt) stays
+                self.backend.delete_user(name, keep_home=not made_home)
             except AccountError:
                 pass
             raise
@@ -8516,6 +8517,7 @@ class LinuxBackend:
         self.find = find
         self.state_dir = Path(state_dir) if state_dir is not None \
             else Path(DEFAULT_STATE_DIR).expanduser()
+        self.lexists = os.path.lexists
         self.euid = os.geteuid
         self.today = lambda: int(time.time() // 86400)  # days since 1970, as in shadow
 
@@ -8598,16 +8600,47 @@ class LinuxBackend:
         return self._load()[1]
 
     # -- changing --------------------------------------------------------
-    def create_user(self, name: str, full_name: str, password: str) -> None:
+    def _home_base(self) -> Optional[str]:
+        """useradd's HOME default (`useradd -D`), or None when it can't be read."""
+        try:
+            code, out, _err = self._call("useradd", ["-D"])
+        except AccountError:
+            return None
+        if code != 0:
+            return None
+        for line in out.splitlines():
+            if line.startswith("HOME="):
+                base = line[5:].strip()
+                return base if base.startswith("/") else None
+        return None
+
+    def _account_home(self, name: str) -> Optional[str]:
+        """The home folder in the account's passwd entry, or None."""
+        try:
+            code, out, _err = self._call("getent", ["passwd", name])
+        except AccountError:
+            return None
+        f = out.strip().split(":")
+        return f[5] if code == 0 and len(f) >= 7 and f[0] == name else None
+
+    def create_user(self, name: str, full_name: str, password: str) -> bool:
+        """Create the account. Returns True when this create made its home folder (so a
+        roll-back may remove it); a folder that was there before, or any doubt, gives False."""
+        base = self._home_base()
+        home = os.path.normpath(os.path.join(base, name)) if base else None
+        home_before = self.lexists(home) if home else True
         self._run("useradd", ["-m", "-c", full_name, name])
+        account_home = None if home_before else self._account_home(name)
+        made_home = account_home is not None and os.path.normpath(account_home) == home
         try:
             self.set_password(name, password)
         except AccountError:
             try:
-                self._run("userdel", [name])  # keep the home: it may predate this create
+                self._run("userdel", (["-r"] if made_home else []) + [name])
             except AccountError:
                 pass
             raise
+        return made_home
 
     def set_password(self, name: str, password: str) -> None:
         self._run("chpasswd", [], input="%s:%s\n" % (name, password), secret=password)
@@ -8933,29 +8966,48 @@ class MacBackend(LinuxBackend):
         return users
 
     # -- changing --------------------------------------------------------
-    def create_user(self, name: str, full_name: str, password: str) -> None:
+    def create_user(self, name: str, full_name: str, password: str) -> bool:
+        """Create the account. Returns True when this create made its home folder (so a
+        roll-back may remove it); a folder that was there before, or any doubt, gives False."""
         args = ["-addUser", name] + (["-fullName", full_name] if full_name else []) \
             + ["-password", "-"]
+        home = "/Users/" + name
+        home_before = self.lexists(home)
         existed = self._exists(name)
         code, out = self._prompt("sysadminctl", args, password)
         if code != 0:
             error = self._refused("sysadminctl", code, out, password)
             if not existed:
-                self._remove_partial(name)
+                self._remove_partial(name, home, home_before)
             raise error
-        if self._exists(name):
-            return  # created: the account is there whatever the tool logged
+        if self._exists(name):  # created: the account is there whatever the tool logged
+            return self._made_home(name, home, home_before)
         if self._failure_lines(out):
             raise self._refused("sysadminctl", code, out, password)
         raise AccountError(502, "system_refused",
                            "sysadminctl did not create the user %s." % name)
 
-    def _remove_partial(self, name: str) -> None:
-        """Delete an account a failed -addUser left behind (only ever one this call made)."""
+    def _made_home(self, name: str, home: str, home_before: bool) -> bool:
+        """True when the account's home is `home` and that folder wasn't there before."""
+        if home_before:
+            return False
+        try:
+            code, out, _err = self._call(
+                "dscl", [".", "-read", "/Users/" + name, "NFSHomeDirectory"])
+        except AccountError:
+            code, out = 1, ""
+        m = re.search(r"(?m)^NFSHomeDirectory:\s*(\S.*?)\s*$", out) if code == 0 else None
+        if m:
+            return os.path.normpath(m.group(1)) == home
+        return self.lexists(home)  # the record can't be read: did the folder appear?
+
+    def _remove_partial(self, name: str, home: str, home_before: bool) -> None:
+        """Delete an account a failed -addUser left behind (only ever one this call made),
+        and its home folder only when this call made that too."""
         try:
             if self._exists(name):
-                # keep the home: it may predate this create (kept from an earlier delete)
-                self._call("sysadminctl", ["-deleteUser", name, "-keepHome"])
+                keep = [] if self._made_home(name, home, home_before) else ["-keepHome"]
+                self._call("sysadminctl", ["-deleteUser", name] + keep)
         except Exception:  # noqa: BLE001  (the create's own error is the one to report)
             pass
 

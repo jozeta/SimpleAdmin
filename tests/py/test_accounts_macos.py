@@ -73,9 +73,20 @@ def appears():
     return reply
 
 
-def backend(runner=None, prompt=None, finder=find):
-    return sa.MacBackend(runner=runner or FakeRunner(), prompt_runner=prompt or FakePrompt(),
-                         find=finder)
+def backend(runner=None, prompt=None, finder=find, homes=()):
+    b = sa.MacBackend(runner=runner or FakeRunner(), prompt_runner=prompt or FakePrompt(),
+                      find=finder)
+    b.lexists = lambda path: path in homes  # never look at the real file system
+    return b
+
+
+def with_home(reply, home="/Users/dave"):
+    """Wrap a dscl reply so that reading NFSHomeDirectory answers `home` (None: can't read)."""
+    def wrapped(argv, _input):
+        if argv[-1] == "NFSHomeDirectory":
+            return (0, f"NFSHomeDirectory: {home}\n", "") if home else (56, "", "no")
+        return reply(argv, _input)
+    return wrapped
 
 
 class ParserTests(unittest.TestCase):
@@ -195,7 +206,7 @@ class ChangeTests(unittest.TestCase):
         backend(r, p).create_user("dave", "Dave D", "pw1")
         self.assertEqual(p.calls, [(["/usr/sbin/sysadminctl", "-addUser", "dave", "-fullName",
                                      "Dave D", "-password", "-"], "pw1")])
-        self.assertEqual(r.argvs(), [READ_DAVE, READ_DAVE])  # before and after
+        self.assertEqual(r.argvs()[:2], [READ_DAVE, READ_DAVE])  # before and after
 
     def test_create_exit_zero_but_not_created(self):
         p = FakePrompt((0, ""))
@@ -219,9 +230,50 @@ class ChangeTests(unittest.TestCase):
             backend(r, p).create_user("dave", "Dave D", "pw1")
         self.assertEqual((cm.exception.status, cm.exception.code), (502, "system_refused"))
         self.assertIn("something went wrong", cm.exception.message)
-        # keep the home folder: it may predate this create (kept from an earlier delete)
+        # no home this create made (NFSHomeDirectory unreadable, no folder now): keep it
         self.assertEqual(r.argvs()[-1],
                          ["/usr/sbin/sysadminctl", "-deleteUser", "dave", "-keepHome"])
+
+    def test_failed_create_removes_the_home_it_made(self):
+        r = FakeRunner({"dscl": with_home(appears())})
+        with self.assertRaises(sa.AccountError):
+            backend(r, FakePrompt((1, "### Error: x"))).create_user("dave", "", "pw1")
+        self.assertEqual(r.argvs()[-1], ["/usr/sbin/sysadminctl", "-deleteUser", "dave"])
+
+    def test_failed_create_keeps_a_home_that_was_there(self):
+        r = FakeRunner({"dscl": with_home(appears())})
+        b = backend(r, FakePrompt((1, "### Error: x")), homes={"/Users/dave"})
+        with self.assertRaises(sa.AccountError):
+            b.create_user("dave", "", "pw1")
+        self.assertEqual(r.argvs()[-1],
+                         ["/usr/sbin/sysadminctl", "-deleteUser", "dave", "-keepHome"])
+
+    def test_failed_create_keeps_the_home_when_it_is_elsewhere(self):
+        r = FakeRunner({"dscl": with_home(appears(), home="/Volumes/Data/dave")})
+        with self.assertRaises(sa.AccountError):
+            backend(r, FakePrompt((1, "### Error: x"))).create_user("dave", "", "pw1")
+        self.assertEqual(r.argvs()[-1],
+                         ["/usr/sbin/sysadminctl", "-deleteUser", "dave", "-keepHome"])
+
+    def test_unreadable_home_record_falls_back_to_the_folder(self):
+        # NFSHomeDirectory can't be read: /Users/dave appeared during the create -> made here
+        made = set()
+
+        class MakesHome(FakePrompt):
+            def __call__(self, argv, answer, timeout=30):
+                made.add("/Users/dave")
+                return super().__call__(argv, answer, timeout)
+        r = FakeRunner({"dscl": with_home(appears(), home=None)})
+        with self.assertRaises(sa.AccountError):
+            backend(r, MakesHome((1, "### Error: x")), homes=made).create_user("dave", "", "pw1")
+        self.assertEqual(r.argvs()[-1], ["/usr/sbin/sysadminctl", "-deleteUser", "dave"])
+
+    def test_create_reports_whether_it_made_the_home(self):
+        r = FakeRunner({"dscl": with_home(appears())})
+        self.assertTrue(backend(r, FakePrompt((0, ""))).create_user("dave", "", "pw1"))
+        r = FakeRunner({"dscl": with_home(appears())})
+        self.assertFalse(backend(r, FakePrompt((0, "")), homes={"/Users/dave"})
+                         .create_user("dave", "", "pw1"))
 
     def test_create_cleanup_failure_keeps_the_original_error(self):
         p = FakePrompt((1, "### Error: first"))
@@ -247,7 +299,7 @@ class ChangeTests(unittest.TestCase):
                            "Failed to update keychain password (-25300)\n"))
         r = FakeRunner({"dscl": appears()})
         backend(r, p).create_user("dave", "Dave D", "pw1")
-        self.assertEqual(r.argvs(), [READ_DAVE, READ_DAVE])
+        self.assertEqual(r.argvs()[:2], [READ_DAVE, READ_DAVE])
 
     def test_dash_full_name_never_reaches_sysadminctl(self):
         p = FakePrompt((0, ""))

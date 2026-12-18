@@ -180,6 +180,10 @@ Lock and unlock:
   answers `200 {"warning": "<name> is locked, but their open sessions couldn't be ended."}`
   instead of `204`; the console line is the normal `User <name> locked (from …)`.
 
+A create that fails part-way (for example, a group can't be joined) deletes the account it
+made. The home folder goes too only when this create made it: one that was already there (such
+as a folder kept from an earlier delete), or any doubt, keeps it.
+
 Error codes of these routes (all `{error, message}`):
 
 | Code | Status | Meaning |

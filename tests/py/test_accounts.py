@@ -145,8 +145,11 @@ class FakeBackend:
         self.calls.append(("list_groups",))
         return list(self.groups)
 
+    made_home = False  # what create_user reports: did this create make the home folder?
+
     def create_user(self, name, full_name, password):
         self._rec("create_user", name, full_name)
+        return self.made_home
 
     def delete_user(self, name, keep_home):
         self._rec("delete_user", name, keep_home)
@@ -260,6 +263,12 @@ class AccountsTests(unittest.TestCase):
         refused(self, 502, "system_refused", self.acc.create, "dan", "", "pw", ["staff"])
         # the home folder may predate this create (kept from an earlier delete): keep it
         self.assertEqual(self.writes()[-1], ("delete_user", "dan", True))
+
+    def test_create_roll_back_removes_a_home_this_create_made(self):
+        self.be.fail = "add_to_group"
+        self.be.made_home = True
+        refused(self, 502, "system_refused", self.acc.create, "dan", "", "pw", ["staff"])
+        self.assertEqual(self.writes()[-1], ("delete_user", "dan", False))
 
     def test_rollback_failure_does_not_mask_original(self):
         class B(FakeBackend):
