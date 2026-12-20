@@ -523,7 +523,10 @@ class FileArea:
                         raise _denied("copy into this folder") from None
                     return
                 if kind == stat.S_IFDIR:
-                    _check_depth(sfd, sname)
+                    try:
+                        _check_depth(sfd, sname)
+                    except PermissionError:
+                        raise _denied("read everything in this folder") from None
                     items, need, partial = _tree_count(
                         sfd, sname, time.monotonic() + COPY_COUNT_SECONDS, MAX_COPY_ENTRIES)
                     if partial:
@@ -831,7 +834,10 @@ def _tree_count(dfd, name, deadline, limit=None):
     """(entries, bytes of regular files, partial) under the folder name in dfd, links not
     followed. Stops at limit entries (default MAX_COUNT_ENTRIES) or the deadline with partial
     True."""
-    cfd = os.open(name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=dfd)
+    try:
+        cfd = os.open(name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=dfd)
+    except PermissionError:
+        return 0, 0, True  # can't look inside: say so rather than fail
     try:
         return _tree_count_fd(cfd, deadline, limit)
     finally:

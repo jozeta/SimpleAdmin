@@ -307,3 +307,24 @@ class FdLimitTests(unittest.TestCase):
         now = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
         want = sa.FD_LIMIT_WANTED if hard == resource.RLIM_INFINITY else min(hard, 4096)
         self.assertEqual(now, want)
+
+
+@unittest.skipIf(os.geteuid() == 0, "root can open any folder")
+class UnreadableFolderTests(Tree):
+    def setUp(self):
+        super().setUp()
+        self.locked = os.path.join(self.root, "locked")
+        os.makedirs(os.path.join(self.locked, "inner"))
+        os.chmod(self.locked, 0)
+        self.addCleanup(os.chmod, self.locked, 0o755)
+
+    def test_properties_still_show_with_a_partial_count(self):
+        info = self.area.info("locked")
+        self.assertEqual(info["type"], "dir")
+        self.assertTrue(info["partial"])
+        self.assertEqual(info["mode_octal"], "0000")
+
+    def test_copy_says_permission_denied(self):
+        err = self.refused(self.area.copy, "locked", "docs", None, codes=("permission_denied",))
+        self.assertEqual(err.status, 403)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.root, "docs"))), ["a.txt", "deep"])
