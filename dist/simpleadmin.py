@@ -11346,6 +11346,7 @@ class SocketReader:
 # a new name) has only its parent resolved, so a link is handled as a link, never its target.
 import errno
 import grp
+import io
 import os
 import pwd
 import secrets
@@ -11358,6 +11359,8 @@ import urllib.parse
 MAX_NAME_BYTES = 255
 MAX_TEXT_BYTES = 1024 * 1024  # the editor's limit
 MAX_DELETE_DEPTH = 64  # one open descriptor per level; macOS allows 256 per process
+# A file that reports size 0 but has contents (Linux /proc and /sys) is read to the end, up to this.
+MAX_UNSIZED_DOWNLOAD = 16 * 1024 * 1024
 MAX_COUNT_ENTRIES = 100_000  # Properties stops counting a folder here...
 COUNT_SECONDS = 3.0  # ...or after this long, and says the count is partial
 MAX_COPY_ENTRIES = 100_000  # a bigger copy is refused (copy it in parts, or in the terminal)
@@ -11605,7 +11608,22 @@ class FileArea:
                 raise FilesError(400, "not_a_file", "Only files can be downloaded.") from None
             raise
         parts = _parts(rel)
-        return os.fdopen(fd, "rb"), st.st_size, parts[-1] if parts else os.path.basename(real)
+        name = parts[-1] if parts else os.path.basename(real)
+        if st.st_size:
+            return os.fdopen(fd, "rb"), st.st_size, name
+        # Size 0 may be a pseudo-file whose length is only known by reading it. Non-blocking, so
+        # one that waits for data (/proc/kmsg) is refused instead of holding a thread forever.
+        try:
+            data = _read_unsized(fd)
+        finally:
+            os.close(fd)
+        if data is None:
+            raise FilesError(400, "not_a_file", "This file only gives data as it happens, so it "
+                                                "can't be downloaded.")
+        if len(data) > MAX_UNSIZED_DOWNLOAD:
+            raise FilesError(413, "too_large", "This file doesn't say how big it is and is over "
+                                               "16 MB, so it can't be downloaded here.")
+        return io.BytesIO(data), len(data), name
 
     # ---- changing
 
@@ -12227,6 +12245,24 @@ def _tree_count_fd(cfd, deadline, limit=None, depth=0, seen=None):
 
 
 FD_LIMIT_WANTED = 4096
+
+
+def _read_unsized(fd):
+    """Up to MAX_UNSIZED_DOWNLOAD + 1 bytes of fd, read to its end; None when it would wait."""
+    os.set_blocking(fd, False)
+    chunks, total = [], 0
+    while total <= MAX_UNSIZED_DOWNLOAD:
+        try:
+            chunk = os.read(fd, min(CHUNK, MAX_UNSIZED_DOWNLOAD + 1 - total))
+        except BlockingIOError:
+            return None
+        except PermissionError:
+            raise _denied("read this file") from None
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    return b"".join(chunks)
 
 
 def _raise_fd_limit():

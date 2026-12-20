@@ -109,6 +109,36 @@ class DownloadTests(Tree):
         self.refused(self.area.open_download, "out-link/secret.txt")
         self.refused(self.area.open_download, "nope", codes=("not_found",))
 
+    def pseudo(self, data):
+        """Makes docs/a.txt look like a /proc file: its stat size says 0 but reading gives data."""
+        with open(os.path.join(self.root, "docs", "a.txt"), "wb") as f:
+            f.write(data)
+        real_fd = self.area._file_fd
+
+        def zero_size(real, doing):
+            fd, st = real_fd(real, doing)
+            return fd, os.stat_result((*st[:6], 0, *st[7:]))
+        self.area._file_fd = zero_size
+
+    def test_a_file_that_reports_no_size_is_read_to_the_end(self):
+        self.pseudo(b"processor : 0\n")
+        f, size, _ = self.area.open_download("docs/a.txt")
+        self.addCleanup(f.close)
+        self.assertEqual((f.read(), size), (b"processor : 0\n", 14))
+
+    def test_a_file_that_reports_no_size_has_a_cap(self):
+        self.pseudo(b"x" * (sa.MAX_UNSIZED_DOWNLOAD + 1))
+        self.refused(self.area.open_download, "docs/a.txt", codes=("too_large",))
+
+    def test_a_file_that_waits_for_data_is_refused_not_waited_on(self):
+        r, w = os.pipe()  # like /proc/kmsg: size 0, and a read waits for data
+        self.addCleanup(os.close, w)
+        st = os.stat(os.path.join(self.root, "docs", "a.txt"))
+        self.area._file_fd = lambda real, doing: (r, os.stat_result((*st[:6], 0, *st[7:])))
+        self.refused(self.area.open_download, "docs/a.txt", codes=("not_a_file",))
+        with self.assertRaises(OSError):
+            os.fstat(r)  # closed
+
     def test_attachment_header(self):
         self.assertEqual(sa.attachment_header("a.txt"),
                          "attachment; filename=\"a.txt\"; filename*=UTF-8''a.txt")
