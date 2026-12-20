@@ -106,6 +106,7 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
 | `ALLOWED_NETWORKS` | `["private"]` | Who may connect: `private` means this machine and private LAN addresses; or list CIDRs |
 | `SHELL` | `""` | The terminal's shell; empty means your login shell, or PowerShell on Windows |
 | `FEATURES` | all on | Turn off individual areas, such as the terminal, power or users and groups |
+| `EXTRA_HOSTS` | `[]` | Extra host names or IP addresses it answers to and puts in its certificate, such as a router DNS name (`server.home.arpa`) or a Tailscale name. Exact names only: no wildcards, ports or `https://`. List only names you control. macOS and Linux for now; Windows follows. |
 | `STATE_DIR` | `~/.simpleadmin` or `%LOCALAPPDATA%\SimpleAdmin` | Where the generated certificate is kept, and on Linux the expiry each locked account had before (`account-locks.json`) |
 
 ## How to
@@ -149,6 +150,11 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
     read-only.
   - Every change prints one line in the console, such as `User alice created (from 192.168.1.20)`.
   - Turn it off with `FEATURES["users"] = False`.
+- **Open it by another name:** SimpleAdmin answers only to names it knows (this computer's name,
+  `<name>.local`, its addresses), so a router DNS name or a Tailscale name gets "Bad request". Add the
+  name to `EXTRA_HOSTS`, e.g. `EXTRA_HOSTS = ["server.home.arpa"]`, and restart. It is added to the
+  certificate too, so the browser asks to accept it once more. The console lists it as "Also answers
+  at …". `ALLOWED_NETWORKS` still decides who may connect.
 - **Check who can reach it:** the dashboard's system card has two lines, each with an icon and words.
   *Local network* says "Reachable at *address*" (or "Reachable on your network"), or "Not reachable from
   other devices" when SimpleAdmin listens on loopback only, `ALLOWED_NETWORKS` admits only this

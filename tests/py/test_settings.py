@@ -79,3 +79,31 @@ class UsersFeatureTests(unittest.TestCase):
     def test_settings_has_users_feature(self):
         self.assertTrue(sa.load_settings(base()).features["users"])
         self.assertFalse(sa.load_settings(base(FEATURES={"users": False})).features["users"])
+
+
+class ExtraHostsTests(unittest.TestCase):
+    def test_missing_line_means_none(self):
+        self.assertEqual(sa.load_settings(base()).extra_hosts, ())
+
+    def test_names_and_addresses_are_normalised(self):
+        s = sa.load_settings(base(EXTRA_HOSTS=[
+            "Server.Home.ARPA.", "studio.tail1234.ts.net", "nas", "10.8.0.1", "FD00::0:5"]))
+        self.assertEqual(s.extra_hosts, (
+            "server.home.arpa", "studio.tail1234.ts.net", "nas", "10.8.0.1", "fd00::5"))
+
+    def test_duplicates_kept_once(self):
+        s = sa.load_settings(base(EXTRA_HOSTS=["nas", "NAS", "nas."]))
+        self.assertEqual(s.extra_hosts, ("nas",))
+
+    def test_invalid_entries_refused(self):
+        for bad in ("nas\n", "10.0.0.1\n", " nas", "*.example.com", "host:8443", "https://host",
+                    "a,b", "bad name", "-x.com",
+                    "x-.com", "", "a..b", "fe80::1%en0", "[fd00::5]", "a" * 64 + ".com",
+                    ("a." * 127) + "com", "host/path", "é.com", 5, None):
+            with self.assertRaises(sa.SettingsError, msg=repr(bad)) as cm:
+                sa.load_settings(base(EXTRA_HOSTS=[bad]))
+            self.assertIn("EXTRA_HOSTS", str(cm.exception))
+
+    def test_not_a_list_refused(self):
+        with self.assertRaises(sa.SettingsError):
+            sa.load_settings(base(EXTRA_HOSTS="nas"))

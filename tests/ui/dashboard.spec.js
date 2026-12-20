@@ -165,3 +165,13 @@ for (const scheme of ["light", "dark"]) {
     await page.locator(".sa-system").screenshot({ path: `test-results/reach-exposed-${scheme}-375.png` });
   });
 }
+
+test.describe("24-hour clock in a 12-hour locale", () => {
+  test.use({ locale: "en-US" });
+  test("the live line shows HH:MM:SS without AM/PM", async ({ page, server }) => {
+    await login(page, server);
+    const live = page.getByText(/^Live, updated /);
+    await expect(live).toBeVisible({ timeout: 4000 });
+    await expect(live).toHaveText(/^Live, updated \d{2}:\d{2}:\d{2}$/);
+  });
+});
