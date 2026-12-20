@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import socket
 import sys
@@ -22,6 +23,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 
 from tests.contract import harness
 
@@ -353,6 +355,162 @@ class DataTests(ContractCase):
         ws = running.ws("/ws/stats")
         self.addCleanup(ws.close)
         self.assertEqual(ws.status, 401)
+
+
+@unittest.skipIf(KIND == "ps", "Windows files backend follows the Windows server (CLAUDE.md)")
+class FilesTests(ContractCase):
+    """Against a temp FILE_ROOT holding docs/a.txt, beside a folder it must never reach."""
+
+    def setUp(self):
+        base = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, base, True)
+        self.root = os.path.join(base, "root")
+        self.outside = os.path.join(base, "outside")
+        os.makedirs(os.path.join(self.root, "docs"))
+        os.makedirs(self.outside)
+        with open(os.path.join(self.root, "docs", "a.txt"), "w") as f:
+            f.write("hello\n")
+        with open(os.path.join(self.outside, "secret.txt"), "w") as f:
+            f.write("secret")
+        os.symlink(self.outside, os.path.join(self.root, "out-link"))
+
+    def client(self, **overrides):
+        _, client = self.logged_in(FILE_ROOT=self.root, **overrides)
+        return client
+
+    @staticmethod
+    def q(endpoint, **params):
+        return endpoint + "?" + urllib.parse.urlencode(params)
+
+    def test_list_and_download(self):
+        client = self.client()
+        resp = client.get(self.q("/api/files", path=""))
+        self.assertEqual(resp.status, 200)
+        names = [e["name"] for e in resp.json()["entries"]]
+        self.assertEqual(names, ["docs", "out-link"])
+        self.assertNotIn(self.root, resp.text())
+        resp = client.get(self.q("/api/files/download", path="docs/a.txt"))
+        self.assertEqual((resp.status, resp.body), (200, b"hello\n"))
+        self.assertEqual(resp.header("Content-Type"), "application/octet-stream")
+        self.assertTrue(resp.header("Content-Disposition").startswith("attachment;"))
+        self.assertEqual(resp.header("Content-Length"), "6")
+
+    def test_confined(self):
+        client = self.client()
+        for path in ("../outside", "out-link", "/etc"):
+            resp = client.get(self.q("/api/files", path=path))
+            self.assertIn(resp.status, (400, 403), path)
+        resp = client.get(self.q("/api/files/download", path="out-link/secret.txt"))
+        self.assertEqual(resp.status, 403)
+        self.assertNotIn(b"secret", resp.body)
+        resp = client.post(self.q("/api/files/upload", path="out-link", name="x.txt"), b"x")
+        self.assertEqual(resp.status, 403)
+        self.assertFalse(os.path.exists(os.path.join(self.outside, "x.txt")))
+
+    def test_changes(self):
+        client = self.client()
+        self.assertEqual(client.post("/api/files/mkdir", {"path": "", "name": "new"}).status, 201)
+        resp = client.post(self.q("/api/files/upload", path="new", name="up.bin"), b"\x00\x01")
+        self.assertEqual(resp.status, 201)
+        with open(os.path.join(self.root, "new", "up.bin"), "rb") as f:
+            self.assertEqual(f.read(), b"\x00\x01")
+        resp = client.post(self.q("/api/files/upload", path="new", name="up.bin"), b"zz")
+        self.assertEqual((resp.status, resp.json()["error"]), (409, "exists"))
+        resp = client.post(self.q("/api/files/upload", path="new", name="up.bin", overwrite="1"),
+                           b"zz")
+        self.assertEqual(resp.status, 201)
+        resp = client.post("/api/files/rename", {"path": "new/up.bin", "name": "b.bin"})
+        self.assertEqual(resp.status, 204)
+        self.assertEqual(client.post("/api/files/delete", {"path": "new"}).status, 204)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "new")))
+        self.assertEqual(client.post("/api/files/delete", {"path": "out-link"}).status, 204)
+        self.assertTrue(os.path.exists(os.path.join(self.outside, "secret.txt")))
+        resp = client.post("/api/files/delete", {"path": ""})
+        self.assertEqual(resp.status, 400)
+
+    def test_text(self):
+        client = self.client()
+        resp = client.get(self.q("/api/files/text", path="docs/a.txt"))
+        self.assertEqual(resp.status, 200)
+        body = resp.json()
+        self.assertEqual(body["text"], "hello\n")
+        expect = {"mtime_ns": body["mtime_ns"], "size": body["size"]}
+        resp = client.post("/api/files/text", {"path": "docs/a.txt", "text": "bye\n",
+                                               "expect": expect})
+        self.assertEqual(resp.status, 200)
+        resp = client.post("/api/files/text", {"path": "docs/a.txt", "text": "again\n",
+                                               "expect": expect})
+        self.assertEqual((resp.status, resp.json()["error"]), (409, "changed"))
+        with open(os.path.join(self.root, "docs", "a.txt")) as f:
+            self.assertEqual(f.read(), "bye\n")
+
+    def test_text_up_to_the_editor_limit(self):
+        # 1 MiB of text needing escapes (a JSON body well over 1 MiB) saves; a byte more doesn't.
+        client = self.client()
+        text = "\t\"\n" * (1024 * 1024 // 3) + "x" * (1024 * 1024 % 3)
+        resp = client.post("/api/files/text", {"path": "docs/big.txt", "text": text,
+                                               "expect": None})
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(os.path.getsize(os.path.join(self.root, "docs", "big.txt")), 1024 * 1024)
+        resp = client.post("/api/files/text", {"path": "docs/big.txt", "text": text + "x",
+                                               "expect": None})
+        self.assertEqual((resp.status, resp.json()["error"]), (413, "too_large"))
+
+    def test_feature_switches_and_session(self):
+        running = self.start(FILE_ROOT=self.root)
+        self.assertEqual(running.client().get(self.q("/api/files", path="")).status, 401)
+        client = self.client(FEATURES={"files": False})
+        for path in ("/api/files", "/api/files/text"):
+            resp = client.get(self.q(path, path=""))
+            self.assertEqual((resp.status, resp.json()["error"]), (403, "feature_off"), path)
+        client = self.client(FEATURES={"editor": False})
+        self.assertEqual(client.get(self.q("/api/files", path="")).status, 200)
+        resp = client.get(self.q("/api/files/text", path="docs/a.txt"))
+        self.assertEqual((resp.status, resp.json()["error"]), (403, "feature_off"))
+
+    def test_broken_off_upload_leaves_nothing(self):
+        running, client = self.logged_in(FILE_ROOT=self.root)
+        cookie = "; ".join("{}={}".format(*kv) for kv in client.cookies.items())
+        sock = raw_socket(running)
+        sock.sendall((f"POST {self.q('/api/files/upload', path='docs', name='part.bin')} "
+                      f"HTTP/1.1\r\nHost: {running.host}:{running.port}\r\n"
+                      f"Origin: {running.base_url}\r\nX-SimpleAdmin: 1\r\nCookie: {cookie}\r\n"
+                      "Content-Length: 1000000\r\n\r\n").encode() + b"x" * 1000)
+        time.sleep(0.5)
+        sock.close()
+        docs = os.path.join(self.root, "docs")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and sorted(os.listdir(docs)) != ["a.txt"]:
+            time.sleep(0.1)
+        self.assertEqual(sorted(os.listdir(docs)), ["a.txt"])
+        self.assertEqual(client.get(self.q("/api/files", path="")).status, 200)
+
+    def test_a_slow_upload_keeps_the_server_running(self):
+        # Idle timeout 2.4 s; the upload's steady progress over ~4 s counts as activity.
+        running, client = self.logged_in(FILE_ROOT=self.root, IDLE_TIMEOUT_MINUTES=0.04)
+        cookie = "; ".join("{}={}".format(*kv) for kv in client.cookies.items())
+        sock = raw_socket(running)
+        chunks = 8
+        sock.sendall((f"POST {self.q('/api/files/upload', path='docs', name='slow.bin')} "
+                      f"HTTP/1.1\r\nHost: {running.host}:{running.port}\r\n"
+                      f"Origin: {running.base_url}\r\nX-SimpleAdmin: 1\r\nCookie: {cookie}\r\n"
+                      f"Content-Length: {chunks * 65536}\r\n\r\n").encode())
+        for _ in range(chunks):
+            sock.sendall(b"y" * 65536)
+            time.sleep(0.5)
+        sock.settimeout(5)
+        self.assertIn(b" 201 ", sock.recv(4096))
+        sock.close()
+        self.assertEqual(os.path.getsize(os.path.join(self.root, "docs", "slow.bin")),
+                         chunks * 65536)
+
+    def test_changes_need_origin_and_header(self):
+        client = self.client()
+        resp = client.post("/api/files/mkdir", {"path": "", "name": "x"}, xsa=False)
+        self.assertEqual(resp.status, 403)
+        resp = client.post(self.q("/api/files/upload", path="", name="x"), b"x", origin=None)
+        self.assertEqual(resp.status, 403)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "x")))
 
 
 @unittest.skipIf(KIND == "ps", "Windows security checks follow the Windows server (CLAUDE.md)")

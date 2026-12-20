@@ -16,6 +16,8 @@ test("no console CSP violations", async ({ page, server, cspErrors }) => {
   // Wait for a chart that has drawn data (two frames make a line), not an empty one.
   await expect(page.locator(".sa-chart:not([data-lg-empty]) path.lg-chart-line").first()).toBeAttached({ timeout: 6000 });
   await page.getByRole("link", { name: "Files" }).first().click();
+  await expect(page.getByRole("heading", { name: "Files", level: 1 })).toBeVisible();
+  await page.getByRole("link", { name: "Processes" }).first().click();
   await expect(page.getByText("Coming in a later version")).toBeVisible();
   await page.getByRole("link", { name: "Dashboard" }).first().click();
   await page.waitForTimeout(2500);

@@ -94,6 +94,59 @@ export function openStats(onMessage, onClose) {
 // The users endpoints (docs/api.md, "Users and groups"). Every change is a POST; the password only
 // ever goes into a request body here.
 const userPath = (name, action) => `/api/users/${encodeURIComponent(name)}/${action}`;
+// The files endpoints (docs/api.md, "Files"). Paths are relative to FILE_ROOT ("" is the top).
+const withQuery = (path, params) => `${path}?${new URLSearchParams(params)}`;
+
+function parseError(status, text) {
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = null;
+  }
+  const code = (data && typeof data.error === "string" && data.error) || `http_${status}`;
+  const message = (data && typeof data.message === "string" && data.message) || `The server answered ${status}.`;
+  return new ApiError(code, message, status, data);
+}
+
+export const filesApi = {
+  list: (path) => request("GET", withQuery("/api/files", { path })),
+  mkdir: (path, name) => request("POST", "/api/files/mkdir", { path, name }),
+  rename: (path, name) => request("POST", "/api/files/rename", { path, name }),
+  remove: (path) => request("POST", "/api/files/delete", { path }),
+  text: (path) => request("GET", withQuery("/api/files/text", { path })),
+  save: (path, text, expect) => request("POST", "/api/files/text", { path, text, expect }),
+  downloadUrl: (path) => withQuery("/api/files/download", { path }),
+  // Streams one File as the request body. XMLHttpRequest, because fetch can't report upload
+  // progress. onProgress(fraction 0..1). Resolves on 201; rejects with ApiError otherwise.
+  // Returns {promise, abort()}.
+  upload(path, file, { overwrite = false, onProgress } = {}) {
+    const xhr = new XMLHttpRequest();
+    const params = { path, name: file.name };
+    if (overwrite) params.overwrite = "1";
+    const promise = new Promise((resolve, reject) => {
+      xhr.open("POST", withQuery("/api/files/upload", params));
+      xhr.setRequestHeader("X-SimpleAdmin", "1");
+      xhr.setRequestHeader("Content-Type", "application/octet-stream");
+      xhr.upload.addEventListener("progress", (event) => {
+        if (onProgress && event.lengthComputable && event.total > 0) onProgress(event.loaded / event.total);
+      });
+      xhr.addEventListener("load", () => {
+        if (xhr.status === 201) {
+          if (activityListener) activityListener();
+          resolve();
+        } else {
+          reject(parseError(xhr.status, xhr.responseText));
+        }
+      });
+      xhr.addEventListener("error", () => reject(new ApiError("network", "SimpleAdmin isn't answering.", 0)));
+      xhr.addEventListener("abort", () => reject(new ApiError("aborted", "The upload was stopped.", 0)));
+      xhr.send(file);
+    });
+    return { promise, abort: () => xhr.abort() };
+  },
+};
+
 export const securityApi = {
   checks: () => request("GET", "/api/security"),
 };

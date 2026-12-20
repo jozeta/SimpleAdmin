@@ -12,13 +12,13 @@ import { startIdleWatch } from "./idle.js";
 import { mountDashboard } from "./dashboard.js";
 import { mountUsers } from "./users.js";
 import { mountSecurity } from "./security.js";
+import { mountFiles } from "./files.js";
 
 export const HISTORY = 150;   // 5 minutes at one frame every 2 s
 
 const SECTIONS = [
   { id: "dashboard", label: "Dashboard", icon: "overview", feature: "dashboard" },
-  { id: "files", label: "Files", icon: "folder", feature: "files",
-    text: "Browse, upload and download files, and edit text files, all inside the folder SimpleAdmin is allowed to use." },
+  { id: "files", label: "Files", icon: "folder", feature: "files" },
   { id: "processes", label: "Processes", icon: "activity", feature: "processes",
     text: "See what's running, sorted by CPU or memory, and end a process that misbehaves." },
   { id: "terminal", label: "Terminal", icon: "terminal", feature: "terminal",
@@ -306,6 +306,8 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       view = mountDashboard(page, { system, stats: statsApi });
     } else if (sec.id === "users") {
       view = mountUsers(page, { os: system && system.os });
+    } else if (sec.id === "files") {
+      view = mountFiles(page, { editor: !(system && system.features && system.features.editor === false) });
     } else if (sec.id === "security") {
       view = mountSecurity(page);
     } else {

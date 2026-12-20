@@ -168,7 +168,10 @@ class Client:
         if cookies and self.cookies:
             hdrs["Cookie"] = "; ".join("{}={}".format(*kv) for kv in self.cookies.items())
         data = None
-        if body is not None:
+        if isinstance(body, bytes):  # a raw upload
+            data = body
+            hdrs["Content-Type"] = "application/octet-stream"
+        elif body is not None:
             data = json.dumps(body).encode("utf-8")
             hdrs["Content-Type"] = "application/json; charset=utf-8"
         hdrs.update(headers or {})

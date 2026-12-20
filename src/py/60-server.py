@@ -12,6 +12,7 @@ import ssl
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -30,6 +31,11 @@ HEADER_DEADLINE_S = 15.0
 BODY_DEADLINE_S = 15.0
 MAX_CONNECTIONS = 64
 MAX_JSON_BODY = 64 * 1024
+# The editor's save: 1 MiB of text, each byte at most 6 once JSON-escaped (\u0001), plus room.
+MAX_TEXT_JSON_BODY = 6 * MAX_TEXT_BYTES + 64 * 1024
+TEXT_BODY_DEADLINE_S = 60.0
+UPLOAD_STALL_S = 30.0  # an upload that sends nothing for this long is cut off
+_FAILED = object()     # a files call that has already answered with an error
 WS_PUSH_INTERVAL_S = 2.0
 WS_POLL_S = 0.25
 WS_SEND_TIMEOUT_S = 2.0
@@ -72,7 +78,19 @@ def feature_for(path):
     """The FEATURES key that switches this path off, or None if it is always on."""
     if path == "/api/users" or path.startswith("/api/users/"):
         return "users"
+    if path == "/api/files/text":
+        return "editor"
+    if path == "/api/files" or path.startswith("/api/files/"):
+        return "files"
     return FEATURE_PATHS.get(path)
+
+
+def features_for(path):
+    """Every FEATURES key that must be on for this path: the editor lives inside Files."""
+    feature = feature_for(path)
+    if feature is None:
+        return ()
+    return ("files", "editor") if feature == "editor" else (feature,)
 
 
 def needs_https(https, client):
@@ -521,7 +539,7 @@ class Handler(BaseHTTPRequestHandler):
             return token
         return None
 
-    def _read_json(self):
+    def _read_json(self, limit=MAX_JSON_BODY, deadline=BODY_DEADLINE_S):
         if self.headers.get("Transfer-Encoding"):
             raise _BadRequest(400, "bad_request", "Chunked request bodies are not supported.")
         try:
@@ -530,10 +548,10 @@ class Handler(BaseHTTPRequestHandler):
             raise _BadRequest(400, "bad_request", "Invalid Content-Length.") from None
         if length < 0:
             raise _BadRequest(400, "bad_request", "Invalid Content-Length.")
-        if length > MAX_JSON_BODY:
+        if length > limit:
             raise _BadRequest(413, "too_large", "The request body is too large.")
         key = self.server.conn_key()
-        self.server.watchdog.arm(key, self.connection, BODY_DEADLINE_S)
+        self.server.watchdog.arm(key, self.connection, deadline)
         try:
             raw = self.rfile.read(length) if length else b""
         finally:
@@ -580,6 +598,14 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", "/api/system"): self._api_system,
             ("GET", "/api/stats"): self._api_stats,
             ("GET", "/api/security"): self._api_security,
+            ("GET", "/api/files"): self._api_files_list,
+            ("GET", "/api/files/download"): self._api_files_download,
+            ("GET", "/api/files/text"): self._api_files_text,
+            ("POST", "/api/files/text"): self._api_files_save,
+            ("POST", "/api/files/upload"): self._api_files_upload,
+            ("POST", "/api/files/mkdir"): self._api_files_mkdir,
+            ("POST", "/api/files/rename"): self._api_files_rename,
+            ("POST", "/api/files/delete"): self._api_files_delete,
             ("POST", "/api/keepalive"): self._api_keepalive,
             ("POST", "/api/stop"): self._api_stop,
             ("GET", "/ws/stats"): self._ws_stats,
@@ -636,8 +662,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _feature_on(self, path):
         """False, after answering 403 feature_off, if FEATURES turns this path's feature off."""
-        feature = feature_for(path)
-        if feature is None or self.server.settings.features.get(feature, True):
+        features = self.server.settings.features
+        if all(features.get(f, True) for f in features_for(path)):
             return True
         self._error(403, "feature_off", FEATURE_OFF_TEXT)
         return False
@@ -688,6 +714,146 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_security(self, token):
         self._json(200, self.server.security.get())
+
+    # ---- files (52-files.py does the work; these turn requests into calls)
+
+    def _query(self):
+        """The query string as {name: value}; a repeated name is refused."""
+        raw = getattr(self, "path", "").partition("?")[2]
+        try:
+            pairs = urllib.parse.parse_qsl(raw, keep_blank_values=True, strict_parsing=bool(raw),
+                                           errors="strict")
+        except (ValueError, UnicodeDecodeError):
+            raise _BadRequest(400, "bad_request", "The query string is malformed.") from None
+        out = {}
+        for name, value in pairs:
+            if name in out:
+                raise _BadRequest(400, "bad_request", "%s is given twice." % _printable(name))
+            out[name] = value
+        return out
+
+    def _files_call(self, fn, *args):
+        try:
+            return fn(*args)
+        except FilesError as exc:
+            self._error(exc.status, exc.code, str(exc))
+            return _FAILED
+        except OSError as exc:
+            if self._responded:
+                raise
+            err = files_os_error(exc)
+            self._error(err.status, err.code, str(err))
+            return _FAILED
+
+    def _body_fields(self, *names, **read):
+        body = self._read_json(**read)
+        if not isinstance(body, dict) or not all(isinstance(body.get(n), str) for n in names):
+            raise _BadRequest(400, "bad_request", "Send %s as text." % ", ".join(names))
+        return body
+
+    def _api_files_list(self, token):
+        result = self._files_call(self.server.files.listing, self._query().get("path", ""))
+        if result is not _FAILED:
+            self._json(200, result)
+
+    def _api_files_download(self, token):
+        opened = self._files_call(self.server.files.open_download,
+                                  self._query().get("path", ""))
+        if opened is _FAILED:
+            return
+        f, size, name = opened
+        with f:
+            self.send_response(200)
+            for header, value in SECURITY_HEADERS:
+                self.send_header(header, value)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", attachment_header(name))
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            self._responded = True
+            left = size
+            key = self.server.conn_key()
+            watchdog = self.server.watchdog
+            while left > 0:
+                chunk = f.read(min(left, CHUNK))
+                if not chunk:  # the file shrank while sending: the length can't be kept
+                    self.close_connection = True
+                    break
+                # A reader that takes UPLOAD_STALL_S over one chunk is cut off; progress counts
+                # as activity (see the upload).
+                self.server.idle.touch()
+                watchdog.disarm(key)
+                watchdog.arm(key, self.connection, UPLOAD_STALL_S)
+                try:
+                    self.wfile.write(chunk)
+                finally:
+                    watchdog.disarm(key)
+                left -= len(chunk)
+
+    def _api_files_text(self, token):
+        result = self._files_call(self.server.files.read_text, self._query().get("path", ""))
+        if result is not _FAILED:
+            self._json(200, result)
+
+    def _api_files_save(self, token):
+        body = self._body_fields("path", "text", limit=MAX_TEXT_JSON_BODY,
+                                 deadline=TEXT_BODY_DEADLINE_S)
+        result = self._files_call(self.server.files.write_text, body["path"], body["text"],
+                                  body.get("expect"))
+        if result is not _FAILED:
+            self._json(200, result)
+
+    def _api_files_mkdir(self, token):
+        body = self._body_fields("path", "name")
+        if self._files_call(self.server.files.mkdir, body["path"], body["name"]) is not _FAILED:
+            self._respond(201)
+
+    def _api_files_rename(self, token):
+        body = self._body_fields("path", "name")
+        if self._files_call(self.server.files.rename, body["path"], body["name"]) is not _FAILED:
+            self._respond(204)
+
+    def _api_files_delete(self, token):
+        body = self._body_fields("path")
+        if self._files_call(self.server.files.delete, body["path"]) is not _FAILED:
+            self._respond(204)
+
+    def _api_files_upload(self, token):
+        query = self._query()
+        if self.headers.get("Transfer-Encoding"):
+            raise _BadRequest(400, "bad_request", "Chunked uploads are not supported.")
+        try:
+            length = int(self.headers.get("Content-Length") or "")
+        except ValueError:
+            raise _BadRequest(411, "length_required", "Send a Content-Length.") from None
+        if length < 0:
+            raise _BadRequest(400, "bad_request", "Invalid Content-Length.")
+        key = self.server.conn_key()
+        watchdog = self.server.watchdog
+
+        def read(n):
+            # A stall of UPLOAD_STALL_S cuts the connection; steady progress never does, and
+            # counts as activity, so a long upload isn't stopped by the idle timeout.
+            self.server.idle.touch()
+            watchdog.disarm(key)
+            watchdog.arm(key, self.connection, UPLOAD_STALL_S)
+            try:
+                return self.rfile.read(n)
+            finally:
+                watchdog.disarm(key)
+        try:
+            done = self._files_call(self.server.files.upload, query.get("path", ""),
+                                    query.get("name", ""), length, read,
+                                    query.get("overwrite") == "1")
+        except (OSError, ValueError):
+            self.close_connection = True
+            raise
+        if done is _FAILED:
+            self.close_connection = True  # the body may be partly unread
+            return
+        self._body_read = True
+        self._respond(201)
 
     def _api_users(self, token):
         accounts = self.server.get_accounts()
@@ -858,6 +1024,7 @@ class Server(ThreadingHTTPServer):
         self._sampler = StatsSampler()
         self._sample_lock = threading.Lock()
         self.security = ChecksCache(self._security_checks)
+        self.files = FileArea(settings.file_root)
         self.address_family = socket.AF_INET6 if ":" in settings.bind else socket.AF_INET
         super().__init__((settings.bind, settings.port), Handler)
 

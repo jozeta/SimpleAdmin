@@ -15,6 +15,10 @@ will be in version 1.0. The [milestones](#roadmap) show what exists so far.
 
 ### Unreleased
 
+- **Files and the editor** (macOS and Linux): browse the folder SimpleAdmin may use, upload
+  (several at once, or drag and drop), download, new folder, rename and delete; open text files up
+  to 1 MB in an editor with line numbers that won't overwrite changes made elsewhere. See
+  [How to](#how-to).
 - **Security section** (macOS and Linux): a read-only list of this computer's basic protections
   (firewall, disk encryption, automatic updates, Gatekeeper and SIP on macOS, SSH and
   AppArmor/SELinux on Linux) and of SimpleAdmin's own settings, each with what to change. See
@@ -47,8 +51,8 @@ Linux, and runs only while you need it.
 | Area | What you can do |
 |---|---|
 | Dashboard | Live CPU, memory and GPU graphs, the fullest disk, plus uptime, hostname, OS and IP addresses, and two lines saying whether SimpleAdmin is reachable from your local network and from the internet. GPU usage shows where the system reports it without administrator rights (macOS, AMD and NVIDIA on Linux, Windows) |
-| Files | Browse, upload (drag and drop), download, new folder, rename, delete |
-| Editor | Open and save text files (UTF-8, up to 1 MB) in the browser |
+| Files | Browse, upload (drag and drop), download, new folder, rename, delete, inside `FILE_ROOT` (macOS and Linux; Windows follows) |
+| Editor | Open and save text files (UTF-8, up to 1 MB) in the browser, with line numbers and a check for changes made elsewhere |
 | Processes | Sortable, searchable list; end a process; start a command |
 | Terminal | A real terminal (bash/zsh, or PowerShell on Windows) with colours and full-screen programs |
 | Services | List services and start, stop or restart them (systemd, launchd, Windows services) |
@@ -110,7 +114,7 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
 | `IDLE_TIMEOUT_MINUTES` | `30` | Stop after this long with no activity; `0` means never |
 | `ALLOWED_NETWORKS` | `["private"]` | Who may connect: `private` means this machine and private LAN addresses; or list CIDRs |
 | `SHELL` | `""` | The terminal's shell; empty means your login shell, or PowerShell on Windows |
-| `FEATURES` | all on | Turn off individual areas, such as the terminal, power, users and groups, or the security checks |
+| `FEATURES` | all on | Turn off individual areas, such as the terminal, power, files, the editor, users and groups, or the security checks |
 | `EXTRA_HOSTS` | `[]` | Extra host names or IP addresses it answers to and puts in its certificate, such as a router DNS name (`server.home.arpa`) or a Tailscale name. Exact names only: no wildcards, ports or `https://`. List only names you control. macOS and Linux for now; Windows follows. |
 | `STATE_DIR` | `~/.simpleadmin` or `%LOCALAPPDATA%\SimpleAdmin` | Where the generated certificate is kept, and on Linux the expiry each locked account had before (`account-locks.json`) |
 
@@ -123,6 +127,21 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
   elevated and explains when an action needs it.
 - **Reach it through the Windows firewall:** run it as administrator. It then adds a temporary
   firewall rule for its port and removes it when it stops.
+- **Work with files:** open **Files**. It shows `FILE_ROOT` (your home folder unless set) and
+  can't go above it; links that point outside it are shown but can't be opened. Click a folder to
+  open it and the path at the top to go back. **Upload** takes several files at once, or drop files
+  onto the list; each shows its progress and a Cancel button, and a file that is already there
+  is replaced only after you say so. The menu button (☰) at the end of a row offers Download, Edit, Rename and Delete;
+  deleting a folder deletes everything in it, after a confirmation that says so. Times use a
+  24-hour clock.
+  - *Edit a text file:* click it (files up to 1 MB). **Save** or Ctrl/Cmd+S saves; closing with
+    unsaved changes, also with Esc, asks first. If the file changed on disk since you opened it,
+    you choose **Overwrite**, **Reload** (losing your changes) or **Cancel**. A file that isn't
+    UTF-8 text offers a download instead. Windows line endings (CRLF) are kept. A file that is
+    write-protected can't be saved over, unless SimpleAdmin runs as root; running as root, a saved
+    file keeps its owner and group.
+  - Turn the section off with `FEATURES["files"] = False`, or only the editor with
+    `FEATURES["editor"] = False`.
 - **Check this computer's protections:** open **Security**. Each card says **On**, **Needs
   attention** or **Can't tell**, what was found, and how to change it; the ones needing attention
   come first. Nothing is changed from this page. Some Linux checks (ufw, nftables) need root and
