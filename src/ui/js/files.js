@@ -6,6 +6,7 @@
 import { ApiError, filesApi } from "./api.js";
 import { bytes, h, icon, state } from "./dom.js";
 import { openEditor, MAX_TEXT_BYTES } from "./editor.js";
+import { rowMenu } from "./rowmenu.js";
 
 const toast = (title, opts) => LadaGlass.toast(title, opts);
 let counter = 0;
@@ -39,6 +40,19 @@ function readShowHidden() {
   try { return localStorage.getItem(HIDDEN_KEY) === "1"; } catch { return false; }
 }
 
+const parentOf = (p) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
+const fold = (s) => String(s).normalize("NFC").toLowerCase();
+const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+// "notes copy.txt", "notes copy 2.txt", …: the first name not in taken (a Set of folded names
+// when the disk ignores case, else exact names). Folders and dot files keep the whole name.
+function copyName(name, isDir, taken, folds) {
+  const dot = isDir ? -1 : name.lastIndexOf(".");
+  const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+  for (let i = 1; ; i++) {
+    const n = `${stem} copy${i > 1 ? ` ${i}` : ""}${ext}`;
+    if (!taken.has(folds ? fold(n) : n)) return n;
+  }
+}
 const TYPE_WORD = { dir: "Folder", file: "File", link: "Link outside", other: "Special file" };
 
 function describe(err) {
@@ -64,6 +78,11 @@ export function mountFiles(page, { editor = true } = {}) {
   uploadBtn.addEventListener("click", () => picker.click());
   const folderBtn = button({ label: "New folder", iconName: "plus" });
   folderBtn.addEventListener("click", () => newFolder(folderBtn));
+  const fileBtn = button({ label: "New file", iconName: "file" });
+  fileBtn.addEventListener("click", () => newFile(fileBtn));
+  // What was cut or copied ({mode: "cut" | "copy", path, name, type}), for this page only.
+  let held = null;
+  const pasteHost = h("span", { class: "sa-paste" });
   const crumbs = h("nav", { class: "sa-crumbs", attrs: { "aria-label": "Folder" } });
   const uploadsHost = h("div", { class: "sa-uploads", attrs: { "aria-live": "polite" } });
   const listHost = h("div");
@@ -83,7 +102,7 @@ export function mountFiles(page, { editor = true } = {}) {
   page.append(
     h("header", { class: "sa-page-head" }, [
       h("h1", { class: "sa-page-title", text: "Files" }),
-      h("div", { class: "sa-head-actions" }, [folderBtn, uploadBtn]),
+      h("div", { class: "sa-head-actions" }, [pasteHost, fileBtn, folderBtn, uploadBtn]),
     ]),
     crumbs,
     tools,
@@ -184,9 +203,12 @@ export function mountFiles(page, { editor = true } = {}) {
       ]));
       return;
     }
-    listHost.replaceChildren(h("section", { class: "lg-card sa-files-card" }, [
-      h("ul", { class: "sa-files", attrs: { "aria-label": "Files and folders" } }, entries.map(row)),
-    ]));
+    listHost.replaceChildren(
+      h("section", { class: "lg-card sa-files-card" }, [
+        h("ul", { class: "sa-files", attrs: { "aria-label": "Files and folders" } }, entries.map(row)),
+      ]),
+      h("p", { class: "sa-files-hint lg-muted lg-small", text: "Right-click an item, or press and hold it, for more (Shift+F10 from the keyboard)." }),
+    );
   }
 
   function meta(e) {
@@ -204,15 +226,23 @@ export function mountFiles(page, { editor = true } = {}) {
         h("span", { class: "sa-file-meta lg-muted lg-small", text: meta(e) }),
       ]),
     ]);
+    const li = h("li", { class: "sa-file", attrs: { "data-name": name, "data-type": e.type } }, [main]);
     main.addEventListener("click", () => {
       if (e.type === "dir") load(join(path, name));
       else if (e.type === "file" && editable(e)) edit(e, main);
-      else actions(e, main);
+      // Nothing to open directly: offer what can be done. After this click, or the menu's own
+      // "click outside" handling would close it straight away.
+      else setTimeout(() => menu.openAt(li), 0);
     });
     if (e.type === "dir") main.setAttribute("aria-label", `Open folder ${name}`);
-    const more = h("button", { class: "lg-btn lg-btn-ghost sa-file-more", attrs: { type: "button", "aria-label": `Actions for ${name}` } }, [icon("menu")]);
-    more.addEventListener("click", () => actions(e, more));
-    return h("li", { class: "sa-file", attrs: { "data-name": name, "data-type": e.type } }, [main, more]);
+    if (held && held.mode === "cut" && held.path === join(path, name)) li.classList.add("sa-file-cut");
+    return li;
+  }
+
+  // The entry a row stands for, from the open listing.
+  function entryOf(rowEl) {
+    if (!rowEl || !data || data.path !== path || !Array.isArray(data.entries)) return null;
+    return data.entries.find((en) => String(en.name) === rowEl.dataset.name) || null;
   }
 
   const editable = (e) => editor && e.type === "file" && e.size <= MAX_TEXT_BYTES;
@@ -306,7 +336,7 @@ export function mountFiles(page, { editor = true } = {}) {
   const HIDDEN_NOTE = "It's hidden. Tick Show hidden files to see it.";
   const hiddenNote = (name) => (!showHidden && isHidden(name) ? { description: HIDDEN_NOTE } : {});
 
-  async function changed(run, okTitle, name) {
+  async function changed(run, okTitle, name, onDone) {
     try {
       await run();
     } catch (err) {
@@ -316,6 +346,7 @@ export function mountFiles(page, { editor = true } = {}) {
     }
     toast(okTitle, { type: "ok", ...hiddenNote(name) });
     await load(path, { quiet: true });
+    if (onDone) onDone();
     return "";
   }
 
@@ -327,6 +358,20 @@ export function mountFiles(page, { editor = true } = {}) {
       confirmLabel: "Create",
       trigger,
       submit: (name) => changed(() => filesApi.mkdir(here, name), `Folder ${name} created`, name),
+    });
+  }
+
+  function newFile(trigger) {
+    const here = path;
+    askName({
+      title: "New file",
+      label: "Name",
+      confirmLabel: "Create",
+      trigger,
+      submit: (name) => changed(() => filesApi.newFile(here, name), `${name} created`, name, () => {
+        // after the name dialog has closed
+        if (editor && here === path) setTimeout(() => edit({ name, type: "file", size: 0 }, fileBtn), 0);
+      }),
     });
   }
 
@@ -374,39 +419,278 @@ export function mountFiles(page, { editor = true } = {}) {
     editors.add(openEditor({ path: join(path, e.name), name: e.name, trigger, onSaved: () => load(path, { quiet: true }) }));
   }
 
-  // The actions for one entry, as a small dialog of full-width buttons (works the same on touch).
-  function actions(e, trigger) {
-    const buttons = [];
-    const add = (label, iconName, fn, danger) => {
-      const b = button({ label, iconName, danger });
-      b.classList.add("sa-action");
-      b.addEventListener("click", () => {
-        close(dialog);
-        fn();
-      });
-      buttons.push(b);
-    };
-    const notes = [];
-    if (e.type === "dir") add("Open", "folder", () => load(join(path, e.name)));
-    if (e.type === "file") {
-      const a = h("a", { class: "lg-btn sa-action", attrs: { href: filesApi.downloadUrl(join(path, e.name)), download: e.name } }, [icon("download"), h("span", { text: "Download" })]);
-      a.addEventListener("click", () => setTimeout(() => close(dialog), 0));
-      buttons.push(a);
-      if (editable(e)) add("Edit", "edit", () => edit(e, trigger));
-      else if (editor) notes.push("Files over 1 MB can't be edited here.");
+  // ---- the context menu ---------------------------------------------------------------------
+  function download(e) {
+    const a = h("a", { attrs: { href: filesApi.downloadUrl(join(path, e.name)), download: e.name } });
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }
+
+  function menuItems(rowEl) {
+    const e = entryOf(rowEl);
+    const trigger = rowEl ? rowEl.querySelector("button") : null;
+    const pasteHere = held ? [{ label: `Paste ${held.name}`, icon: "paste", run: () => paste(path) }] : [];
+    if (!e) {
+      return [
+        { label: "New file", icon: "file", run: () => newFile(fileBtn) },
+        { label: "New folder", icon: "plus", run: () => newFolder(folderBtn) },
+        { label: "Upload", icon: "upload", run: () => picker.click() },
+        ...pasteHere,
+        { label: "Refresh", icon: "refresh", run: () => load(path) },
+      ];
     }
-    if (e.type === "link") notes.push("This link points outside the folder SimpleAdmin may use, so it can't be opened.");
-    add("Rename", "edit", () => rename(e, trigger));
-    add("Delete", "trash", () => remove(e, trigger), true);
-    const cancel = h("button", { class: "lg-btn sa-action", text: "Cancel", attrs: { type: "button", "data-lg-close": true, value: "cancel" } });
-    const body = [
-      h("p", { class: "lg-muted lg-small sa-modal-text", text: meta(e) }),
-      ...notes.map((n) => h("p", { class: "sa-modal-text", text: n })),
-      h("div", { class: "sa-actions" }, [...buttons, cancel]),
-    ];
-    const dialog = modal(e.name, body);
+    const at = join(path, e.name);
+    const hold = (mode) => ({ label: mode === "cut" ? "Cut" : "Copy", icon: mode === "cut" ? "cut" : "copy", run: () => holdIt(mode, e) });
+    const rename_ = { label: "Rename", icon: "rename", run: () => rename(e, trigger) };
+    const props = { label: "Properties", icon: "info", run: () => properties(e, trigger) };
+    const del = { label: "Delete", icon: "trash", danger: true, run: () => remove(e, trigger) };
+    const moveTo = { label: "Move to…", icon: "move", run: () => pickFolder(e, "move", trigger) };
+    const copyTo = { label: "Copy to…", icon: "copy", run: () => pickFolder(e, "copy", trigger) };
+    if (e.type === "dir") {
+      return [{ label: "Open", icon: "folder", run: () => load(at) }, "sep", hold("cut"), hold("copy"),
+        ...(held ? [{ label: "Paste into", icon: "paste", run: () => paste(at) }] : []), "sep",
+        rename_, moveTo, copyTo, "sep", props, "sep", del];
+    }
+    if (e.type === "file") {
+      return [{ label: "Open", icon: "external", run: () => (editable(e) ? edit(e, trigger) : download(e)) },
+        ...(editable(e) ? [{ label: "Edit", icon: "edit", run: () => edit(e, trigger) }] : []),
+        { label: "Download", icon: "download", run: () => download(e) }, "sep", hold("cut"), hold("copy"), "sep",
+        rename_, moveTo, copyTo, "sep", props, "sep", del];
+    }
+    if (e.type === "link") return [rename_, "sep", props, "sep", del];
+    return [hold("cut"), "sep", rename_, moveTo, "sep", props, "sep", del];  // a device or FIFO
+  }
+
+  const menu = rowMenu(dropZone, { row: ".sa-file", items: menuItems, label: "File actions", className: "sa-files-menu" });
+
+  // Keys on a focused row: F2 rename, Delete delete, Ctrl/Cmd+C, X and V.
+  dropZone.addEventListener("keydown", (event) => {
+    const t = event.target;
+    if (!(t instanceof Element) || t.closest("input, textarea, [role=menu]")) return;
+    const e = entryOf(t.closest(".sa-file"));
+    const mod = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
+    const key = event.key.toLowerCase();
+    let run = null;
+    if (e && event.key === "F2" && !mod) run = () => rename(e, t);
+    else if (e && (event.key === "Delete" || (event.key === "Backspace" && event.metaKey))) run = () => remove(e, t);
+    else if (e && mod && (key === "c" || key === "x") && e.type !== "link") run = () => holdIt(key === "x" ? "cut" : "copy", e);
+    else if (mod && key === "v" && held) run = () => paste(path);
+    if (!run) return;
+    event.preventDefault();
+    run();
+  });
+
+  // ---- cut, copy and paste ----------------------------------------------------------------------
+  function holdIt(mode, e) {
+    held = { mode, path: join(path, e.name), name: String(e.name), type: e.type };
+    renderPaste();
+    markCut();
+    toast(mode === "cut" ? `${e.name} cut` : `${e.name} copied`, { description: "Open a folder and choose Paste." });
+  }
+
+  // Dims the row that is cut, without redrawing the list (focus stays where it is).
+  function markCut() {
+    for (const li of listHost.querySelectorAll(".sa-file")) {
+      li.classList.toggle("sa-file-cut", !!held && held.mode === "cut" && held.path === join(path, li.dataset.name));
+    }
+  }
+
+  function renderPaste() {
+    if (!held) {
+      pasteHost.replaceChildren();
+      return;
+    }
+    const pasteBtn = button({ label: `Paste ${held.name}`, iconName: "paste" });
+    pasteBtn.addEventListener("click", () => paste(path));
+    const clear = h("button", { class: "lg-btn lg-btn-ghost sa-paste-clear", attrs: { type: "button", "aria-label": `Forget ${held.name}` } }, [icon("x")]);
+    clear.addEventListener("click", () => {
+      held = null;
+      renderPaste();
+      markCut();
+    });
+    pasteHost.replaceChildren(pasteBtn, clear);
+  }
+
+  // The names in folder (a Set, folded when the disk ignores case) and whether they're folded.
+  async function namesIn(folder) {
+    const listing = data && data.path === folder ? data : await filesApi.list(folder);
+    const folds = listing.fold_case === true;
+    return { taken: new Set((listing.entries || []).map((en) => (folds ? fold(en.name) : String(en.name)))), folds };
+  }
+
+  // Puts what is held into folder. A copy into its own folder gets a "copy" name; a taken name
+  // elsewhere asks Keep both or Cancel. A cut item is moved and then no longer held.
+  async function paste(into) {
+    if (!held) return;
+    const it = held;
+    const cut = it.mode === "cut";
+    const from = parentOf(it.path);
+    if (cut && from === into) {
+      held = null;
+      renderPaste();
+      markCut();
+      return;
+    }
+    let name = null;
+    try {
+      const { taken, folds } = await namesIn(into);
+      if (taken.has(folds ? fold(it.name) : it.name)) {
+        if (cut || from !== into) {
+          if (!(await keepBoth(it.name))) return;
+        }
+        name = copyName(it.name, it.type === "dir", taken, folds);
+      }
+      if (cut) await filesApi.move(it.path, into, name);
+      else await filesApi.copy(it.path, into, name);
+    } catch (err) {
+      toast(cut ? `Couldn't move ${it.name}` : `Couldn't copy ${it.name}`, { type: "bad", description: describe(err) });
+      return;
+    }
+    if (cut) {
+      held = null;
+      renderPaste();
+    }
+    const done = name || it.name;
+    toast(cut ? `Moved ${done}` : `Copied ${done}`, { type: "ok", ...hiddenNote(done) });
+    await load(path, { quiet: true });
+  }
+
+  function keepBoth(name) {
+    return new Promise((resolve) => {
+      const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button" } });
+      const both = h("button", { class: "lg-btn lg-btn-primary", text: "Keep both", attrs: { type: "button" } });
+      const dialog = modal(`${name} is already here`, [h("p", { class: "sa-modal-text", text: `Something called ${name} is already in this folder. Keep both gives the new one a name with "copy" in it.` })], [cancel, both]);
+      let answer = false;
+      cancel.addEventListener("click", () => close(dialog));
+      both.addEventListener("click", () => {
+        answer = true;
+        close(dialog);
+      });
+      document.body.append(dialog);
+      overlays.add(dialog);
+      LadaGlass.overlay.open(dialog, {
+        trigger: document.activeElement,
+        modal: true,
+        onClose: () => {
+          overlays.delete(dialog);
+          dialog.remove();
+          resolve(answer);
+        },
+      });
+      both.focus();
+    });
+  }
+
+  // ---- Move to… and Copy to…: a small folder browser --------------------------------------------
+  function pickFolder(e, mode, trigger) {
+    const moving = mode === "move";
+    const from = join(path, e.name);
+    let cur = path;
+    let seq = 0;
+    const pickCrumbs = h("nav", { class: "sa-crumbs", attrs: { "aria-label": "Folder" } });
+    const list = h("div", { class: "sa-pick" });
+    const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button", "data-lg-close": true, value: "cancel" } });
+    const ok = h("button", { class: "lg-btn lg-btn-primary", text: moving ? "Move here" : "Copy here", attrs: { type: "button" } });
+    const dialog = modal(`${moving ? "Move" : "Copy"} ${e.name}`, [pickCrumbs, list], [cancel, ok]);
+    dialog.classList.add("sa-pick-modal");
+
+    async function show(folder) {
+      const mine = ++seq;
+      list.replaceChildren(state({ kind: "loading", title: "Loading…" }));
+      let body;
+      try {
+        body = await filesApi.list(folder);
+      } catch (err) {
+        if (mine !== seq) return;
+        list.replaceChildren(state({ kind: "error", title: "Couldn't open this folder", text: describe(err) }));
+        return;
+      }
+      if (mine !== seq) return;
+      cur = body.path;
+      const parts = cur ? cur.split("/") : [];
+      const items = [{ label: "Home", path: "" }, ...parts.map((part, i) => ({ label: part, path: parts.slice(0, i + 1).join("/") }))];
+      pickCrumbs.replaceChildren(h("ol", {}, items.map((item, i) => {
+        if (i === items.length - 1) return h("li", {}, [h("span", { class: "sa-crumb-current", text: item.label, attrs: { "aria-current": "location" } })]);
+        const b = h("button", { class: "sa-crumb", text: item.label, attrs: { type: "button" } });
+        b.addEventListener("click", () => show(item.path));
+        return h("li", {}, [b]);
+      })));
+      const folders = (body.entries || []).filter((en) => en.type === "dir" && (showHidden || !isHidden(String(en.name))));
+      if (!folders.length) {
+        list.replaceChildren(h("p", { class: "lg-muted sa-modal-text", text: "No folders in here." }));
+        return;
+      }
+      list.replaceChildren(h("ul", { class: "sa-pick-list" }, folders.map((en) => {
+        const b = h("button", { class: "sa-pick-folder", attrs: { type: "button" } }, [icon("folder", "sa-file-i sa-file-dir"), h("span", { text: String(en.name) })]);
+        b.addEventListener("click", () => show(join(cur, String(en.name))));
+        return h("li", {}, [b]);
+      })));
+    }
+
+    ok.addEventListener("click", async () => {
+      if (ok.disabled) return;
+      let name = null;
+      if (cur === path && moving) {
+        toast(`${e.name} is already in this folder`);
+        return;
+      }
+      ok.disabled = true;
+      ok.setAttribute("aria-busy", "true");
+      try {
+        if (!moving && cur === path) {
+          const { taken, folds } = await namesIn(cur);
+          name = copyName(String(e.name), e.type === "dir", taken, folds);
+        }
+        if (moving) await filesApi.move(from, cur, name);
+        else await filesApi.copy(from, cur, name);
+      } catch (err) {
+        toast(moving ? `Couldn't move ${e.name}` : `Couldn't copy ${e.name}`, { type: "bad", description: describe(err) });
+        return;
+      } finally {
+        ok.disabled = false;
+        ok.removeAttribute("aria-busy");
+      }
+      close(dialog);
+      if (moving && held && held.path === from) {
+        held = null;
+        renderPaste();
+      }
+      toast(moving ? `Moved ${e.name}` : `Copied ${name || e.name}`, { type: "ok" });
+      load(path, { quiet: true });
+    });
     open(dialog, trigger);
-    buttons[0].focus();
+    show(cur);
+    ok.focus();
+  }
+
+  // ---- Properties -------------------------------------------------------------------------------
+  async function properties(e, trigger) {
+    let info;
+    try {
+      info = await filesApi.info(join(path, e.name));
+    } catch (err) {
+      toast(`Couldn't read ${e.name}`, { type: "bad", description: describe(err) });
+      return;
+    }
+    const time = (t) => (typeof t === "number" ? whenFmt.format(new Date(t * 1000)) : null);
+    const kind = { dir: "Folder", file: "File", link: info.link_inside === null ? "Link outside" : "Link", other: "Special file" }[info.type] || "Item";
+    const where = parentOf(info.path || "");
+    const sizeText = (n) => (n >= 1024 ? `${bytes(n)} (${n.toLocaleString()} bytes)` : bytes(n));
+    const rows = [["Kind", kind], ["Where", where ? `Home/${where}` : "Home"]];
+    if (info.type === "dir") {
+      rows.push(["Contains", `${info.partial ? "At least " : ""}${plural(info.items || 0, "item", "items")}, ${sizeText(info.size || 0)}`]);
+    } else if (info.type === "file") {
+      rows.push(["Size", sizeText(info.size || 0)]);
+    }
+    if (info.type === "link") rows.push(["Points to", info.link_inside === null ? "Somewhere outside the folder SimpleAdmin may use" : `Home/${info.link_inside}`]);
+    rows.push(["Modified", time(info.mtime)], ["Changed", time(info.ctime)], ["Created", time(info.created)]);
+    rows.push(["Permissions", `${info.mode} (${info.mode_octal})`], ["Owner", `${info.owner}, group ${info.group}`]);
+    const dl = h("dl", { class: "sa-props" }, rows.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })]));
+    const closeBtn = h("button", { class: "lg-btn lg-btn-primary", text: "Close", attrs: { type: "button", "data-lg-close": true, value: "close" } });
+    const dialog = modal(String(e.name), [dl], [closeBtn]);
+    open(dialog, trigger);
+    closeBtn.focus();
   }
 
   // ---- uploads ----------------------------------------------------------------------------------
@@ -443,7 +727,6 @@ export function mountFiles(page, { editor = true } = {}) {
   // What is already called name in folder, as far as the open listing knows (null if nothing).
   // On a disk that ignores case (the listing's fold_case, as macOS disks by default), names
   // that differ only in case or Unicode form are the same entry.
-  const fold = (s) => String(s).normalize("NFC").toLowerCase();
   function listed(folder, name) {
     if (!data || data.path !== folder || !Array.isArray(data.entries)) return null;
     const exact = data.entries.find((en) => en.name === name);
@@ -529,6 +812,7 @@ export function mountFiles(page, { editor = true } = {}) {
       overlays.clear();
       for (const ed of editors) ed.destroy();
       editors.clear();
+      menu.destroy();
     },
   };
 }
