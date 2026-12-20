@@ -376,3 +376,25 @@ class CodeReviewTests(Tree):
         self.assertIn("docs", [e["name"] for e in area.listing("")["entries"]])
         area.mkdir("docs", "made")
         self.assertTrue(os.path.isdir(os.path.join(self.root, "docs", "made")))
+
+
+class ScopedReviewTests(Tree):
+    def test_a_name_ending_in_deleted_is_an_ordinary_name(self):
+        os.makedirs(os.path.join(self.root, "old (deleted)"))
+        with open(os.path.join(self.root, "old (deleted)", "f.txt"), "w") as f:
+            f.write("hi")
+        self.assertEqual([e["name"] for e in self.area.listing("old (deleted)")["entries"]],
+                         ["f.txt"])
+        self.assertEqual(self.area.read_text("old (deleted)/f.txt")["text"], "hi")
+
+    def test_too_deep_deletes_nothing(self):
+        proj = os.path.join(self.root, "proj")
+        os.makedirs(os.path.join(proj, "a"))
+        with open(os.path.join(proj, "a", "keep.txt"), "w") as f:
+            f.write("k")
+        os.makedirs(os.path.join(proj, "z", *(["d"] * 70)))
+        from unittest import mock
+        real = os.listdir
+        with mock.patch.object(os, "listdir", side_effect=lambda p: sorted(real(p))):
+            self.refused(self.area.delete, "proj", codes=("too_deep",))  # "a" comes first
+        self.assertTrue(os.path.exists(os.path.join(proj, "a", "keep.txt")))

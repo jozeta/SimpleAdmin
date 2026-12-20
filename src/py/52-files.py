@@ -143,7 +143,9 @@ class FileArea:
             raise FilesError(500, "cannot_verify", "This system can't confirm where a file is "
                                                     "(no /proc), so Files is unavailable.")
         # The kernel's answer is already canonical: resolving it again would walk the live tree.
-        if where.endswith(" (deleted)") or not self._within(where):
+        # Something removed meanwhile (Linux then adds " (deleted)" to the path) has no links
+        # left; a name that merely ends in " (deleted)" is an ordinary name.
+        if os.fstat(fd).st_nlink == 0 or not self._within(where):
             os.close(fd)
             raise self._outside()
         return fd
@@ -285,6 +287,7 @@ class FileArea:
         dfd = self._folder_fd(folder, "delete this")
         try:
             try:
+                _check_depth(dfd, name)  # all of it first, so a refusal deletes nothing
                 _remove_at(dfd, name)
             except FileNotFoundError:
                 raise _not_found() from None
@@ -453,6 +456,23 @@ def _lexists_at(dfd, name):
         return True
     except FileNotFoundError:
         return False
+
+
+def _check_depth(dfd, name, depth=0):
+    """FilesError too_deep if the folder name in dfd nests deeper than MAX_DELETE_DEPTH."""
+    st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    if not stat.S_ISDIR(st.st_mode):
+        return
+    if depth >= MAX_DELETE_DEPTH:
+        raise FilesError(400, "too_deep", "This folder is nested too deeply to delete here "
+                                          "(more than %d levels); nothing was deleted."
+                         % MAX_DELETE_DEPTH)
+    cfd = os.open(name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=dfd)
+    try:
+        for child in os.listdir(cfd):
+            _check_depth(cfd, child, depth + 1)
+    finally:
+        os.close(cfd)
 
 
 def _remove_at(dfd, name, depth=0):

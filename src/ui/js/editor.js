@@ -2,7 +2,8 @@
 // numbers, Save (also Ctrl/Cmd+S) and a check that the file didn't change on disk since it was
 // opened (docs/api.md, "Files": GET/POST /api/files/text with expect {mtime_ns, size}).
 //   openEditor({path, name, trigger, onSaved}) -> {destroy()}   destroy removes it at once
-// A file with CRLF line endings is shown with LF (as a textarea does anyway) and saved with CRLF.
+// A file whose every line break is CRLF is shown with LF (as a textarea does anyway) and saved with
+// CRLF; a file that mixes them says so and is saved with LF.
 // Closing with unsaved changes asks first, also for Esc. The text only ever goes into a textarea.
 import { ApiError, filesApi } from "./api.js";
 import { h, icon, state } from "./dom.js";
@@ -25,6 +26,7 @@ export function openEditor({ path, name, trigger, onSaved }) {
   const boxes = new Set();  // the open questions, removed with the editor
 
   const status = h("span", { class: "sa-ed-status lg-muted lg-small", attrs: { "aria-live": "polite" } });
+  const note = h("span", { class: "sa-ed-note lg-small" });
   const save = h("button", { class: "lg-btn lg-btn-primary", attrs: { type: "button", disabled: true } }, [h("span", { text: "Save" })]);
   const closeBtn = h("button", { class: "lg-btn", attrs: { type: "button", "aria-label": `Close ${name}` } }, [icon("x"), h("span", { text: "Close" })]);
   const gutter = h("div", { class: "sa-ed-gutter", attrs: { "aria-hidden": "true" } });
@@ -35,6 +37,7 @@ export function openEditor({ path, name, trigger, onSaved }) {
       h("div", { class: "sa-ed-title" }, [
         h("h2", { class: "lg-modal-title", text: name, attrs: { id: titleId } }),
         status,
+        note,
       ]),
       h("div", { class: "sa-ed-actions" }, [closeBtn, save]),
     ]),
@@ -106,7 +109,10 @@ export function openEditor({ path, name, trigger, onSaved }) {
       return;
     }
     expect = { mtime_ns: file.mtime_ns, size: file.size };
-    crlf = file.text.includes("\r\n");
+    const breaks = (file.text.match(/\r\n|\r|\n/g) || []);
+    crlf = breaks.length > 0 && breaks.every((b) => b === "\r\n");
+    note.textContent = !crlf && breaks.some((b) => b !== "\n")
+      ? "This file mixes line endings; saving uses LF (\\n) throughout." : "";
     area.value = file.text;
     saved = area.value;  // as the textarea holds it (line breaks as \n)
     body.replaceChildren(h("div", { class: "sa-ed-frame" }, [gutter, area]));

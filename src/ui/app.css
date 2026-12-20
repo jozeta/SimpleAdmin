@@ -382,6 +382,8 @@ body { min-height: 100dvh; }
 .sa-ed-title { display: grid; min-width: 0; }
 .sa-ed-title .lg-modal-title { margin: 0; overflow-wrap: anywhere; }
 .sa-ed-status { min-height: 1.2em; }
+.sa-ed-note { color: var(--lg-warn-text); }
+.sa-ed-note:empty { display: none; }
 .sa-ed-actions { display: flex; gap: var(--lg-space-s); }
 .sa-ed-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .sa-ed-body > .lg-state { margin: auto; }

@@ -178,7 +178,8 @@ test("no sideways scrolling on a phone, and the editor fills the screen", async 
   const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(await overflow()).toBeLessThanOrEqual(0);
   for (const b of await page.locator(".sa-file-more, .sa-file-name").all()) {
-    expect((await b.boundingBox()).height).toBeGreaterThanOrEqual(44);
+    // 44 px, allowing sub-pixel rounding (43.99998 has been measured).
+    expect((await b.boundingBox()).height).toBeGreaterThanOrEqual(43.9);
   }
   await rowOf(page, HOSTILE).locator(".sa-file-name").click();
   // Measured once the opening animation (a slight scale) has finished.
@@ -246,4 +247,28 @@ test("an editor that couldn't open the file offers Try again", async ({ page, se
   fail = false;
   await editor.getByRole("button", { name: "Try again" }).click();
   await expect(editor.locator("textarea")).toHaveValue("x");
+});
+
+test("a file with mixed line endings says so and is saved with LF", async ({ page, server }) => {
+  fs.writeFileSync(path.join(ROOT, "mixed.txt"), "a\r\nb\nc\n");
+  await openFiles(page, server);
+  await rowOf(page, "mixed.txt").locator(".sa-file-name").click();
+  const editor = page.locator("dialog.sa-editor");
+  await expect(editor.getByText("This file mixes line endings; saving uses LF (\\n) throughout.")).toBeVisible();
+  await expect(editor.getByRole("button", { name: "Save" })).toBeDisabled();
+  await editor.locator("textarea").press("End");
+  await editor.locator("textarea").type("!");
+  await editor.getByRole("button", { name: "Save" }).click();
+  await expect(editor.locator(".sa-ed-status")).toHaveText("Saved");
+  expect(fs.readFileSync(path.join(ROOT, "mixed.txt"), "utf8")).toBe("a!\nb\nc\n");
+});
+
+test("a name that differs only in case asks before sending", async ({ page, server }) => {
+  await openFiles(page, server);
+  const sent = [];
+  page.on("request", (r) => { if (r.url().includes("/api/files/upload")) sent.push(r.url()); });
+  await page.locator('.sa-files-page input[type="file"]').setInputFiles([{ name: "PHOTO.BIN", mimeType: "application/octet-stream", buffer: Buffer.from([9]) }]);
+  await expect(page.getByRole("heading", { name: "Replace photo.bin?" })).toBeVisible();
+  await page.getByRole("button", { name: "Skip" }).click();
+  expect(sent).toEqual([]);
 });

@@ -390,9 +390,13 @@ export function mountFiles(page, { editor = true } = {}) {
   }
 
   // What is already called name in folder, as far as the open listing knows (null if nothing).
+  // Case and Unicode form are ignored, because macOS disks ignore them: on a disk that doesn't,
+  // a "Replace" answer just adds the file beside the other one.
+  const fold = (s) => String(s).normalize("NFC").toLowerCase();
   function listed(folder, name) {
     if (!data || data.path !== folder || !Array.isArray(data.entries)) return null;
-    return data.entries.find((en) => en.name === name) || null;
+    return data.entries.find((en) => en.name === name)
+      || data.entries.find((en) => fold(en.name) === fold(name)) || null;
   }
 
   async function uploadOne(file, folder, overwrite = false) {
@@ -404,7 +408,7 @@ export function mountFiles(page, { editor = true } = {}) {
       return "failed";
     }
     if (there) {
-      if (!(await confirmReplace(file.name))) return "skipped";
+      if (!(await confirmReplace(there.name))) return "skipped";
       overwrite = true;
     }
     const bar = h("progress", { attrs: { max: "100", value: "0", "aria-label": `Uploading ${file.name}` } });
