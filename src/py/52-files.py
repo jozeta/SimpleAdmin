@@ -111,17 +111,13 @@ class FileArea:
 
     def _checked(self, fd, real):
         """fd, after making sure the opened object is inside the root (closes it otherwise).
-        Where the system can't name the descriptor, the opened object must be the one at real."""
+        Where the system can't name the descriptor, nothing is done."""
         where = fd_path(fd)
-        if where is not None:
-            ok = self._within(os.path.realpath(where))
-        else:
-            try:
-                a, b = os.fstat(fd), os.stat(real)
-                ok = (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) and self._within(real)
-            except OSError:
-                ok = False
-        if not ok:
+        if where is None:  # fail closed: without it the check could be raced
+            os.close(fd)
+            raise FilesError(500, "cannot_verify", "This system can't confirm where a file is "
+                                                    "(no /proc), so Files is unavailable.")
+        if not self._within(os.path.realpath(where)):
             os.close(fd)
             raise self._outside()
         return fd

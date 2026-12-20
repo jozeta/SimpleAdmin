@@ -46,6 +46,10 @@ body { min-height: 100dvh; }
 .sa-i-shield-check { --sa-icon: url("vendor/lada-glass/2.6.0/icons/shield-check.svg"); }
 .sa-i-key { --sa-icon: url("vendor/lada-glass/2.6.0/icons/key.svg"); }
 .sa-i-trash { --sa-icon: url("vendor/lada-glass/2.6.0/icons/trash.svg"); }
+.sa-i-link { --sa-icon: url("vendor/lada-glass/2.6.0/icons/link.svg"); }
+.sa-i-upload { --sa-icon: url("vendor/lada-glass/2.6.0/icons/upload.svg"); }
+.sa-i-menu { --sa-icon: url("vendor/lada-glass/2.6.0/icons/menu.svg"); }
+.sa-i-edit { --sa-icon: url("vendor/lada-glass/2.6.0/icons/edit.svg"); }
 .sa-i-shield { --sa-icon: url("vendor/lada-glass/2.6.0/icons/shield.svg"); }
 .sa-i-refresh { --sa-icon: url("vendor/lada-glass/2.6.0/icons/refresh.svg"); }
 
@@ -333,3 +337,59 @@ body { min-height: 100dvh; }
 .sa-sec-detail { margin: var(--lg-space-xs) 0 0; }
 .sa-sec-how { margin: var(--lg-space-xs) 0 0; color: var(--lg-muted); font-size: 0.92em; }
 .sa-sec-attention { border-left: 3px solid var(--lg-warn); }
+
+/* ---- Files and the editor ---------------------------------------------------------------------- */
+.sa-files-page .lg-btn, .sa-files-modal .lg-btn, .sa-editor .lg-btn { min-height: var(--lg-touch); }
+.sa-head-actions { display: flex; flex-wrap: wrap; gap: var(--lg-space-s); }
+.sa-crumbs ol { display: flex; flex-wrap: wrap; align-items: center; list-style: none; margin: 0 0 var(--lg-space-s); padding: 0; }
+.sa-crumbs li { display: inline-flex; align-items: center; min-width: 0; }
+.sa-crumbs li + li::before { content: "/"; color: var(--lg-muted); padding: 0 var(--lg-space-xs); }
+.sa-crumb { font: inherit; color: var(--lg-accent); background: none; border: 0; padding: 0 var(--lg-space-xs); min-height: var(--lg-touch);
+            cursor: pointer; border-radius: var(--lg-radius-control); overflow-wrap: anywhere; text-align: left; }
+.sa-crumb:hover { text-decoration: underline; }
+.sa-crumb-current { font-weight: 600; padding: 0 var(--lg-space-xs); overflow-wrap: anywhere; }
+.sa-drop { border-radius: var(--lg-radius-card, 12px); outline: 2px dashed transparent; outline-offset: 4px; transition: outline-color 120ms; }
+.sa-drop-over { outline-color: var(--lg-accent); }
+.sa-files-card { padding: 0; overflow: hidden; }
+.sa-files { list-style: none; margin: 0; padding: 0; }
+.sa-file { display: flex; align-items: center; min-width: 0; }
+.sa-file + .sa-file { box-shadow: inset 0 1px 0 var(--lg-line); }
+.sa-file-name { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--lg-space-s); font: inherit; color: var(--lg-text);
+                background: none; border: 0; padding: var(--lg-space-xs) var(--lg-space-m); min-height: var(--lg-touch); text-align: left; cursor: pointer; }
+.sa-file-name:hover .sa-file-label { color: var(--lg-accent); text-decoration: underline; }
+.sa-file-text { display: grid; min-width: 0; }
+.sa-file-label { font-weight: 600; overflow-wrap: anywhere; }
+.sa-file-meta { overflow-wrap: anywhere; }
+.sa-file-i { flex: none; color: var(--lg-muted); }
+.sa-file-dir { color: var(--lg-accent); }
+.sa-file-more { flex: none; width: var(--lg-touch); min-width: var(--lg-touch); margin-right: var(--lg-space-xs); justify-content: center; }
+.sa-uploads { display: grid; gap: var(--lg-space-xs); margin-bottom: var(--lg-space-s); }
+.sa-uploads:empty { display: none; }
+.sa-upload { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--lg-space-xs) var(--lg-space-s); align-items: center; padding: var(--lg-space-s) var(--lg-space-m); }
+.sa-upload-name { overflow-wrap: anywhere; font-weight: 600; }
+.sa-upload progress { grid-column: 1 / -1; width: 100%; height: 6px; accent-color: var(--lg-accent); }
+.sa-actions { display: grid; gap: var(--lg-space-xs); }
+.sa-actions .lg-btn { justify-content: flex-start; width: 100%; }
+.sa-files-modal .sa-modal-text { overflow-wrap: anywhere; }
+
+.lg-modal.sa-editor { width: min(1100px, 96vw); max-width: 96vw; height: min(90vh, 900px); max-height: 90vh; display: flex; flex-direction: column; }
+.lg-modal.sa-editor[open] { display: flex; }
+.sa-ed-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--lg-space-s);
+              padding: var(--lg-space-m) var(--lg-space-l); border-bottom: 1px solid var(--lg-line); }
+.sa-ed-title { display: grid; min-width: 0; }
+.sa-ed-title .lg-modal-title { margin: 0; overflow-wrap: anywhere; }
+.sa-ed-status { min-height: 1.2em; }
+.sa-ed-actions { display: flex; gap: var(--lg-space-s); }
+.sa-ed-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.sa-ed-body > .lg-state { margin: auto; }
+.sa-ed-frame { flex: 1 1 auto; min-height: 0; display: flex; font-family: var(--lg-mono); font-size: 13px; line-height: 1.5; }
+.sa-ed-gutter { flex: none; overflow: hidden; white-space: pre; text-align: right; padding: var(--lg-space-s) var(--lg-space-s) var(--lg-space-s) var(--lg-space-m);
+                color: var(--lg-muted); border-right: 1px solid var(--lg-line); user-select: none; min-width: 3ch; }
+.sa-ed-text { flex: 1 1 auto; min-width: 0; resize: none; border: 0; outline: none; margin: 0; padding: var(--lg-space-s) var(--lg-space-m);
+              font: inherit; line-height: inherit; color: var(--lg-text); background: transparent; white-space: pre; overflow: auto; tab-size: 4; }
+.sa-ed-text:focus-visible { box-shadow: inset 0 0 0 2px var(--lg-accent); }
+@media (max-width: 480px) {
+  .lg-modal.sa-editor { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0;
+                        padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+  .sa-ed-frame { font-size: 16px; } /* iOS doesn't zoom into a 16 px field */
+}

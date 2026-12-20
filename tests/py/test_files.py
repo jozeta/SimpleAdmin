@@ -281,3 +281,13 @@ class RaceTests(Tree):
         fd = os.open(self.root, os.O_RDONLY)
         self.addCleanup(os.close, fd)
         self.assertEqual(os.path.realpath(sa.fd_path(fd)), os.path.realpath(self.root))
+
+
+class FailClosedTests(Tree):
+    def test_no_way_to_name_a_descriptor_refuses(self):
+        real = sa.fd_path
+        sa.fd_path = lambda fd: None
+        self.addCleanup(setattr, sa, "fd_path", real)
+        self.refused(self.area.mkdir, "docs", "x", codes=("cannot_verify",))
+        self.refused(self.area.listing, "docs", codes=("cannot_verify",))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "docs", "x")))
