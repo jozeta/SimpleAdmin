@@ -76,7 +76,7 @@ class ListingTests(Tree):
         self.assertEqual(by["docs"]["type"], "dir")
         self.assertEqual(by["b.bin"]["type"], "file")
         self.assertEqual(by["b.bin"]["size"], 2)
-        self.assertEqual(by["docs-link"]["type"], "dir")  # a link inside the root acts as its target
+        self.assertEqual(by["docs-link"]["type"], "dir")  # a link inside acts as its target
         self.assertEqual(by["out-link"]["type"], "link")  # one that leaves it can't be opened
         self.assertIsInstance(by["b.bin"]["mtime"], (int, float))
         for e in body["entries"]:
