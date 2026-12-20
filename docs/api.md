@@ -234,7 +234,7 @@ Error codes of these routes (all `{error, message}`):
 ## Security checks
 
 Read-only. `state` is `ok`, `attention` or `unknown` (a tool is missing, needs root, or gave output
-that couldn't be read). `detail` is one printable line of at most 300 characters; `how` says how
+that couldn't be read). Only a tool's standard output is parsed, never its error messages. `detail` is one printable line of at most 300 characters; `how` says how
 to change it, or is empty. `checked_at` is a Unix time in seconds. The answer is reused for 10 s,
 and only one run happens at a time. Every tool runs as an argument list with a 3 s timeout.
 
@@ -244,9 +244,9 @@ The list, in this order (a check that doesn't apply is left out):
 | --- | --- | --- |
 | `https`, `password`, `network` | SimpleAdmin's own settings and the `reach` result | same |
 | `firewall` | `socketfilterfw --getglobalstate` | `firewall-cmd --state`, else `ufw status` (root) |
-| `disk_encryption` | `fdesetup status` | `findmnt` + `lsblk -s`: a `crypt` layer under `/` |
+| `disk_encryption` | `fdesetup status` | `findmnt -nvo SOURCE /` + `lsblk -s`: a `crypt` layer under `/` |
 | `gatekeeper`, `sip` | `spctl --status`, `csrutil status` | — |
-| `auto_updates` | `defaults read /Library/Preferences/com.apple.SoftwareUpdate` | apt `20auto-upgrades` + `unattended-upgrade`, or an enabled `dnf-automatic` timer |
+| `auto_updates` | `defaults read /Library/Preferences/com.apple.SoftwareUpdate` (`AutomaticCheckEnabled`, `AutomaticDownload`, `CriticalUpdateInstall`; missing keys are macOS's defaults) | apt: `APT::Periodic::Unattended-Upgrade` from every `apt.conf.d` file (last wins) + `unattended-upgrade`; dnf: `dnf-automatic-install.timer`, or `dnf-automatic`/`dnf5-automatic` timer with `apply_updates = yes` |
 | `ssh` | — | `/etc/ssh/sshd_config` (with `Include`), only when it exists |
 | `mac` | — | AppArmor or SELinux enforcing |
 

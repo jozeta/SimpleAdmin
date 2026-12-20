@@ -1,4 +1,5 @@
 """The Security section's checks (src/py/48-checks.py): parsers, then the check list."""
+import fnmatch
 import unittest
 
 from tests.helpers import load_built_python
@@ -141,8 +142,7 @@ class FakeSystem:
         return path in self.files or any(c.split(" ")[0] == path for c in self.commands)
 
     def glob(self, pattern):
-        prefix = pattern.split("*")[0]
-        return sorted(p for p in self.files if p.startswith(prefix) and p.endswith(".conf"))
+        return sorted(p for p in self.files if fnmatch.fnmatchcase(p, pattern))
 
 
 REACH_OK = {"lan": {"reachable": True, "url": "https://192.168.0.5:8443"}, "internet": "blocked"}
@@ -205,9 +205,25 @@ class CheckListTests(unittest.TestCase):
             self.assertEqual(checks[cid]["state"], "unknown", cid)
 
     def test_mac_update_defaults_missing_means_the_macos_defaults(self):
-        system = dict(MAC_GOOD)
-        del system["/usr/bin/defaults read /Library/Preferences/com.apple.SoftwareUpdate"]
+        system = dict(MAC_GOOD)  # `defaults read` of a missing domain prints nothing on stdout
+        system["/usr/bin/defaults read /Library/Preferences/com.apple.SoftwareUpdate"] = ""
         self.assertEqual(by_id(self.run_checks(FakeSystem(system)))["auto_updates"]["state"], "ok")
+
+    def test_mac_update_checking_off_needs_attention(self):
+        system = dict(MAC_GOOD)
+        system["/usr/bin/defaults read /Library/Preferences/com.apple.SoftwareUpdate"] = \
+            "{\n    AutomaticCheckEnabled = 0;\n}\n"
+        self.assertEqual(by_id(self.run_checks(FakeSystem(system)))["auto_updates"]["state"],
+                         "attention")
+
+    def test_mac_update_defaults_unreadable_cannot_tell(self):
+        class Slow(FakeSystem):
+            def run(self, cmd):
+                if cmd[0] == "/usr/bin/defaults":
+                    raise sa.subprocess.TimeoutExpired(cmd, 3)
+                return super().run(cmd)
+        self.assertEqual(by_id(self.run_checks(Slow(MAC_GOOD)))["auto_updates"]["state"],
+                         "unknown")
 
     def test_port_forward_only_needs_attention(self):
         reach = {"lan": {"reachable": True, "url": None}, "internet": "port_forward_only"}
@@ -232,7 +248,7 @@ class CheckListTests(unittest.TestCase):
 LINUX_GOOD = FakeSystem(
     commands={
         "/usr/sbin/ufw status": "Status: active\n",
-        "/usr/bin/findmnt -no SOURCE /": "/dev/mapper/vg-root\n",
+        "/usr/bin/findmnt -nvo SOURCE /": "/dev/mapper/vg-root\n",
         "/usr/bin/lsblk -nso TYPE /dev/mapper/vg-root": "lvm\ncrypt\npart\ndisk\n",
     },
     files={
@@ -273,15 +289,54 @@ class LinuxCheckTests(unittest.TestCase):
 
     def test_unencrypted_root(self):
         system = FakeSystem(commands={
-            "/usr/bin/findmnt -no SOURCE /": "/dev/sda2\n",
+            "/usr/bin/findmnt -nvo SOURCE /": "/dev/sda2\n",
             "/usr/bin/lsblk -nso TYPE /dev/sda2": "part\ndisk\n"})
         self.assertEqual(self.run_checks(system)["disk_encryption"]["state"], "attention")
 
-    def test_dnf_automatic_timer(self):
+    def test_dnf_automatic_install_timer(self):
         system = FakeSystem(commands={
-            "/usr/bin/systemctl is-enabled dnf-automatic.timer": "enabled\n"},
+            "/usr/bin/systemctl is-enabled dnf-automatic-install.timer": "enabled\n"},
             files={"/etc/dnf/dnf.conf": ""})
         self.assertEqual(self.run_checks(system)["auto_updates"]["state"], "ok")
+
+    def test_dnf_automatic_timer_only_downloads_by_default(self):
+        timer = {"/usr/bin/systemctl is-enabled dnf-automatic.timer": "enabled\n"}
+        system = FakeSystem(commands=timer, files={"/etc/dnf/dnf.conf": "",
+                                                   "/etc/dnf/automatic.conf": "[commands]\n"})
+        check = self.run_checks(system)["auto_updates"]
+        self.assertEqual(check["state"], "attention")
+        self.assertIn("dnf-automatic-install.timer", check["how"])
+        system = FakeSystem(commands=timer, files={
+            "/etc/dnf/dnf.conf": "",
+            "/etc/dnf/automatic.conf": "[commands]\napply_updates = yes\n"})
+        self.assertEqual(self.run_checks(system)["auto_updates"]["state"], "ok")
+
+    def test_btrfs_subvolume_source(self):
+        system = FakeSystem(commands={
+            "/usr/bin/findmnt -nvo SOURCE /": "/dev/mapper/luks-abc\n",
+            "/usr/bin/lsblk -nso TYPE /dev/mapper/luks-abc": "crypt\npart\ndisk\n"})
+        self.assertEqual(self.run_checks(system)["disk_encryption"]["state"], "ok")
+
+    def test_lsblk_failing_cannot_tell(self):
+        system = FakeSystem(commands={
+            "/usr/bin/findmnt -nvo SOURCE /": "/dev/mapper/x[/root]\n",
+            "/usr/bin/lsblk -nso TYPE /dev/mapper/x": ""})
+        self.assertEqual(self.run_checks(system)["disk_encryption"]["state"], "unknown")
+
+    def test_apt_found_without_sources_list_and_any_conf_file(self):
+        system = FakeSystem(files={
+            "/usr/bin/apt-get": "", "/usr/bin/unattended-upgrade": "",
+            "/etc/apt/apt.conf.d/02periodic": 'APT::Periodic::Unattended-Upgrade "1";\n'})
+        self.assertEqual(self.run_checks(system)["auto_updates"]["state"], "ok")
+        system = FakeSystem(files={"/usr/bin/apt-get": ""})
+        self.assertEqual(self.run_checks(system)["auto_updates"]["state"], "attention")
+
+    def test_apt_later_file_wins(self):
+        system = FakeSystem(files={
+            "/usr/bin/apt-get": "", "/usr/bin/unattended-upgrade": "",
+            "/etc/apt/apt.conf.d/20auto-upgrades": 'APT::Periodic::Unattended-Upgrade "1";\n',
+            "/etc/apt/apt.conf.d/99off": 'APT::Periodic::Unattended-Upgrade "0";\n'})
+        self.assertEqual(self.run_checks(system)["auto_updates"]["state"], "attention")
 
     def test_apt_without_unattended_upgrades(self):
         system = FakeSystem(files={"/etc/apt/apt.conf.d/20auto-upgrades":

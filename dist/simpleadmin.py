@@ -9598,7 +9598,7 @@ class LocalSystem:
         self.elevated = elevated
 
     def run(self, cmd):
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               stdin=subprocess.DEVNULL, timeout=CHECK_TIMEOUT_S)
         return proc.stdout.decode("utf-8", "replace")
 
@@ -9745,11 +9745,21 @@ def _mac_checks(system):
                           "Its state couldn't be read.", how))
 
     # Missing keys mean macOS's defaults, which download updates and install security responses.
-    prefs = parse_defaults_ints(_try(system, _MAC_UPDATES) or "")
-    download = prefs.get("AutomaticDownload", 1) != 0
-    critical = prefs.get("CriticalUpdateInstall", 1) != 0
+    # A missing domain prints nothing; a tool that fails to run or hangs gives None.
+    text = _try(system, _MAC_UPDATES)
     how = "System Settings → General → Software Update → Automatic updates (ⓘ)."
-    if download and critical:
+    if text is None:
+        out.append(_check("auto_updates", "Automatic updates", "unknown",
+                          "The update settings couldn't be read.", how))
+        return out
+    prefs = parse_defaults_ints(text)
+    checking = prefs.get("AutomaticCheckEnabled", 1) != 0
+    download = checking and prefs.get("AutomaticDownload", 1) != 0
+    critical = prefs.get("CriticalUpdateInstall", 1) != 0
+    if not checking:
+        out.append(_check("auto_updates", "Automatic updates", "attention",
+                          "This Mac doesn't check for updates.", how))
+    elif download and critical:
         out.append(_check("auto_updates", "Automatic updates", "ok",
                           "Updates download automatically and security responses install "
                           "themselves."))
@@ -9799,7 +9809,9 @@ def _linux_firewall(system):
 
 def _linux_disk(system):
     title = "Disk encryption"
-    source = (_try(system, ["/usr/bin/findmnt", "-no", "SOURCE", "/"]) or "").strip()
+    # -v (--nofsroot) leaves out a btrfs subvolume's "[/root]"; strip it anyway for old findmnt.
+    source = (_try(system, ["/usr/bin/findmnt", "-nvo", "SOURCE", "/"]) or "").strip()
+    source = source.split("[", 1)[0]
     if not source.startswith("/dev/"):
         return _check("disk_encryption", title, "unknown",
                       "The system disk couldn't be identified.")
@@ -9814,12 +9826,28 @@ def _linux_disk(system):
                   "read it.", "Encryption is chosen when the system is installed.")
 
 
+def _apt_unattended(system):
+    """APT::Periodic::Unattended-Upgrade as apt reads it: every apt.conf.d file in name order,
+    the last value winning."""
+    text = "\n".join(_read(system, path) or "" for path in system.glob("/etc/apt/apt.conf.d/*"))
+    return parse_apt_periodic(text)
+
+
+def _dnf_applies(system):
+    """True if dnf-automatic is set to install updates, not only download them."""
+    for path in ("/etc/dnf/automatic.conf", "/etc/dnf/dnf5-plugins/automatic.conf"):
+        text = _read(system, path) or ""
+        if re.search(r"^\s*apply_updates\s*=\s*(yes|true|1|on)\s*$", text, re.M | re.I):
+            return True
+    return False
+
+
 def _linux_updates(system):
     title = "Automatic updates"
-    apt = _read(system, "/etc/apt/apt.conf.d/20auto-upgrades")
-    if apt is not None or system.exists("/etc/apt/sources.list"):
-        if apt is not None and parse_apt_periodic(apt) and \
-                system.exists("/usr/bin/unattended-upgrade"):
+    is_apt = system.exists("/usr/bin/apt-get") or system.exists("/etc/apt/sources.list") or \
+        bool(system.glob("/etc/apt/apt.conf.d/*"))
+    if is_apt:
+        if _apt_unattended(system) and system.exists("/usr/bin/unattended-upgrade"):
             return _check("auto_updates", title, "ok",
                           "Security updates install automatically (unattended-upgrades).")
         return _check("auto_updates", title, "attention",
@@ -9827,16 +9855,25 @@ def _linux_updates(system):
                       "sudo apt install unattended-upgrades && "
                       "sudo dpkg-reconfigure -plow unattended-upgrades")
     if system.exists("/etc/dnf/dnf.conf"):
-        for timer in ("dnf-automatic.timer", "dnf5-automatic.timer",
-                      "dnf-automatic-install.timer"):
-            state = (_try(system, ["/usr/bin/systemctl", "is-enabled", timer]) or "").strip()
-            if state == "enabled":
-                return _check("auto_updates", title, "ok",
-                              "Updates are applied automatically (%s)." % timer)
+        how = ("sudo dnf install dnf-automatic && "
+               "sudo systemctl enable --now dnf-automatic-install.timer")
+
+        def enabled(timer):
+            state = _try(system, ["/usr/bin/systemctl", "is-enabled", timer]) or ""
+            return state.strip() == "enabled"
+        if enabled("dnf-automatic-install.timer"):
+            return _check("auto_updates", title, "ok",
+                          "Updates install automatically (dnf-automatic-install.timer).")
+        for timer in ("dnf-automatic.timer", "dnf5-automatic.timer"):
+            if enabled(timer):
+                if _dnf_applies(system):
+                    return _check("auto_updates", title, "ok",
+                                  "Updates install automatically (%s)." % timer)
+                return _check("auto_updates", title, "attention",
+                              "Updates are downloaded automatically but not installed "
+                              "(apply_updates is off).", how)
         return _check("auto_updates", title, "attention",
-                      "Updates aren't applied automatically.",
-                      "sudo dnf install dnf-automatic && "
-                      "sudo systemctl enable --now dnf-automatic.timer")
+                      "Updates aren't installed automatically.", how)
     return _check("auto_updates", title, "unknown",
                   "This system's update tool isn't one SimpleAdmin knows (apt or dnf).")
 
