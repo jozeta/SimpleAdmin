@@ -374,6 +374,20 @@ body { min-height: 100dvh; }
 .sa-file-meta { overflow-wrap: anywhere; }
 .sa-file-i { flex: none; color: var(--lg-muted); }
 .sa-file-dir { color: var(--lg-accent); }
+/* File icons take a colour by kind (graphics, at least 3:1 on the row in each theme); the name
+   beside them always stays in the text colour, so the colour is never the only cue. */
+.sa-files-page { --sa-k-image: #f472b6; --sa-k-video: #c084fc; --sa-k-audio: #fb923c; --sa-k-box: #d6a55c; --sa-k-code: #60a5fa; --sa-k-text: #a3b8cc; --sa-k-sheet: #4ade80; --sa-k-terminal: #2dd4bf; --sa-k-key: #facc15; --sa-k-disk: #a5b4fc; }
+@media (prefers-color-scheme: light) { .sa-files-page { --sa-k-image: #be185d; --sa-k-video: #7e22ce; --sa-k-audio: #c2410c; --sa-k-box: #92400e; --sa-k-code: #1d4ed8; --sa-k-text: #475569; --sa-k-sheet: #15803d; --sa-k-terminal: #0f766e; --sa-k-key: #a16207; --sa-k-disk: #4338ca; } }
+.sa-file-file.sa-i-image { color: var(--sa-k-image); }
+.sa-file-file.sa-i-video { color: var(--sa-k-video); }
+.sa-file-file.sa-i-audio { color: var(--sa-k-audio); }
+.sa-file-file.sa-i-box { color: var(--sa-k-box); }
+.sa-file-file.sa-i-code { color: var(--sa-k-code); }
+.sa-file-file.sa-i-text { color: var(--sa-k-text); }
+.sa-file-file.sa-i-sheet { color: var(--sa-k-sheet); }
+.sa-file-file.sa-i-terminal { color: var(--sa-k-terminal); }
+.sa-file-file.sa-i-key { color: var(--sa-k-key); }
+.sa-file-file.sa-i-disk { color: var(--sa-k-disk); }
 .sa-file-more { flex: none; width: var(--lg-touch); min-width: var(--lg-touch); margin-right: var(--lg-space-xs); justify-content: center; }
 .sa-uploads { display: grid; gap: var(--lg-space-xs); margin-bottom: var(--lg-space-s); }
 .sa-uploads:empty { display: none; }

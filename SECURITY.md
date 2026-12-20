@@ -52,6 +52,10 @@ The design limits who can reach the login, protects the session, and keeps each 
 3. **Server → system**: commands run as argument lists, never through an interpolated shell (only the
    terminal is a shell); paths are resolved and confined to `FILE_ROOT`; account names and passwords
    are validated before any tool sees them.
+   On Windows `FILE_ROOT` defaults to the whole system drive (`%SystemDrive%\`, normally `C:\`),
+   on the owner's decision (2026-12-20). Run as administrator, Files can then change anything on
+   that drive, including `C:\Windows` and other users' profiles. Set `FILE_ROOT` to a smaller folder
+   to narrow it; on macOS and Linux it stays the home folder.
 4. **Server → browser**: a strict CSP with Trusted Types and no inline script; the UI renders every
    value from the computer with `textContent`.
 

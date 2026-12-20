@@ -73,7 +73,7 @@ export function mountFiles(page, { editor = true } = {}) {
   hiddenBox.addEventListener("change", () => {
     showHidden = hiddenBox.checked;
     try { localStorage.setItem(HIDDEN_KEY, showHidden ? "1" : "0"); } catch { /* private mode: this page only */ }
-    if (data) renderList();
+    if (data && data.path === path) renderList();  // not over an error card for another folder
   });
   const tools = h("div", { class: "sa-files-tools" }, [
     h("label", { class: "sa-check", attrs: { for: hiddenBox.id } }, [hiddenBox, h("span", { text: "Show hidden files" })]),
@@ -144,6 +144,7 @@ export function mountFiles(page, { editor = true } = {}) {
         actions.push(top);
       }
       path = target;
+      data = null;  // the old listing must never be drawn, or acted on, under this path
       renderCrumbs();
       listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "error", title: "Couldn't open this folder", text: describe(err), actions })]));
       return;
@@ -302,7 +303,10 @@ export function mountFiles(page, { editor = true } = {}) {
   }
 
   // Returns the error text to show in the field, or "" when done.
-  async function changed(run, okTitle) {
+  const HIDDEN_NOTE = "It's hidden. Tick Show hidden files to see it.";
+  const hiddenNote = (name) => (!showHidden && isHidden(name) ? { description: HIDDEN_NOTE } : {});
+
+  async function changed(run, okTitle, name) {
     try {
       await run();
     } catch (err) {
@@ -310,7 +314,7 @@ export function mountFiles(page, { editor = true } = {}) {
       toast("That didn't work", { type: "bad", description: describe(err) });
       return "";
     }
-    toast(okTitle, { type: "ok" });
+    toast(okTitle, { type: "ok", ...hiddenNote(name) });
     await load(path, { quiet: true });
     return "";
   }
@@ -322,7 +326,7 @@ export function mountFiles(page, { editor = true } = {}) {
       label: "Name",
       confirmLabel: "Create",
       trigger,
-      submit: (name) => changed(() => filesApi.mkdir(here, name), `Folder ${name} created`),
+      submit: (name) => changed(() => filesApi.mkdir(here, name), `Folder ${name} created`, name),
     });
   }
 
@@ -334,7 +338,7 @@ export function mountFiles(page, { editor = true } = {}) {
       value: e.name,
       confirmLabel: "Rename",
       trigger,
-      submit: (name) => (name === e.name ? Promise.resolve("") : changed(() => filesApi.rename(from, name), `Renamed to ${name}`)),
+      submit: (name) => (name === e.name ? Promise.resolve("") : changed(() => filesApi.rename(from, name), `Renamed to ${name}`, name)),
     });
   }
 
@@ -419,15 +423,19 @@ export function mountFiles(page, { editor = true } = {}) {
     uploading = true;
     let done = 0;
     let failed = 0;
+    let hidden = 0;
     while (queue.length && !destroyed) {
       const { file, folder } = queue.shift();
       const result = await uploadOne(file, folder);
-      if (result === "done") done += 1;
+      if (result === "done") {
+        done += 1;
+        if (isHidden(file.name)) hidden += 1;
+      }
       else if (result === "failed") failed += 1;
     }
     uploading = false;
     if (destroyed) return;
-    if (done) toast(done === 1 ? "1 file uploaded" : `${done} files uploaded`, { type: "ok" });
+    if (done) toast(done === 1 ? "1 file uploaded" : `${done} files uploaded`, { type: "ok", ...(hidden && !showHidden ? { description: HIDDEN_NOTE } : {}) });
     if (failed) toast(failed === 1 ? "1 upload failed" : `${failed} uploads failed`, { type: "bad" });
     load(path, { quiet: true });
   }
