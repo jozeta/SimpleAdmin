@@ -175,3 +175,26 @@ test.describe("24-hour clock in a 12-hour locale", () => {
     await expect(live).toHaveText(/^Live, updated \d{2}:\d{2}:\d{2}$/);
   });
 });
+
+test("a time chart always labels its newest point, so the right-hand time never blinks", async ({ page, server }) => {
+  await login(page, server);
+  const lastLabels = await page.evaluate(() => {
+    const el = document.createElement("div");
+    el.style.width = "400px";
+    document.body.append(el);
+    const t0 = Date.UTC(2026, 11, 20, 12, 0, 0);
+    const fmt = (ms) => new Date(ms).toISOString().slice(11, 19);
+    const window_ = (start) => Array.from({ length: 30 }, (_, i) => [t0 + (start + i) * 2000, 50]);
+    const chart = LadaGlass.chart.line(el, { label: "t", series: [{ name: "A", points: window_(0) }], x: { type: "time", format: fmt } });
+    const out = [];
+    for (let k = 0; k < 6; k++) {
+      chart.update({ series: [{ name: "A", points: window_(k) }] });
+      const ticks = [...el.querySelectorAll(".lg-chart-xtick")].map((t) => t.textContent);
+      out.push({ want: fmt(t0 + (k + 29) * 2000), last: ticks[ticks.length - 1] });
+    }
+    chart.destroy();
+    el.remove();
+    return out;
+  });
+  for (const { want, last } of lastLabels) expect(last).toBe(want);
+});
