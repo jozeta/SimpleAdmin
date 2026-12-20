@@ -243,11 +243,11 @@ The list, in this order (a check that doesn't apply is left out):
 | id | macOS | Linux |
 | --- | --- | --- |
 | `https`, `password`, `network` | SimpleAdmin's own settings and the `reach` result | same |
-| `firewall` | `socketfilterfw --getglobalstate` | `firewall-cmd --state`, else `ufw status` (root) |
+| `firewall` | `socketfilterfw --getglobalstate` | firewalld (`systemctl is-active firewalld.service`) or ufw (`ufw status`, root only); on if either is active |
 | `disk_encryption` | `fdesetup status` | `findmnt -nvo SOURCE /` + `lsblk -s`: a `crypt` layer under `/` |
 | `gatekeeper`, `sip` | `spctl --status`, `csrutil status` | — |
 | `auto_updates` | `defaults read /Library/Preferences/com.apple.SoftwareUpdate` (`AutomaticCheckEnabled`, `AutomaticDownload`, `CriticalUpdateInstall`; missing keys are macOS's defaults) | apt: `APT::Periodic::Unattended-Upgrade` from every `apt.conf.d` file (last wins) + `unattended-upgrade`; dnf: `dnf-automatic-install.timer`, or `dnf-automatic`/`dnf5-automatic` timer with `apply_updates = yes` |
-| `ssh` | — | `/etc/ssh/sshd_config` (with `Include`), only when it exists |
+| `ssh` | — | `/etc/ssh/sshd_config` (with `Include`; a `Match` in an included file ends only that file), only when it exists; passwords count as accepted through `PasswordAuthentication` or keyboard-interactive with `UsePAM yes`; an unreadable file gives `unknown` |
 | `mac` | — | AppArmor or SELinux enforcing |
 
 Windows: not built yet; it gets the same endpoint and shape (Defender, firewall profiles,

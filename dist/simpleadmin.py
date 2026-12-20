@@ -9519,6 +9519,8 @@ def parse_csrutil(text):
     m = re.search(r"System Integrity Protection status: (enabled|disabled|unknown)", text)
     if not m:
         return None
+    if "(Custom Configuration)" in text:  # macOS 10.x says "enabled (Custom Configuration)"
+        return "custom"
     return {"enabled": "on", "disabled": "off", "unknown": "custom"}[m.group(1)]
 
 
@@ -9538,9 +9540,9 @@ def parse_apt_periodic(text):
     on = False
     for line in text.splitlines():
         line = line.split("//", 1)[0].strip()
-        m = re.fullmatch(r'APT::Periodic::Unattended-Upgrade\s+"(\d+)"\s*;', line)
-        if m:
-            on = m.group(1) != "0"
+        m = re.fullmatch(r'APT::Periodic::Unattended-Upgrade\s+"([^"]*)"\s*;?', line)
+        if m:  # a count of days, or an interval such as "1d" or "always"
+            on = m.group(1).strip() not in ("", "0", "never")
     return on
 
 
@@ -9553,12 +9555,14 @@ def sshd_settings(path, read, glob):
     conditional). complete is False when a file couldn't be read (often: only root may) or there
     were more than _SSHD_MAX_FILES files, so the settings may not be what sshd uses."""
     state = {"out": {}, "seen": set(), "complete": True}
-    _sshd_into(state, path, read, glob)
+    _sshd_into(state, path, read, glob, top=True)
     return state["out"], state["complete"]
 
 
-def _sshd_into(state, path, read, glob):
-    """Returns False once a Match line was met, so the callers stop too."""
+def _sshd_into(state, path, read, glob, top=False):
+    """Returns False when reading must stop altogether: a Match in the top file (everything after
+    it is conditional) or too many files. A Match in an included file ends only that file, as in
+    sshd."""
     if path in state["seen"]:
         return True
     if len(state["seen"]) >= _SSHD_MAX_FILES:
@@ -9578,7 +9582,7 @@ def _sshd_into(state, path, read, glob):
         key = parts[0].lower()
         value = parts[1].strip() if len(parts) > 1 else ""
         if key == "match":
-            return False
+            return not top
         if key == "include":
             for pattern in value.split():
                 if not pattern.startswith("/"):
@@ -9773,35 +9777,30 @@ def _mac_checks(system):
 
 # ---- Linux -----------------------------------------------------------------------------------
 
-def _first_tool(system, paths):
-    for path in paths:
-        if system.exists(path):
-            return path
-    return None
-
-
 def _linux_firewall(system):
     title = "Firewall"
-    cmd = _first_tool(system, ["/usr/bin/firewall-cmd"])
-    if cmd:
-        text = (_try(system, [cmd, "--state"]) or "").strip()
-        if text == "running":
+    firewalld = None  # True running, False installed but stopped, None not installed
+    if system.exists("/usr/bin/firewall-cmd"):
+        active = (_try(system, ["/usr/bin/systemctl", "is-active", "firewalld.service"]) or "")
+        firewalld = active.strip() == "active"
+        if firewalld:
             return _check("firewall", title, "ok", "firewalld is running.")
-        if text == "not running":
-            return _check("firewall", title, "attention", "firewalld is installed but not "
-                          "running.", "sudo systemctl enable --now firewalld")
-    ufw = _first_tool(system, ["/usr/sbin/ufw"])
-    if ufw:
-        text = _try(system, [ufw, "status"]) or ""
-        on = parse_ufw(text)
-        if on:
+    ufw = None  # True active, False inactive, None not installed or unreadable
+    ufw_installed = system.exists("/usr/sbin/ufw")
+    if ufw_installed:
+        ufw = parse_ufw(_try(system, ["/usr/sbin/ufw", "status"]) or "")
+        if ufw:
             return _check("firewall", title, "ok", "ufw is active.")
-        if on is False:
-            return _check("firewall", title, "attention", "ufw is installed but inactive.",
-                          "sudo ufw enable (allow SSH first if you use it: sudo ufw allow ssh)")
-        return _check("firewall", title, "unknown",
-                      "ufw's state can only be read as root.",
-                      "Run SimpleAdmin as root to check.")
+    if ufw_installed and ufw is None:
+        prefix = "firewalld isn't running, and " if firewalld is False else ""
+        return _check("firewall", title, "unknown", prefix + "ufw's state can only be read as "
+                      "root.", "Run SimpleAdmin as root to check.")
+    if firewalld is False:
+        return _check("firewall", title, "attention", "firewalld is installed but not running.",
+                      "sudo systemctl enable --now firewalld")
+    if ufw is False:
+        return _check("firewall", title, "attention", "ufw is installed but inactive.",
+                      "sudo ufw enable (allow SSH first if you use it: sudo ufw allow ssh)")
     return _check("firewall", title, "unknown",
                   "No firewall tool found (firewalld or ufw); nftables rules can only be read "
                   "as root.")
@@ -9826,10 +9825,16 @@ def _linux_disk(system):
                   "read it.", "Encryption is chosen when the system is installed.")
 
 
+# apt reads only names of these characters with no extension or ".conf" (not .dpkg-old, ~, ...).
+_APT_PART = re.compile(r"[A-Za-z0-9_-]+(\.conf)?")
+
+
 def _apt_unattended(system):
     """APT::Periodic::Unattended-Upgrade as apt reads it: every apt.conf.d file in name order,
     the last value winning."""
-    text = "\n".join(_read(system, path) or "" for path in system.glob("/etc/apt/apt.conf.d/*"))
+    paths = [path for path in system.glob("/etc/apt/apt.conf.d/*")
+             if _APT_PART.fullmatch(os.path.basename(path))]
+    text = "\n".join(_read(system, path) or "" for path in paths)
     return parse_apt_periodic(text)
 
 
@@ -9883,7 +9888,11 @@ def _linux_ssh(system):
     if not system.exists(path):
         return None
     conf, complete = sshd_settings(path, system.read, system.glob)
-    passwords = conf.get("passwordauthentication", "yes") != "no"
+    # Passwords also work through keyboard-interactive sign-in when PAM is on.
+    kbd = conf.get("kbdinteractiveauthentication", conf.get("challengeresponseauthentication",
+                                                            "yes"))
+    passwords = conf.get("passwordauthentication", "yes") != "no" or \
+        (conf.get("usepam", "no") == "yes" and kbd != "no")
     root = conf.get("permitrootlogin", "prohibit-password") == "yes"
     title = "SSH sign-in"
     how = ("In /etc/ssh/sshd_config set PasswordAuthentication no and PermitRootLogin no, after "

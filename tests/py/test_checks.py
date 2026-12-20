@@ -35,6 +35,8 @@ class MacParserTests(unittest.TestCase):
         self.assertEqual(sa.parse_csrutil(
             "System Integrity Protection status: unknown (Custom Configuration).\n"), "custom")
         self.assertIsNone(sa.parse_csrutil(""))
+        self.assertEqual(sa.parse_csrutil(  # macOS 10.x wording
+            "System Integrity Protection status: enabled (Custom Configuration).\n"), "custom")
 
     def test_update_defaults(self):
         text = ("{\n    AutomaticCheckEnabled = 1;\n    AutomaticDownload = 0;\n"
@@ -57,6 +59,8 @@ class LinuxParserTests(unittest.TestCase):
         self.assertIs(sa.parse_apt_periodic(on.replace('Upgrade "1"', 'Upgrade "0"')), False)
         self.assertIs(sa.parse_apt_periodic('// APT::Periodic::Unattended-Upgrade "1";\n'), False)
         self.assertIs(sa.parse_apt_periodic(""), False)
+        self.assertIs(sa.parse_apt_periodic('APT::Periodic::Unattended-Upgrade "always";'), True)
+        self.assertIs(sa.parse_apt_periodic('APT::Periodic::Unattended-Upgrade "1d";'), True)
 
     def test_sshd_first_value_wins_and_includes_expand_in_place(self):
         files = {
@@ -75,6 +79,13 @@ class LinuxParserTests(unittest.TestCase):
     def test_sshd_stops_at_match(self):
         files = {"/c": "Match User bob\n    PasswordAuthentication no\n"}
         self.assertEqual(sa.sshd_settings("/c", files.__getitem__, lambda p: [])[0], {})
+
+    def test_sshd_match_in_an_include_ends_only_that_file(self):
+        files = {"/c": "Include /d/a.conf\nPermitRootLogin yes\n",
+                 "/d/a.conf": "PasswordAuthentication no\nMatch Group sftp\n  X y\n"}
+        got, complete = sa.sshd_settings("/c", files.__getitem__, lambda p: [p])
+        self.assertTrue(complete)
+        self.assertEqual(got, {"passwordauthentication": "no", "permitrootlogin": "yes"})
 
     def test_sshd_equals_form(self):
         files = {"/c": "PasswordAuthentication=no\n"}
@@ -278,11 +289,26 @@ class LinuxCheckTests(unittest.TestCase):
         self.assertEqual(check["state"], "unknown")
         self.assertIn("root", check["detail"])
 
+    FIREWALLD = "/usr/bin/systemctl is-active firewalld.service"
+
     def test_firewalld_as_a_standard_user(self):
-        system = FakeSystem(commands={"/usr/bin/firewall-cmd --state": "running\n"})
+        system = FakeSystem(commands={self.FIREWALLD: "active\n"},
+                            files={"/usr/bin/firewall-cmd": ""})
         self.assertEqual(self.run_checks(system)["firewall"]["state"], "ok")
-        system = FakeSystem(commands={"/usr/bin/firewall-cmd --state": "not running\n"})
-        self.assertEqual(self.run_checks(system)["firewall"]["state"], "attention")
+        system = FakeSystem(commands={self.FIREWALLD: "inactive\n"},
+                            files={"/usr/bin/firewall-cmd": ""})
+        check = self.run_checks(system)["firewall"]
+        self.assertEqual(check["state"], "attention")
+        self.assertIn("firewalld", check["detail"])
+
+    def test_stopped_firewalld_with_active_ufw(self):
+        system = FakeSystem(commands={self.FIREWALLD: "inactive\n",
+                                      "/usr/sbin/ufw status": "Status: active\n"},
+                            files={"/usr/bin/firewall-cmd": ""})
+        self.assertEqual(self.run_checks(system)["firewall"]["state"], "ok")
+        system = FakeSystem(commands={self.FIREWALLD: "inactive\n", "/usr/sbin/ufw status": ""},
+                            files={"/usr/bin/firewall-cmd": ""})
+        self.assertEqual(self.run_checks(system)["firewall"]["state"], "unknown")
 
     def test_no_firewall_tool(self):
         self.assertEqual(self.run_checks(FakeSystem())["firewall"]["state"], "unknown")
@@ -331,6 +357,17 @@ class LinuxCheckTests(unittest.TestCase):
         system = FakeSystem(files={"/usr/bin/apt-get": ""})
         self.assertEqual(self.run_checks(system)["auto_updates"]["state"], "attention")
 
+    def test_apt_skips_files_apt_ignores(self):
+        system = FakeSystem(files={
+            "/usr/bin/apt-get": "", "/usr/bin/unattended-upgrade": "",
+            "/etc/apt/apt.conf.d/20auto-upgrades": 'APT::Periodic::Unattended-Upgrade "0";\n',
+            "/etc/apt/apt.conf.d/20auto-upgrades.dpkg-old":
+                'APT::Periodic::Unattended-Upgrade "1";\n',
+            "/etc/apt/apt.conf.d/20auto-upgrades~": 'APT::Periodic::Unattended-Upgrade "1";\n'})
+        self.assertEqual(self.run_checks(system)["auto_updates"]["state"], "attention")
+        system.files["/etc/apt/apt.conf.d/99on.conf"] = 'APT::Periodic::Unattended-Upgrade "1";'
+        self.assertEqual(self.run_checks(system)["auto_updates"]["state"], "ok")
+
     def test_apt_later_file_wins(self):
         system = FakeSystem(files={
             "/usr/bin/apt-get": "", "/usr/bin/unattended-upgrade": "",
@@ -366,6 +403,15 @@ class LinuxCheckTests(unittest.TestCase):
         check = self.run_checks(system)["ssh"]
         self.assertEqual(check["state"], "unknown")
         self.assertIn("root", check["detail"])
+
+    def test_ssh_keyboard_interactive_with_pam_takes_passwords(self):
+        system = FakeSystem(files={"/etc/ssh/sshd_config":
+                                   "PasswordAuthentication no\nUsePAM yes\n"})
+        self.assertEqual(self.run_checks(system)["ssh"]["state"], "attention")
+        system = FakeSystem(files={"/etc/ssh/sshd_config":
+                                   "PasswordAuthentication no\nUsePAM yes\n"
+                                   "ChallengeResponseAuthentication no\n"})
+        self.assertEqual(self.run_checks(system)["ssh"]["state"], "ok")
 
     def test_ssh_root_login_with_password(self):
         system = FakeSystem(files={"/etc/ssh/sshd_config":
