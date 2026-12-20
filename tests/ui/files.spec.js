@@ -278,3 +278,105 @@ test("a name that differs only in case: asked where the disk ignores case, else 
     expect([...fs.readFileSync(path.join(ROOT, "photo.bin"))]).toEqual([0, 1, 2, 3]);
   }
 });
+
+test("file icons follow the extension and folder rows are shaded darker than file rows", async ({ page, server }) => {
+  for (const name of ["a.jpg", "b.MP4", "c.mp3", "d.tar.gz", "e.py", "f.md", "g.csv", "h.sh", "i.pem", "j.unknownext", "Makefile"]) {
+    fs.writeFileSync(path.join(ROOT, name), "x");
+  }
+  await openFiles(page, server);
+  const iconOf = (name) => rowOf(page, name).locator(".sa-file-i");
+  const want = { "a.jpg": "image", "b.MP4": "video", "c.mp3": "audio", "d.tar.gz": "box", "e.py": "code",
+                 "f.md": "text", "g.csv": "sheet", "h.sh": "terminal", "i.pem": "key", "j.unknownext": "file",
+                 Makefile: "file", docs: "folder" };
+  for (const [name, kind] of Object.entries(want)) await expect(iconOf(name)).toHaveClass(new RegExp(`\\bsa-i-${kind}\\b`));
+
+  // Every icon class has a mask that loads (a missing rule or file would draw a solid square).
+  const urls = await page.locator(".sa-file-i").evaluateAll((els) => els.map((e) => getComputedStyle(e).getPropertyValue("--sa-icon")));
+  for (const u of new Set(urls)) {
+    const m = /url\("?([^")]+)"?\)/.exec(u);
+    expect(m, `icon url in ${u}`).not.toBeNull();
+    const status = await page.evaluate((href) => fetch(new URL(href, new URL("/assets/app.css", location.href))).then((r) => r.status), m[1]);
+    expect(status, m[1]).toBe(200);
+  }
+
+  const bg = (name) => rowOf(page, name).evaluate((e) => getComputedStyle(e).backgroundColor);
+  const alpha = (c) => { const m = /rgba?\(([^)]+)\)/.exec(c); const p = m[1].split(/[ ,/]+/).filter(Boolean); return p.length > 3 ? Number(p[3]) : 1; };
+  const fileBg = await bg("e.py");
+  const dirBg = await bg("docs");
+  expect(alpha(fileBg)).toBeGreaterThan(0);
+  expect(alpha(dirBg)).toBeGreaterThan(alpha(fileBg));
+});
+
+test("hidden files are hidden until the checkbox is ticked, and the choice is remembered", async ({ page, server }) => {
+  fs.writeFileSync(path.join(ROOT, ".secret"), "x");
+  fs.mkdirSync(path.join(ROOT, ".cache"));
+  await openFiles(page, server);
+  const box = page.getByRole("checkbox", { name: "Show hidden files" });
+  await expect(box).not.toBeChecked();
+  await expect(rowOf(page, ".secret")).toHaveCount(0);
+  await expect(rowOf(page, ".cache")).toHaveCount(0);
+  await expect(rowOf(page, "docs")).toBeVisible();
+  await box.check();
+  await expect(rowOf(page, ".secret")).toBeVisible();
+  await expect(rowOf(page, ".cache")).toBeVisible();
+  await page.reload();
+  await page.locator(".sa-sidebar").getByRole("link", { name: "Files" }).click();
+  await expect(page.getByRole("checkbox", { name: "Show hidden files" })).toBeChecked();
+  await expect(rowOf(page, ".secret")).toBeVisible();
+});
+
+test("a folder with only hidden files says so", async ({ page, server }) => {
+  fs.mkdirSync(path.join(ROOT, "only"));
+  fs.writeFileSync(path.join(ROOT, "only", ".env.sample"), "x");
+  await openFiles(page, server);
+  await rowOf(page, "only").locator(".sa-file-name").click();
+  await expect(page.getByText("Only hidden files here")).toBeVisible();
+  await page.getByRole("checkbox", { name: "Show hidden files" }).check();
+  await expect(rowOf(page, ".env.sample")).toBeVisible();
+});
+
+test("ticking Show hidden files after a folder failed to open doesn't bring back the old folder's rows", async ({ page, server }) => {
+  await openFiles(page, server);
+  await page.route("**/api/files?*", (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "io_error", message: "Boom." }) }));
+  await rowOf(page, "docs").locator(".sa-file-name").click();
+  await expect(page.getByText("Couldn't open this folder")).toBeVisible();
+  await page.getByRole("checkbox", { name: "Show hidden files" }).check();
+  await expect(page.locator(".sa-file")).toHaveCount(0);
+  await expect(page.getByText("Couldn't open this folder")).toBeVisible();
+});
+
+test("a new hidden folder says it is hidden instead of silently vanishing", async ({ page, server }) => {
+  await openFiles(page, server);
+  await page.getByRole("button", { name: "New folder" }).click();
+  const dialog = page.getByRole("dialog", { name: "New folder" });
+  await dialog.getByLabel("Name").fill(".config");
+  await dialog.getByRole("button", { name: "Create" }).click();
+  await expect(page.getByText("It's hidden. Tick Show hidden files to see it.")).toBeVisible();
+  expect(fs.existsSync(path.join(ROOT, ".config"))).toBe(true);
+});
+
+test("an uploaded hidden file says it is hidden", async ({ page, server }) => {
+  await openFiles(page, server);
+  await page.locator('input[type="file"]').setInputFiles({ name: ".htaccess", mimeType: "text/plain", buffer: Buffer.from("x") });
+  await expect(page.getByText("It's hidden. Tick Show hidden files to see it.")).toBeVisible();
+});
+
+for (const scheme of ["dark", "light"]) {
+  test(`each file kind has its own icon colour (${scheme})`, async ({ page, server }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    const kinds = { "a.jpg": "image", "b.mp4": "video", "c.mp3": "audio", "d.zip": "box", "e.py": "code",
+                    "f.md": "text", "g.csv": "sheet", "h.sh": "terminal", "i.pem": "key", "j.iso": "disk" };
+    for (const name of Object.keys(kinds)) fs.writeFileSync(path.join(ROOT, name), "x");
+    fs.writeFileSync(path.join(ROOT, "plain"), "x");
+    await openFiles(page, server);
+    const colour = (name) => rowOf(page, name).locator(".sa-file-i").evaluate((e) => getComputedStyle(e).color);
+    const plain = await colour("plain");
+    const seen = new Set();
+    for (const name of Object.keys(kinds)) {
+      const c = await colour(name);
+      expect(c, name).not.toBe(plain);
+      seen.add(c);
+    }
+    expect(seen.size).toBe(Object.keys(kinds).length);
+  });
+}

@@ -17,8 +17,8 @@ will be in version 1.0. The [milestones](#roadmap) show what exists so far.
 
 - **Files and the editor** (macOS and Linux): browse the folder SimpleAdmin may use, upload
   (several at once, or drag and drop), download, new folder, rename and delete; open text files up
-  to 1 MB in an editor with line numbers that won't overwrite changes made elsewhere. See
-  [How to](#how-to).
+  to 1 MB in an editor with line numbers that won't overwrite changes made elsewhere. Icons by
+  file type, and hidden files only when you ask for them. See [How to](#how-to).
 - **Security section** (macOS and Linux): a read-only list of this computer's basic protections
   (firewall, disk encryption, automatic updates, Gatekeeper and SIP on macOS, SSH and
   AppArmor/SELinux on Linux) and of SimpleAdmin's own settings, each with what to change. See
@@ -110,7 +110,7 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
 | `PORT` | `8443` | The port to listen on (1–65535) |
 | `BIND` | `"0.0.0.0"` | The address to listen on |
 | `HTTPS` | `true` | Serve over HTTPS with a self-signed certificate made on first run. If it can't make one, it refuses to start rather than falling back to HTTP. |
-| `FILE_ROOT` | your home folder | Where the file browser starts; it can't go above this folder |
+| `FILE_ROOT` | macOS/Linux: your home folder; Windows: `%SystemDrive%\` (normally `C:\`) | Where the file browser starts; it can't go above this folder. Empty = your home folder |
 | `IDLE_TIMEOUT_MINUTES` | `30` | Stop after this long with no activity; `0` means never |
 | `ALLOWED_NETWORKS` | `["private"]` | Who may connect: `private` means this machine and private LAN addresses; or list CIDRs |
 | `SHELL` | `""` | The terminal's shell; empty means your login shell, or PowerShell on Windows |
@@ -127,8 +127,9 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
   elevated and explains when an action needs it.
 - **Reach it through the Windows firewall:** run it as administrator. It then adds a temporary
   firewall rule for its port and removes it when it stops.
-- **Work with files:** open **Files**. It shows `FILE_ROOT` (your home folder unless set) and
-  can't go above it; links that point outside it are shown but can't be opened. Click a folder to
+- **Work with files:** open **Files**. It shows `FILE_ROOT` (your home folder on macOS and Linux, the `C:` drive on Windows, unless set) and
+  can't go above it; links that point outside it are shown but can't be opened. Hidden files (names
+  starting with a dot) appear only when **Show hidden files** is ticked; the browser remembers it. Click a folder to
   open it and the path at the top to go back. **Upload** takes several files at once, or drop files
   onto the list; each shows its progress and a Cancel button, and a file that is already there
   is replaced only after you say so. The menu button (☰) at the end of a row offers Download, Edit, Rename and Delete;

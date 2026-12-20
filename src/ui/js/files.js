@@ -15,6 +15,30 @@ const join = (folder, name) => (folder ? `${folder}/${name}` : name);
 // 24-hour clock whatever the locale.
 const whenFmt = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const TYPE_ICON = { dir: "folder", file: "file", link: "link", other: "file" };
+// A file's icon from its extension (lower case); anything else gets the plain file icon.
+const KIND_EXTS = {
+  image: "png jpg jpeg gif webp bmp tif tiff heic heif svg ico avif raw cr2 nef psd",
+  video: "mp4 m4v mov avi mkv webm wmv flv mpg mpeg 3gp",
+  audio: "mp3 m4a aac wav flac ogg oga opus aiff aif wma mid midi",
+  box: "zip tar gz tgz bz2 tbz2 xz txz 7z rar zst lz lzma cab deb rpm pkg apk jar war",
+  code: "py js mjs cjs ts tsx jsx c h cc cpp hpp cs java kt swift go rs rb php pl lua r m mm scala dart sql html htm css scss vue json xml yaml yml toml",
+  text: "txt md markdown rst log ini conf cfg env pdf doc docx odt rtf pages tex",
+  sheet: "csv tsv xls xlsx ods numbers",
+  terminal: "sh bash zsh fish ps1 psm1 bat cmd command",
+  key: "pem key crt cer der p12 pfx pub asc gpg",
+  disk: "dmg iso img vhd vhdx vmdk qcow2",
+};
+const EXT_KIND = new Map(Object.entries(KIND_EXTS).flatMap(([kind, exts]) => exts.split(" ").map((ext) => [ext, kind])));
+function fileIcon(name) {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? EXT_KIND.get(name.slice(dot + 1).toLowerCase()) || "file" : "file";
+}
+const HIDDEN_KEY = "sa-files-show-hidden";
+const isHidden = (name) => name.startsWith(".");
+function readShowHidden() {
+  try { return localStorage.getItem(HIDDEN_KEY) === "1"; } catch { return false; }
+}
+
 const TYPE_WORD = { dir: "Folder", file: "File", link: "Link outside", other: "Special file" };
 
 function describe(err) {
@@ -43,6 +67,17 @@ export function mountFiles(page, { editor = true } = {}) {
   const crumbs = h("nav", { class: "sa-crumbs", attrs: { "aria-label": "Folder" } });
   const uploadsHost = h("div", { class: "sa-uploads", attrs: { "aria-live": "polite" } });
   const listHost = h("div");
+  let showHidden = readShowHidden();
+  const hiddenBox = h("input", { class: "lg-check", attrs: { type: "checkbox", id: uid("sa-hidden") } });
+  hiddenBox.checked = showHidden;
+  hiddenBox.addEventListener("change", () => {
+    showHidden = hiddenBox.checked;
+    try { localStorage.setItem(HIDDEN_KEY, showHidden ? "1" : "0"); } catch { /* private mode: this page only */ }
+    if (data && data.path === path) renderList();  // not over an error card for another folder
+  });
+  const tools = h("div", { class: "sa-files-tools" }, [
+    h("label", { class: "sa-check", attrs: { for: hiddenBox.id } }, [hiddenBox, h("span", { text: "Show hidden files" })]),
+  ]);
   const dropZone = h("div", { class: "sa-drop" }, [listHost]);
   page.classList.add("sa-files-page");
   page.append(
@@ -51,6 +86,7 @@ export function mountFiles(page, { editor = true } = {}) {
       h("div", { class: "sa-head-actions" }, [folderBtn, uploadBtn]),
     ]),
     crumbs,
+    tools,
     uploadsHost,
     dropZone,
     picker,
@@ -108,6 +144,7 @@ export function mountFiles(page, { editor = true } = {}) {
         actions.push(top);
       }
       path = target;
+      data = null;  // the old listing must never be drawn, or acted on, under this path
       renderCrumbs();
       listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "error", title: "Couldn't open this folder", text: describe(err), actions })]));
       return;
@@ -133,7 +170,14 @@ export function mountFiles(page, { editor = true } = {}) {
   }
 
   function renderList() {
-    const entries = (data && Array.isArray(data.entries)) ? data.entries : [];
+    const all = (data && Array.isArray(data.entries)) ? data.entries : [];
+    const entries = showHidden ? all : all.filter((e) => !isHidden(String(e.name)));
+    if (!entries.length && all.length) {
+      listHost.replaceChildren(h("section", { class: "lg-card" }, [
+        state({ kind: "empty", iconName: "eye", title: "Only hidden files here", text: "Tick Show hidden files to see them." }),
+      ]));
+      return;
+    }
     if (!entries.length) {
       listHost.replaceChildren(h("section", { class: "lg-card" }, [
         state({ kind: "empty", iconName: "folder", title: "This folder is empty", text: "Drop files here, or use Upload or New folder." }),
@@ -154,7 +198,7 @@ export function mountFiles(page, { editor = true } = {}) {
   function row(e) {
     const name = String(e.name);
     const main = h("button", { class: "sa-file-name", attrs: { type: "button" } }, [
-      icon(TYPE_ICON[e.type] || "file", `sa-file-i sa-file-${e.type}`),
+      icon(e.type === "file" ? fileIcon(name) : TYPE_ICON[e.type] || "file", `sa-file-i sa-file-${e.type}`),
       h("span", { class: "sa-file-text" }, [
         h("span", { class: "sa-file-label", text: name }),
         h("span", { class: "sa-file-meta lg-muted lg-small", text: meta(e) }),
@@ -259,7 +303,10 @@ export function mountFiles(page, { editor = true } = {}) {
   }
 
   // Returns the error text to show in the field, or "" when done.
-  async function changed(run, okTitle) {
+  const HIDDEN_NOTE = "It's hidden. Tick Show hidden files to see it.";
+  const hiddenNote = (name) => (!showHidden && isHidden(name) ? { description: HIDDEN_NOTE } : {});
+
+  async function changed(run, okTitle, name) {
     try {
       await run();
     } catch (err) {
@@ -267,7 +314,7 @@ export function mountFiles(page, { editor = true } = {}) {
       toast("That didn't work", { type: "bad", description: describe(err) });
       return "";
     }
-    toast(okTitle, { type: "ok" });
+    toast(okTitle, { type: "ok", ...hiddenNote(name) });
     await load(path, { quiet: true });
     return "";
   }
@@ -279,7 +326,7 @@ export function mountFiles(page, { editor = true } = {}) {
       label: "Name",
       confirmLabel: "Create",
       trigger,
-      submit: (name) => changed(() => filesApi.mkdir(here, name), `Folder ${name} created`),
+      submit: (name) => changed(() => filesApi.mkdir(here, name), `Folder ${name} created`, name),
     });
   }
 
@@ -291,7 +338,7 @@ export function mountFiles(page, { editor = true } = {}) {
       value: e.name,
       confirmLabel: "Rename",
       trigger,
-      submit: (name) => (name === e.name ? Promise.resolve("") : changed(() => filesApi.rename(from, name), `Renamed to ${name}`)),
+      submit: (name) => (name === e.name ? Promise.resolve("") : changed(() => filesApi.rename(from, name), `Renamed to ${name}`, name)),
     });
   }
 
@@ -376,15 +423,19 @@ export function mountFiles(page, { editor = true } = {}) {
     uploading = true;
     let done = 0;
     let failed = 0;
+    let hidden = 0;
     while (queue.length && !destroyed) {
       const { file, folder } = queue.shift();
       const result = await uploadOne(file, folder);
-      if (result === "done") done += 1;
+      if (result === "done") {
+        done += 1;
+        if (isHidden(file.name)) hidden += 1;
+      }
       else if (result === "failed") failed += 1;
     }
     uploading = false;
     if (destroyed) return;
-    if (done) toast(done === 1 ? "1 file uploaded" : `${done} files uploaded`, { type: "ok" });
+    if (done) toast(done === 1 ? "1 file uploaded" : `${done} files uploaded`, { type: "ok", ...(hidden && !showHidden ? { description: HIDDEN_NOTE } : {}) });
     if (failed) toast(failed === 1 ? "1 upload failed" : `${failed} uploads failed`, { type: "bad" });
     load(path, { quiet: true });
   }

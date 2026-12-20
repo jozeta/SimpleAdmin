@@ -52,6 +52,12 @@ body { min-height: 100dvh; }
 .sa-i-edit { --sa-icon: url("vendor/lada-glass/2.6.0/icons/edit.svg"); }
 .sa-i-shield { --sa-icon: url("vendor/lada-glass/2.6.0/icons/shield.svg"); }
 .sa-i-refresh { --sa-icon: url("vendor/lada-glass/2.6.0/icons/refresh.svg"); }
+.sa-i-image { --sa-icon: url("icons/image.svg"); }
+.sa-i-video { --sa-icon: url("icons/video.svg"); }
+.sa-i-audio { --sa-icon: url("icons/audio.svg"); }
+.sa-i-code { --sa-icon: url("icons/code.svg"); }
+.sa-i-text { --sa-icon: url("icons/text.svg"); }
+.sa-i-sheet { --sa-icon: url("icons/sheet.svg"); }
 
 /* ---- per-metric accents: a data-accent on a card re-resolves the accent there ---------------- */
 .sa-metric { --lg-accent: var(--lg-accent-d); --lg-accent-2: var(--lg-accent-2-d); }
@@ -353,6 +359,12 @@ body { min-height: 100dvh; }
 .sa-files-card { padding: 0; overflow: hidden; }
 .sa-files { list-style: none; margin: 0; padding: 0; }
 .sa-file { display: flex; align-items: center; min-width: 0; }
+/* Rows are shaded a little darker than the card, folders more than files, in both themes. */
+.sa-file { background-color: var(--sa-row-file); }
+.sa-file[data-type="dir"] { background-color: var(--sa-row-dir); }
+.sa-files-page { --sa-row-file: rgba(0, 0, 0, .10); --sa-row-dir: rgba(0, 0, 0, .22); }
+@media (prefers-color-scheme: light) { .sa-files-page { --sa-row-file: rgba(0, 0, 0, .03); --sa-row-dir: rgba(0, 0, 0, .07); } }
+.sa-files-tools { display: flex; justify-content: flex-end; margin: 0 0 var(--lg-space-xs); }
 .sa-file + .sa-file { box-shadow: inset 0 1px 0 var(--lg-line); }
 .sa-file-name { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--lg-space-s); font: inherit; color: var(--lg-text);
                 background: none; border: 0; padding: var(--lg-space-xs) var(--lg-space-m); min-height: var(--lg-touch); text-align: left; cursor: pointer; }
@@ -362,6 +374,20 @@ body { min-height: 100dvh; }
 .sa-file-meta { overflow-wrap: anywhere; }
 .sa-file-i { flex: none; color: var(--lg-muted); }
 .sa-file-dir { color: var(--lg-accent); }
+/* File icons take a colour by kind (graphics, at least 3:1 on the row in each theme); the name
+   beside them always stays in the text colour, so the colour is never the only cue. */
+.sa-files-page { --sa-k-image: #f472b6; --sa-k-video: #c084fc; --sa-k-audio: #fb923c; --sa-k-box: #d6a55c; --sa-k-code: #60a5fa; --sa-k-text: #a3b8cc; --sa-k-sheet: #4ade80; --sa-k-terminal: #2dd4bf; --sa-k-key: #facc15; --sa-k-disk: #a5b4fc; }
+@media (prefers-color-scheme: light) { .sa-files-page { --sa-k-image: #be185d; --sa-k-video: #7e22ce; --sa-k-audio: #c2410c; --sa-k-box: #92400e; --sa-k-code: #1d4ed8; --sa-k-text: #475569; --sa-k-sheet: #15803d; --sa-k-terminal: #0f766e; --sa-k-key: #a16207; --sa-k-disk: #4338ca; } }
+.sa-file-file.sa-i-image { color: var(--sa-k-image); }
+.sa-file-file.sa-i-video { color: var(--sa-k-video); }
+.sa-file-file.sa-i-audio { color: var(--sa-k-audio); }
+.sa-file-file.sa-i-box { color: var(--sa-k-box); }
+.sa-file-file.sa-i-code { color: var(--sa-k-code); }
+.sa-file-file.sa-i-text { color: var(--sa-k-text); }
+.sa-file-file.sa-i-sheet { color: var(--sa-k-sheet); }
+.sa-file-file.sa-i-terminal { color: var(--sa-k-terminal); }
+.sa-file-file.sa-i-key { color: var(--sa-k-key); }
+.sa-file-file.sa-i-disk { color: var(--sa-k-disk); }
 .sa-file-more { flex: none; width: var(--lg-touch); min-width: var(--lg-touch); margin-right: var(--lg-space-xs); justify-content: center; }
 .sa-uploads { display: grid; gap: var(--lg-space-xs); margin-bottom: var(--lg-space-s); }
 .sa-uploads:empty { display: none; }
