@@ -3,6 +3,12 @@
 Newest first. Apps vendor a version under `vendor/lada-glass/<version>/`; `claude-check` reports an
 older copy as advice (DES-FAMILY-2).
 
+## SimpleAdmin's local patch to 2.6.0 (2026-12-20)
+
+- Line charts with time on the x axis count their labels back from the newest point, so a sliding
+  window always labels its newest time instead of the right-hand label coming and going.
+  Not yet in Låda Glass itself.
+
 ## 2.6.0 (2026-12-18)
 
 A fixed range for a chart's value axis. Nothing existing changed: apps copy the new files over the

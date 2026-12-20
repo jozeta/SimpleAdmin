@@ -28,6 +28,13 @@ async function openFiles(page, server) {
 }
 
 const rowOf = (page, name) => page.locator(`.sa-file[data-name="${name.replace(/"/g, '\\"')}"]`);
+const menu = (page) => page.locator(".sa-files-menu");
+// Right-clicks a row (or the empty part of the list) and picks an item from its menu.
+async function pick(page, name, item) {
+  await (name === null ? page.locator(".sa-files-below") : rowOf(page, name).locator(".sa-file-name")).click({ button: "right" });
+  await expect(menu(page)).toBeVisible();
+  await menu(page).getByRole("menuitem", { name: item, exact: true }).click();
+}
 const names = (page) => page.locator(".sa-file").evaluateAll((els) => els.map((e) => e.dataset.name));
 
 test("lists folders first, opens a folder and comes back by the breadcrumb", async ({ page, server, cspErrors }) => {
@@ -52,8 +59,7 @@ test("new folder, rename and delete", async ({ page, server }) => {
   await expect(rowOf(page, "made")).toBeVisible();
   expect(fs.statSync(path.join(ROOT, "made")).isDirectory()).toBe(true);
 
-  await rowOf(page, "photo.bin").getByRole("button", { name: "Actions for photo.bin" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Rename" }).click();
+  await pick(page, "photo.bin", "Rename");
   const renameDialog = page.getByRole("dialog", { name: "Rename photo.bin" });
   await renameDialog.getByLabel("New name").fill("docs");
   await renameDialog.getByRole("button", { name: "Rename", exact: true }).click();
@@ -63,8 +69,7 @@ test("new folder, rename and delete", async ({ page, server }) => {
   await expect(rowOf(page, "picture.bin")).toBeVisible();
   expect(fs.existsSync(path.join(ROOT, "picture.bin"))).toBe(true);
 
-  await rowOf(page, "docs").getByRole("button", { name: "Actions for docs" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
+  await pick(page, "docs", "Delete");
   const confirm = page.getByRole("dialog", { name: "Delete folder docs" });
   await expect(confirm.getByText("Delete the folder docs and everything in it? This can't be undone.")).toBeVisible();
   await confirm.getByRole("button", { name: "Delete" }).click();
@@ -104,8 +109,7 @@ test("a file dropped on the list is uploaded to the open folder", async ({ page,
 
 test("download sends the file", async ({ page, server }) => {
   await openFiles(page, server);
-  await rowOf(page, "photo.bin").getByRole("button", { name: "Actions for photo.bin" }).click();
-  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: "Download" }).click()]);
+  const [download] = await Promise.all([page.waitForEvent("download"), pick(page, "photo.bin", "Download")]);
   expect(download.suggestedFilename()).toBe("photo.bin");
   const saved = await download.path();
   expect([...fs.readFileSync(saved)]).toEqual([0, 1, 2, 3]);
@@ -177,7 +181,7 @@ test("no sideways scrolling on a phone, and the editor fills the screen", async 
   await expect(rowOf(page, "photo.bin")).toBeVisible();
   const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(await overflow()).toBeLessThanOrEqual(0);
-  for (const b of await page.locator(".sa-file-more, .sa-file-name").all()) {
+  for (const b of await page.locator(".sa-file-name").all()) {
     // 44 px, allowing sub-pixel rounding (43.99998 has been measured).
     expect((await b.boundingBox()).height).toBeGreaterThanOrEqual(43.9);
   }
@@ -188,12 +192,11 @@ test("no sideways scrolling on a phone, and the editor fills the screen", async 
 
 test.describe("editor turned off", () => {
   test.use({ serverSettings: { FILE_ROOT: ROOT, FEATURES: { editor: false } } });
-  test("a file opens its actions, without Edit", async ({ page, server }) => {
+  test("a file opens its menu, without Edit", async ({ page, server }) => {
     await openFiles(page, server);
     await rowOf(page, HOSTILE).locator(".sa-file-name").click();
-    const dialog = page.getByRole("dialog");
-    await expect(dialog.getByRole("link", { name: "Download" })).toBeVisible();
-    await expect(dialog.getByRole("button", { name: "Edit" })).toHaveCount(0);
+    await expect(menu(page).getByRole("menuitem", { name: "Download" })).toBeVisible();
+    await expect(menu(page).getByRole("menuitem", { name: "Edit" })).toHaveCount(0);
   });
 });
 
@@ -380,3 +383,148 @@ for (const scheme of ["dark", "light"]) {
     expect(seen.size).toBe(Object.keys(kinds).length);
   });
 }
+
+
+test.describe("the file manager", () => {
+  test("a file's menu has the usual actions, and a folder's its own", async ({ page, server }) => {
+    await openFiles(page, server);
+    await expect(page.locator(".sa-file-more")).toHaveCount(0);
+    await rowOf(page, HOSTILE).locator(".sa-file-name").click({ button: "right" });
+    const items = () => menu(page).getByRole("menuitem").allTextContents();
+    expect(await items()).toEqual(["Open", "Edit", "Download", "Cut", "Copy", "Rename", "Move to…", "Copy to…", "Properties", "Delete"]);
+    await page.keyboard.press("Escape");
+    await expect(menu(page)).toBeHidden();
+    await rowOf(page, "docs").locator(".sa-file-name").click({ button: "right" });
+    expect(await items()).toEqual(["Open", "Cut", "Copy", "Rename", "Move to…", "Copy to…", "Properties", "Delete"]);
+    await page.keyboard.press("Escape");
+    await page.locator(".sa-files-below").click({ button: "right" });
+    expect(await items()).toEqual(["New file", "New folder", "Upload", "Refresh"]);
+  });
+
+  test("Shift+F10 opens the menu from the keyboard and Esc puts focus back", async ({ page, server }) => {
+    await openFiles(page, server);
+    await rowOf(page, "photo.bin").locator(".sa-file-name").focus();
+    await page.keyboard.press("Shift+F10");
+    await expect(menu(page)).toBeVisible();
+    await expect(menu(page).getByRole("menuitem").first()).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(rowOf(page, "photo.bin").locator(".sa-file-name")).toBeFocused();
+  });
+
+  test("press and hold on a touch screen opens the menu, and the lift doesn't open the file", async ({ page, server }) => {
+    await openFiles(page, server);
+    const target = rowOf(page, HOSTILE).locator(".sa-file-name");
+    const box = await target.boundingBox();
+    const at = { clientX: box.x + 20, clientY: box.y + 10, pointerType: "touch", isPrimary: true, bubbles: true };
+    await target.dispatchEvent("pointerdown", at);
+    await page.waitForTimeout(800);
+    await target.dispatchEvent("pointerup", at);
+    await target.dispatchEvent("click", at);
+    await expect(menu(page)).toBeVisible();
+    await expect(page.locator("dialog.sa-editor")).toHaveCount(0);
+  });
+
+  test("new file creates an empty file and opens it in the editor", async ({ page, server }) => {
+    await openFiles(page, server);
+    await page.getByRole("button", { name: "New file" }).click();
+    const dialog = page.getByRole("dialog", { name: "New file" });
+    await dialog.getByLabel("Name").fill("todo.md");
+    await dialog.getByRole("button", { name: "Create" }).click();
+    await expect(page.locator("dialog.sa-editor")).toBeVisible();
+    expect(fs.readFileSync(path.join(ROOT, "todo.md"), "utf8")).toBe("");
+    await expect(rowOf(page, "todo.md")).toHaveCount(1);
+  });
+
+  test("copy, then paste in another folder and again with Keep both", async ({ page, server }) => {
+    await openFiles(page, server);
+    await rowOf(page, "docs").getByRole("button", { name: "Open folder docs" }).click();
+    await pick(page, "notes.txt", "Copy");
+    await page.locator(".sa-crumbs").getByRole("button", { name: "Home" }).click();
+    await page.getByRole("button", { name: "Paste notes.txt" }).click();
+    await expect(rowOf(page, "notes.txt")).toBeVisible();
+    expect(fs.readFileSync(path.join(ROOT, "notes.txt"), "utf8")).toBe("line one\nline two\n");
+    await pick(page, null, "Paste notes.txt");
+    const ask = page.getByRole("dialog", { name: "notes.txt is already here" });
+    await ask.getByRole("button", { name: "Keep both" }).click();
+    await expect(rowOf(page, "notes copy.txt")).toBeVisible();
+    expect(fs.existsSync(path.join(ROOT, "docs", "notes.txt"))).toBe(true);
+  });
+
+  test("cut dims the row, and paste moves it", async ({ page, server }) => {
+    await openFiles(page, server);
+    await pick(page, "photo.bin", "Cut");
+    await expect(rowOf(page, "photo.bin")).toHaveClass(/sa-file-cut/);
+    await pick(page, "docs", "Paste into");
+    await expect(rowOf(page, "photo.bin")).toHaveCount(0);
+    expect(fs.existsSync(path.join(ROOT, "docs", "photo.bin"))).toBe(true);
+    await expect(page.getByRole("button", { name: /^Paste / })).toHaveCount(0);
+  });
+
+  test("keyboard: Ctrl or Cmd+C and V copy into the same folder as a copy", async ({ page, server }) => {
+    await openFiles(page, server);
+    await rowOf(page, "photo.bin").locator(".sa-file-name").focus();
+    await page.keyboard.press("ControlOrMeta+c");
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect(rowOf(page, "photo copy.bin")).toBeVisible();
+  });
+
+  test("F2 renames and Delete asks to delete", async ({ page, server }) => {
+    await openFiles(page, server);
+    await rowOf(page, "photo.bin").locator(".sa-file-name").focus();
+    await page.keyboard.press("F2");
+    await expect(page.getByRole("dialog", { name: "Rename photo.bin" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await rowOf(page, "photo.bin").locator(".sa-file-name").focus();
+    await page.keyboard.press("Delete");
+    await expect(page.getByRole("dialog", { name: "Delete photo.bin" })).toBeVisible();
+  });
+
+  test("Move to… picks a folder in a small browser", async ({ page, server }) => {
+    await openFiles(page, server);
+    await pick(page, "photo.bin", "Move to…");
+    const dialog = page.getByRole("dialog", { name: "Move photo.bin" });
+    await dialog.getByRole("button", { name: "docs" }).click();
+    await expect(dialog.locator(".sa-crumb-current")).toHaveText("docs");
+    await dialog.getByRole("button", { name: "Move here" }).click();
+    await expect(rowOf(page, "photo.bin")).toHaveCount(0);
+    expect(fs.existsSync(path.join(ROOT, "docs", "photo.bin"))).toBe(true);
+  });
+
+  test("Copy to… into the folder itself is refused with a clear message", async ({ page, server }) => {
+    await openFiles(page, server);
+    await pick(page, "docs", "Copy to…");
+    const dialog = page.getByRole("dialog", { name: "Copy docs" });
+    await dialog.getByRole("button", { name: "docs" }).click();
+    await dialog.getByRole("button", { name: "Copy here" }).click();
+    await expect(page.getByText("A folder can't go inside itself.")).toBeVisible();
+  });
+
+  test("Properties shows size, items, permissions and times", async ({ page, server }) => {
+    fs.chmodSync(path.join(ROOT, "photo.bin"), 0o640);
+    await openFiles(page, server);
+    await pick(page, "photo.bin", "Properties");
+    const dialog = page.getByRole("dialog", { name: "photo.bin" });
+    await expect(dialog.getByText("4 B")).toBeVisible();
+    await expect(dialog.getByText("rw-r----- (0640)")).toBeVisible();
+    await expect(dialog.getByText(/\b\d{2}:\d{2}\b/).first()).toBeVisible();
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await pick(page, "docs", "Properties");
+    await expect(page.getByRole("dialog", { name: "docs" }).getByText("1 item")).toBeVisible();
+  });
+});
+
+test("a real touch press and hold keeps the menu open after the finger lifts", async ({ page, server, browserName }) => {
+  test.skip(browserName !== "chromium", "touch is driven through the Chromium DevTools protocol");
+  await openFiles(page, server);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  const box = await rowOf(page, "photo.bin").locator(".sa-file-name").boundingBox();
+  const point = [{ x: box.x + 30, y: box.y + box.height / 2 }];
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: point });
+  await page.waitForTimeout(800);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await page.waitForTimeout(300);
+  await expect(menu(page)).toBeVisible();
+  await expect(menu(page).getByRole("menuitem", { name: "Rename" })).toBeVisible();
+});

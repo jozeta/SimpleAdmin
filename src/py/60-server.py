@@ -606,6 +606,10 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/api/files/mkdir"): self._api_files_mkdir,
             ("POST", "/api/files/rename"): self._api_files_rename,
             ("POST", "/api/files/delete"): self._api_files_delete,
+            ("POST", "/api/files/new"): self._api_files_new,
+            ("POST", "/api/files/move"): self._api_files_move,
+            ("POST", "/api/files/copy"): self._api_files_copy,
+            ("GET", "/api/files/info"): self._api_files_info,
             ("POST", "/api/keepalive"): self._api_keepalive,
             ("POST", "/api/stop"): self._api_stop,
             ("GET", "/ws/stats"): self._ws_stats,
@@ -818,6 +822,35 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body_fields("path")
         if self._files_call(self.server.files.delete, body["path"]) is not _FAILED:
             self._respond(204)
+
+    def _api_files_new(self, token):
+        body = self._body_fields("path", "name")
+        if self._files_call(self.server.files.new_file, body["path"], body["name"]) \
+                is not _FAILED:
+            self._respond(201)
+
+    def _move_or_copy_fields(self):
+        body = self._body_fields("from", "to")
+        if body.get("name") is not None and not isinstance(body.get("name"), str):
+            raise _BadRequest(400, "bad_request", "Send name as text, or leave it out.")
+        return body["from"], body["to"], body.get("name") or None
+
+    def _api_files_move(self, token):
+        src, to, name = self._move_or_copy_fields()
+        if self._files_call(self.server.files.move, src, to, name) is not _FAILED:
+            self._respond(204)
+
+    def _api_files_copy(self, token):
+        src, to, name = self._move_or_copy_fields()
+        # each file copied counts as activity, so a long copy isn't cut off by the idle timeout
+        if self._files_call(self.server.files.copy, src, to, name,
+                            self.server.idle.touch) is not _FAILED:
+            self._respond(201)
+
+    def _api_files_info(self, token):
+        result = self._files_call(self.server.files.info, self._query().get("path", ""))
+        if result is not _FAILED:
+            self._json(200, result)
 
     def _api_files_upload(self, token):
         query = self._query()

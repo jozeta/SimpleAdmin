@@ -9,7 +9,7 @@ export default [
       sourceType: "module",
       globals: {
         window: "readonly", document: "readonly", fetch: "readonly", WebSocket: "readonly",
-        URLSearchParams: "readonly", XMLHttpRequest: "readonly", TextEncoder: "readonly", localStorage: "readonly",
+        URLSearchParams: "readonly", XMLHttpRequest: "readonly", TextEncoder: "readonly", localStorage: "readonly", MouseEvent: "readonly", Element: "readonly",
         location: "readonly", console: "readonly", setTimeout: "readonly", clearTimeout: "readonly",
         setInterval: "readonly", clearInterval: "readonly", requestAnimationFrame: "readonly",
         cancelAnimationFrame: "readonly", matchMedia: "readonly", performance: "readonly",
