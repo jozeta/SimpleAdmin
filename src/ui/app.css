@@ -52,6 +52,12 @@ body { min-height: 100dvh; }
 .sa-i-edit { --sa-icon: url("vendor/lada-glass/2.6.0/icons/edit.svg"); }
 .sa-i-shield { --sa-icon: url("vendor/lada-glass/2.6.0/icons/shield.svg"); }
 .sa-i-refresh { --sa-icon: url("vendor/lada-glass/2.6.0/icons/refresh.svg"); }
+.sa-i-image { --sa-icon: url("icons/image.svg"); }
+.sa-i-video { --sa-icon: url("icons/video.svg"); }
+.sa-i-audio { --sa-icon: url("icons/audio.svg"); }
+.sa-i-code { --sa-icon: url("icons/code.svg"); }
+.sa-i-text { --sa-icon: url("icons/text.svg"); }
+.sa-i-sheet { --sa-icon: url("icons/sheet.svg"); }
 
 /* ---- per-metric accents: a data-accent on a card re-resolves the accent there ---------------- */
 .sa-metric { --lg-accent: var(--lg-accent-d); --lg-accent-2: var(--lg-accent-2-d); }
@@ -353,6 +359,12 @@ body { min-height: 100dvh; }
 .sa-files-card { padding: 0; overflow: hidden; }
 .sa-files { list-style: none; margin: 0; padding: 0; }
 .sa-file { display: flex; align-items: center; min-width: 0; }
+/* Rows are shaded a little darker than the card, folders more than files, in both themes. */
+.sa-file { background-color: var(--sa-row-file); }
+.sa-file[data-type="dir"] { background-color: var(--sa-row-dir); }
+.sa-files-page { --sa-row-file: rgba(0, 0, 0, .10); --sa-row-dir: rgba(0, 0, 0, .22); }
+@media (prefers-color-scheme: light) { .sa-files-page { --sa-row-file: rgba(0, 0, 0, .03); --sa-row-dir: rgba(0, 0, 0, .07); } }
+.sa-files-tools { display: flex; justify-content: flex-end; margin: 0 0 var(--lg-space-xs); }
 .sa-file + .sa-file { box-shadow: inset 0 1px 0 var(--lg-line); }
 .sa-file-name { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--lg-space-s); font: inherit; color: var(--lg-text);
                 background: none; border: 0; padding: var(--lg-space-xs) var(--lg-space-m); min-height: var(--lg-touch); text-align: left; cursor: pointer; }
