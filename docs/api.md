@@ -92,7 +92,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/users/<name>/password` `{password}` | as above | `204` |
 | `POST /api/users/<name>/lock` `{locked, end_sessions}` | as above | `204`, or `200 {warning}` when the change worked only in part (see "Lock and unlock") |
 | `POST /api/users/<name>/delete` `{keep_home}` | as above | `204` |
-| `GET /api/files?path=` | session; `files` on | `{path, fold_case, entries:[{name, type, size, mtime}]}` (see "Files") |
+| `GET /api/files?path=` | session; `files` on | `{path, root_name, fold_case, entries:[{name, type, size, mtime}]}` (see "Files") |
 | `GET /api/files/download?path=` | as above | `200` the file's bytes, `application/octet-stream`, `Content-Disposition: attachment` |
 | `POST /api/files/upload?path=&name=&overwrite=1` raw body | session + origin + header; `files` on | `201`; `409 exists` without `overwrite=1`; `409 is_folder`; `507 no_space`; `411 length_required` |
 | `POST /api/files/mkdir` `{path, name}` | as above | `201`; `409 exists` |
@@ -255,7 +255,8 @@ its target). Names (`name`) are one part: not `.` or `..`, no `/` or NUL, at mos
 otherwise `400 bad_name`. A missing entry gives `404 not_found`; no permission gives
 `403 permission_denied` with what couldn't be done.
 
-`fold_case` is `true` when the disk treats names that differ only in case as one (macOS by
+`root_name` is the root's own name for display: `/` for the whole disk on macOS and Linux, the
+drive (`C:`) on Windows, otherwise the root folder's last part; never its full path. `fold_case` is `true` when the disk treats names that differ only in case as one (macOS by
 default), so a client can spot a clash before uploading. `entries` lists folders first, then by name (case-insensitive); `type` is `dir`, `file`, `link` or
 `other`, `size` is bytes (0 except for files), `mtime` Unix seconds. `path` in the answer is the
 folder's real path relative to the root (a link inside the root is resolved).

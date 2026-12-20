@@ -246,8 +246,13 @@ class FileArea:
         finally:
             os.close(dfd)
         entries.sort(key=lambda e: (e["type"] != "dir", e["name"].lower(), e["name"]))
-        return {"path": self.rel(folder), "entries": entries,
+        return {"path": self.rel(folder), "entries": entries, "root_name": self.root_name(),
                 "fold_case": _folds_case(dfd_path=folder)}
+
+    def root_name(self):
+        """The root's own name for the path bar ("/" for the whole disk): never its full
+        path, so nothing absolute reaches the browser."""
+        return os.path.basename(self.root.rstrip(os.sep)) or os.sep
 
     def open_download(self, rel):
         """(binary file object, size, name) of a regular file inside the root."""

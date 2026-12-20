@@ -111,7 +111,7 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
 | `PORT` | `8443` | The port to listen on (1–65535) |
 | `BIND` | `"0.0.0.0"` | The address to listen on |
 | `HTTPS` | `true` | Serve over HTTPS with a self-signed certificate made on first run. If it can't make one, it refuses to start rather than falling back to HTTP. |
-| `FILE_ROOT` | macOS/Linux: your home folder; Windows: `%SystemDrive%\` (normally `C:\`) | Where the file browser starts; it can't go above this folder. Empty = your home folder |
+| `FILE_ROOT` | macOS/Linux: `/` (the whole disk); Windows: `%SystemDrive%\` (normally `C:\`) | Where the file browser starts; it can't go above this folder. `"~"` or empty = your home folder |
 | `IDLE_TIMEOUT_MINUTES` | `30` | Stop after this long with no activity; `0` means never |
 | `ALLOWED_NETWORKS` | `["private"]` | Who may connect: `private` means this machine and private LAN addresses; or list CIDRs |
 | `SHELL` | `""` | The terminal's shell; empty means your login shell, or PowerShell on Windows |
@@ -128,7 +128,7 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
   elevated and explains when an action needs it.
 - **Reach it through the Windows firewall:** run it as administrator. It then adds a temporary
   firewall rule for its port and removes it when it stops.
-- **Work with files:** open **Files**. It shows `FILE_ROOT` (your home folder on macOS and Linux, the `C:` drive on Windows, unless set) and
+- **Work with files:** open **Files**. It shows `FILE_ROOT` (the whole disk, `/` on macOS and Linux and `C:` on Windows, unless set) and
   can't go above it; links that point outside it are shown but can't be opened. Hidden files (names
   starting with a dot) appear only when **Show hidden files** is ticked; the browser remembers it. Click a folder to
   open it and the path at the top to go back. **Upload** takes several files at once, or drop files

@@ -93,6 +93,10 @@ class ListingTests(Tree):
         text = repr(self.area.listing("docs"))
         self.assertNotIn(self.root, text)
 
+    def test_root_name_is_the_roots_own_name_only(self):
+        self.assertEqual(self.area.listing("docs")["root_name"], "root")
+        self.assertEqual(sa.FileArea("/").listing("")["root_name"], "/")
+
 
 class DownloadTests(Tree):
     def test_download_opens_the_file(self):
