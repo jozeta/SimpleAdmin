@@ -398,3 +398,24 @@ class ScopedReviewTests(Tree):
         with mock.patch.object(os, "listdir", side_effect=lambda p: sorted(real(p))):
             self.refused(self.area.delete, "proj", codes=("too_deep",))  # "a" comes first
         self.assertTrue(os.path.exists(os.path.join(proj, "a", "keep.txt")))
+
+
+class ThirdReviewTests(Tree):
+    def test_listing_says_whether_the_disk_ignores_case(self):
+        self.assertIs(self.area.listing("")["fold_case"], case_insensitive(self.root))
+
+    def test_a_swap_during_the_depth_walk_is_a_change(self):
+        import errno
+        for code in (errno.ELOOP, errno.ENOTDIR):
+            err = sa.files_os_error(OSError(code, "x"))
+            self.assertEqual((err.status, err.code), (409, "changed"))
+
+    def test_zero_links_alone_is_not_refused(self):
+        from unittest import mock
+        real = os.fstat
+
+        def no_links(fd):
+            st = real(fd)
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, 0) + tuple(st)[4:])
+        with mock.patch.object(os, "fstat", side_effect=no_links):
+            self.assertIn("docs", [e["name"] for e in self.area.listing("")["entries"]])

@@ -390,13 +390,14 @@ export function mountFiles(page, { editor = true } = {}) {
   }
 
   // What is already called name in folder, as far as the open listing knows (null if nothing).
-  // Case and Unicode form are ignored, because macOS disks ignore them: on a disk that doesn't,
-  // a "Replace" answer just adds the file beside the other one.
+  // On a disk that ignores case (the listing's fold_case, as macOS disks by default), names
+  // that differ only in case or Unicode form are the same entry.
   const fold = (s) => String(s).normalize("NFC").toLowerCase();
   function listed(folder, name) {
     if (!data || data.path !== folder || !Array.isArray(data.entries)) return null;
-    return data.entries.find((en) => en.name === name)
-      || data.entries.find((en) => fold(en.name) === fold(name)) || null;
+    const exact = data.entries.find((en) => en.name === name);
+    if (exact || data.fold_case !== true) return exact || null;
+    return data.entries.find((en) => fold(en.name) === fold(name)) || null;
   }
 
   async function uploadOne(file, folder, overwrite = false) {

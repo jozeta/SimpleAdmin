@@ -263,12 +263,18 @@ test("a file with mixed line endings says so and is saved with LF", async ({ pag
   expect(fs.readFileSync(path.join(ROOT, "mixed.txt"), "utf8")).toBe("a!\nb\nc\n");
 });
 
-test("a name that differs only in case asks before sending", async ({ page, server }) => {
+test("a name that differs only in case: asked where the disk ignores case, else a new file", async ({ page, server }) => {
   await openFiles(page, server);
+  const folds = await page.evaluate(async () => (await (await fetch("/api/files?path=")).json()).fold_case);
   const sent = [];
   page.on("request", (r) => { if (r.url().includes("/api/files/upload")) sent.push(r.url()); });
   await page.locator('.sa-files-page input[type="file"]').setInputFiles([{ name: "PHOTO.BIN", mimeType: "application/octet-stream", buffer: Buffer.from([9]) }]);
-  await expect(page.getByRole("heading", { name: "Replace photo.bin?" })).toBeVisible();
-  await page.getByRole("button", { name: "Skip" }).click();
-  expect(sent).toEqual([]);
+  if (folds) {
+    await expect(page.getByRole("heading", { name: "Replace photo.bin?" })).toBeVisible();
+    await page.getByRole("button", { name: "Skip" }).click();
+    expect(sent).toEqual([]);
+  } else {
+    await expect(rowOf(page, "PHOTO.BIN")).toBeVisible();
+    expect([...fs.readFileSync(path.join(ROOT, "photo.bin"))]).toEqual([0, 1, 2, 3]);
+  }
 });

@@ -49,7 +49,9 @@ def files_os_error(exc):
              errno.ENOSPC: (507, "no_space", "There isn't enough free space."),
              errno.EDQUOT: (507, "no_space", "The disk quota is used up."),
              errno.ENAMETOOLONG: (400, "bad_name", "That name or path is too long."),
-             errno.EXDEV: (400, "bad_path", "That can't be moved across disks.")}
+             errno.EXDEV: (400, "bad_path", "That can't be moved across disks."),
+             errno.ELOOP: (409, "changed", "It changed while this was being done."),
+             errno.ENOTDIR: (409, "changed", "It changed while this was being done.")}
     if exc.errno in known:
         return FilesError(*known[exc.errno])
     return FilesError(500, "io_error", "The system refused: %s." % os.strerror(exc.errno or 5))
@@ -145,7 +147,8 @@ class FileArea:
         # The kernel's answer is already canonical: resolving it again would walk the live tree.
         # Something removed meanwhile (Linux then adds " (deleted)" to the path) has no links
         # left; a name that merely ends in " (deleted)" is an ordinary name.
-        if os.fstat(fd).st_nlink == 0 or not self._within(where):
+        gone = where.endswith(" (deleted)") and os.fstat(fd).st_nlink == 0
+        if gone or not self._within(where):
             os.close(fd)
             raise self._outside()
         return fd
@@ -233,7 +236,8 @@ class FileArea:
         finally:
             os.close(dfd)
         entries.sort(key=lambda e: (e["type"] != "dir", e["name"].lower(), e["name"]))
-        return {"path": self.rel(folder), "entries": entries}
+        return {"path": self.rel(folder), "entries": entries,
+                "fold_case": _folds_case(dfd_path=folder)}
 
     def open_download(self, rel):
         """(binary file object, size, name) of a regular file inside the root."""
@@ -458,6 +462,20 @@ def _lexists_at(dfd, name):
         return False
 
 
+def _folds_case(dfd_path):
+    """Whether the disk holding dfd_path treats names that differ only in case as one (macOS
+    APFS and HFS+ by default): the same folder under its name with the case swapped."""
+    parent, last = os.path.split(dfd_path)
+    other = last.swapcase()
+    if not last or other == last:
+        return _folds_case(parent) if parent and parent != dfd_path else False
+    try:
+        a, b = os.stat(dfd_path), os.stat(os.path.join(parent, other))
+    except OSError:
+        return False
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+
 def _check_depth(dfd, name, depth=0):
     """FilesError too_deep if the folder name in dfd nests deeper than MAX_DELETE_DEPTH."""
     st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
@@ -469,7 +487,9 @@ def _check_depth(dfd, name, depth=0):
                          % MAX_DELETE_DEPTH)
     cfd = os.open(name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=dfd)
     try:
-        for child in os.listdir(cfd):
+        with os.scandir(cfd) as found:  # the entry type mostly comes from the listing itself
+            folders = [e.name for e in found if e.is_dir(follow_symlinks=False)]
+        for child in folders:
             _check_depth(cfd, child, depth + 1)
     finally:
         os.close(cfd)
