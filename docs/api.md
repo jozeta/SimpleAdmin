@@ -265,12 +265,33 @@ a temporary `.sa-<hex>.tmp` in the same folder (created with `O_EXCL | O_NOFOLLO
 put in place: without `overwrite=1` with a hard link that fails if the name exists (no race),
 with it by an atomic rename. A replaced file keeps its permissions. Free space is checked first
 (`507 no_space`). A body that stops early (`400 cut_short`) or stalls for 30 s leaves nothing behind
-and closes the connection.
+and closes the connection. Each chunk received (and, for a download, each chunk sent) counts as
+activity for the idle timeout, and a download whose reader takes over 30 s for one chunk is cut off.
+The server answers an existing name (`409`) before reading the body, so a client should check the
+listing first: the web app asks "Replace?" before it sends anything.
+
+Replacing a file (an upload with `overwrite=1`, or a save) keeps its permission bits but never
+setuid, setgid or sticky; running as root it also keeps the owner and group. A file the server's
+account can't write (such as one made read-only) is refused with `403 permission_denied`, even when
+the folder is writable (root is not refused). Hard links to the old file keep the old content (the
+name gets a new file); ACLs and extended attributes are not carried over. Rename refuses a name that
+exists unless it is the same entry (a change of case on a case-insensitive disk). Where the disk
+can't make hard links (exFAT, some network shares) the "don't replace" check and the rename are a
+check followed by the act, so an entry created in between by someone else can be replaced; it stays
+inside the same folder. A download or text read refuses anything that isn't a regular file before
+opening it (opening some devices already does something). Deleting a folder stops at 64 levels deep
+(`400 too_deep`). An operating-system error that isn't one of the above answers with a JSON error
+(`409 not_empty`, `403 read_only`, `507 no_space`, else `500 io_error`), never a closed connection.
+
+Names are UTF-8. On Linux a name that isn't valid UTF-8 is listed, and downloads with its bytes
+kept in `filename*`, but the web app can't send it back in a path, so it can't be opened, renamed or
+deleted from the web app.
 
 Text (the editor): UTF-8 without NUL, at most 1 MiB (`MAX_TEXT_BYTES`). `mtime_ns` is a string of
 digits, so a browser keeps every digit (as a JSON number it would round above 2^53). Saving sends
 `expect` `{mtime_ns, size}` from the last read or save; if the file on disk differs the answer is
-`409 changed` and nothing is written. `expect: null` saves anyway (a new file, or "Overwrite").
+`409 changed` and nothing is written. The web app shows a file with CRLF line endings with LF and
+saves it with CRLF again. `expect: null` saves anyway (a new file, or "Overwrite").
 Saving keeps the file's permissions, writes the target of a link inside the root (the link stays),
 and replaces the file atomically. The save body may be up to `6 × 1 MiB + 64 KiB` (worst-case JSON
 escaping) and has 60 s to arrive; other JSON bodies stay at 64 KiB and 15 s.

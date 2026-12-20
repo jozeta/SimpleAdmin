@@ -130,14 +130,16 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
 - **Work with files:** open **Files**. It shows `FILE_ROOT` (your home folder unless set) and
   can't go above it; links that point outside it are shown but can't be opened. Click a folder to
   open it and the path at the top to go back. **Upload** takes several files at once, or drop files
-  onto the list; each shows its progress, and a file that is already there is replaced only after
-  you say so. The menu button (☰) at the end of a row offers Download, Edit, Rename and Delete;
+  onto the list; each shows its progress and a Cancel button, and a file that is already there
+  is replaced only after you say so. The menu button (☰) at the end of a row offers Download, Edit, Rename and Delete;
   deleting a folder deletes everything in it, after a confirmation that says so. Times use a
   24-hour clock.
   - *Edit a text file:* click it (files up to 1 MB). **Save** or Ctrl/Cmd+S saves; closing with
     unsaved changes, also with Esc, asks first. If the file changed on disk since you opened it,
     you choose **Overwrite**, **Reload** (losing your changes) or **Cancel**. A file that isn't
-    UTF-8 text offers a download instead.
+    UTF-8 text offers a download instead. Windows line endings (CRLF) are kept. A file that is
+    write-protected can't be saved over, unless SimpleAdmin runs as root; running as root, a saved
+    file keeps its owner and group.
   - Turn the section off with `FEATURES["files"] = False`, or only the editor with
     `FEATURES["editor"] = False`.
 - **Check this computer's protections:** open **Security**. Each card says **On**, **Needs

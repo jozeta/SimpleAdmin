@@ -738,6 +738,12 @@ class Handler(BaseHTTPRequestHandler):
         except FilesError as exc:
             self._error(exc.status, exc.code, str(exc))
             return _FAILED
+        except OSError as exc:
+            if self._responded:
+                raise
+            err = files_os_error(exc)
+            self._error(err.status, err.code, str(err))
+            return _FAILED
 
     def _body_fields(self, *names, **read):
         body = self._read_json(**read)
@@ -767,12 +773,22 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self._responded = True
             left = size
+            key = self.server.conn_key()
+            watchdog = self.server.watchdog
             while left > 0:
                 chunk = f.read(min(left, CHUNK))
                 if not chunk:  # the file shrank while sending: the length can't be kept
                     self.close_connection = True
                     break
-                self.wfile.write(chunk)
+                # A reader that takes UPLOAD_STALL_S over one chunk is cut off; progress counts
+                # as activity (see the upload).
+                self.server.idle.touch()
+                watchdog.disarm(key)
+                watchdog.arm(key, self.connection, UPLOAD_STALL_S)
+                try:
+                    self.wfile.write(chunk)
+                finally:
+                    watchdog.disarm(key)
                 left -= len(chunk)
 
     def _api_files_text(self, token):
@@ -817,7 +833,9 @@ class Handler(BaseHTTPRequestHandler):
         watchdog = self.server.watchdog
 
         def read(n):
-            # A stall of UPLOAD_STALL_S cuts the connection; steady progress never does.
+            # A stall of UPLOAD_STALL_S cuts the connection; steady progress never does, and
+            # counts as activity, so a long upload isn't stopped by the idle timeout.
+            self.server.idle.touch()
             watchdog.disarm(key)
             watchdog.arm(key, self.connection, UPLOAD_STALL_S)
             try:

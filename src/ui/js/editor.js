@@ -1,7 +1,8 @@
 // The text editor, opened from Files over the page: UTF-8 text files up to 1 MB, with line
 // numbers, Save (also Ctrl/Cmd+S) and a check that the file didn't change on disk since it was
 // opened (docs/api.md, "Files": GET/POST /api/files/text with expect {mtime_ns, size}).
-//   openEditor({path, name, trigger, onSaved})
+//   openEditor({path, name, trigger, onSaved}) -> {destroy()}   destroy removes it at once
+// A file with CRLF line endings is shown with LF (as a textarea does anyway) and saved with CRLF.
 // Closing with unsaved changes asks first, also for Esc. The text only ever goes into a textarea.
 import { ApiError, filesApi } from "./api.js";
 import { h, icon, state } from "./dom.js";
@@ -19,6 +20,9 @@ export function openEditor({ path, name, trigger, onSaved }) {
   let expect = null;     // {mtime_ns, size} of what is on disk, from the last open or save
   let saved = "";        // the text as last opened or saved
   let saving = false;
+  let crlf = false;      // the file used CRLF line endings: save it that way again
+  let gone = false;
+  const boxes = new Set();  // the open questions, removed with the editor
 
   const status = h("span", { class: "sa-ed-status lg-muted lg-small", attrs: { "aria-live": "polite" } });
   const save = h("button", { class: "lg-btn lg-btn-primary", attrs: { type: "button", disabled: true } }, [h("span", { text: "Save" })]);
@@ -78,7 +82,10 @@ export function openEditor({ path, name, trigger, onSaved }) {
   });
 
   document.body.append(dialog);
-  LadaGlass.overlay.open(dialog, { trigger: trigger || document.activeElement, modal: true, onClose: () => dialog.remove() });
+  LadaGlass.overlay.open(dialog, { trigger: trigger || document.activeElement, modal: true, onClose: () => {
+    gone = true;
+    dialog.remove();
+  } });
   closeBtn.focus();
   load();
 
@@ -94,13 +101,14 @@ export function openEditor({ path, name, trigger, onSaved }) {
         kind: "error",
         title: cannot ? "This file can't be edited here" : "Couldn't open the file",
         text: describe(err),
-        actions: cannot ? [download] : [],
+        actions: cannot ? [download] : [retryButton()],
       }));
       return;
     }
     expect = { mtime_ns: file.mtime_ns, size: file.size };
-    saved = file.text;
+    crlf = file.text.includes("\r\n");
     area.value = file.text;
+    saved = area.value;  // as the textarea holds it (line breaks as \n)
     body.replaceChildren(h("div", { class: "sa-ed-frame" }, [gutter, area]));
     numbers();
     refresh();
@@ -115,7 +123,7 @@ export function openEditor({ path, name, trigger, onSaved }) {
     refresh();
     const text = area.value;
     try {
-      const result = await filesApi.save(path, text, expected);
+      const result = await filesApi.save(path, crlf ? text.replace(/\n/g, "\r\n") : text, expected);
       expect = { mtime_ns: result.mtime_ns, size: result.size };
       saved = text;
       toast(`${name} saved`, { type: "ok" });
@@ -152,16 +160,24 @@ export function openEditor({ path, name, trigger, onSaved }) {
         h("div", { class: "lg-modal-actions" }, buttons),
       ]);
       document.body.append(box);
+      boxes.add(box);
       LadaGlass.overlay.open(box, {
         trigger: document.activeElement,
         modal: true,
         onClose: () => {
+          boxes.delete(box);
           box.remove();
           resolve(answer);
         },
       });
       buttons[0].focus();
     });
+  }
+
+  function retryButton() {
+    const retry = h("button", { class: "lg-btn", text: "Try again", attrs: { type: "button" } });
+    retry.addEventListener("click", () => load());
+    return retry;
   }
 
   async function changedOnDisk() {
@@ -187,4 +203,14 @@ export function openEditor({ path, name, trigger, onSaved }) {
     }
     LadaGlass.overlay.close(dialog, "");
   }
+
+  return {
+    destroy() {
+      if (gone) return;
+      gone = true;
+      for (const box of boxes) box.remove();
+      boxes.clear();
+      dialog.remove();
+    },
+  };
 }

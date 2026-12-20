@@ -195,3 +195,55 @@ test.describe("editor turned off", () => {
     await expect(dialog.getByRole("button", { name: "Edit" })).toHaveCount(0);
   });
 });
+
+test("a CRLF file opens clean and keeps its line endings", async ({ page, server }) => {
+  fs.writeFileSync(path.join(ROOT, "win.txt"), "a\r\nb\r\n");
+  await openFiles(page, server);
+  await rowOf(page, "win.txt").locator(".sa-file-name").click();
+  const editor = page.locator("dialog.sa-editor");
+  const text = editor.locator("textarea");
+  await expect(text).toHaveValue("a\nb\n");
+  await expect(editor.getByRole("button", { name: "Save" })).toBeDisabled();
+  await text.press("End");
+  await text.type("!");
+  await editor.getByRole("button", { name: "Save" }).click();
+  await expect(editor.locator(".sa-ed-status")).toHaveText("Saved");
+  expect(fs.readFileSync(path.join(ROOT, "win.txt"), "utf8")).toBe("a!\r\nb\r\n");
+  await editor.getByRole("button", { name: "Close win.txt" }).click();
+  await expect(editor).toHaveCount(0);
+});
+
+test("an upload over an existing name asks before sending anything", async ({ page, server }) => {
+  await openFiles(page, server);
+  const sent = [];
+  page.on("request", (r) => { if (r.url().includes("/api/files/upload")) sent.push(r.url()); });
+  await page.locator('.sa-files-page input[type="file"]').setInputFiles([{ name: "photo.bin", mimeType: "application/octet-stream", buffer: Buffer.from([9]) }]);
+  await expect(page.getByRole("heading", { name: "Replace photo.bin?" })).toBeVisible();
+  expect(sent).toEqual([]);
+  await page.getByRole("button", { name: "Skip" }).click();
+  await expect(page.getByRole("heading", { name: "Replace photo.bin?" })).toHaveCount(0);
+  expect(sent).toEqual([]);
+  expect([...fs.readFileSync(path.join(ROOT, "photo.bin"))]).toEqual([0, 1, 2, 3]);
+});
+
+test("the editor closes when the session ends", async ({ page, server }) => {
+  await openFiles(page, server);
+  await rowOf(page, HOSTILE).locator(".sa-file-name").click();
+  await expect(page.locator("dialog.sa-editor textarea")).toHaveValue("x");
+  await page.evaluate(() => fetch("/api/logout", { method: "POST", headers: { "X-SimpleAdmin": "1" } }));
+  // The ended session (the stats stream closes) takes the app back to the login screen.
+  await expect(page.getByLabel("Password")).toBeVisible();
+  await expect(page.locator("dialog.sa-editor")).toHaveCount(0);
+});
+
+test("an editor that couldn't open the file offers Try again", async ({ page, server }) => {
+  await openFiles(page, server);
+  let fail = true;
+  await page.route("**/api/files/text?*", (route) => (fail ? route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"internal","message":"Boom."}' }) : route.continue()));
+  await rowOf(page, HOSTILE).locator(".sa-file-name").click();
+  const editor = page.locator("dialog.sa-editor");
+  await expect(editor.getByText("Couldn't open the file")).toBeVisible();
+  fail = false;
+  await editor.getByRole("button", { name: "Try again" }).click();
+  await expect(editor.locator("textarea")).toHaveValue("x");
+});

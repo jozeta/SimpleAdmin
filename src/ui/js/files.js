@@ -27,6 +27,7 @@ export function mountFiles(page, { editor = true } = {}) {
   let destroyed = false;
   let loadSeq = 0;
   const overlays = new Set();
+  const editors = new Set();  // open editors, removed with the view (logout, idle timeout)
 
   // ---- page frame -----------------------------------------------------------------------------
   const picker = h("input", { class: "lg-sr-only", attrs: { type: "file", multiple: true, tabindex: "-1", "aria-hidden": "true" } });
@@ -323,7 +324,7 @@ export function mountFiles(page, { editor = true } = {}) {
   }
 
   function edit(e, trigger) {
-    openEditor({ path: join(path, e.name), name: e.name, trigger, onSaved: () => load(path, { quiet: true }) });
+    editors.add(openEditor({ path: join(path, e.name), name: e.name, trigger, onSaved: () => load(path, { quiet: true }) }));
   }
 
   // The actions for one entry, as a small dialog of full-width buttons (works the same on touch).
@@ -388,19 +389,43 @@ export function mountFiles(page, { editor = true } = {}) {
     load(path, { quiet: true });
   }
 
+  // What is already called name in folder, as far as the open listing knows (null if nothing).
+  function listed(folder, name) {
+    if (!data || data.path !== folder || !Array.isArray(data.entries)) return null;
+    return data.entries.find((en) => en.name === name) || null;
+  }
+
   async function uploadOne(file, folder, overwrite = false) {
+    // Ask before sending: the server refuses an existing name before reading the body, and a
+    // browser still sending a large file may then see only a reset connection, not the answer.
+    const there = overwrite ? null : listed(folder, file.name);
+    if (there && there.type === "dir") {
+      toast(`Couldn't upload ${file.name}`, { type: "bad", description: "A folder with that name is already there." });
+      return "failed";
+    }
+    if (there) {
+      if (!(await confirmReplace(file.name))) return "skipped";
+      overwrite = true;
+    }
     const bar = h("progress", { attrs: { max: "100", value: "0", "aria-label": `Uploading ${file.name}` } });
+    const pct = h("span", { class: "sa-upload-pct lg-small", text: "0 %" });
+    const cancel = h("button", { class: "lg-btn lg-btn-ghost sa-upload-cancel", attrs: { type: "button", "aria-label": `Cancel upload of ${file.name}` } }, [icon("x")]);
     const item = h("div", { class: "lg-card sa-upload" }, [
       h("span", { class: "sa-upload-name", text: file.name }),
-      h("span", { class: "lg-muted lg-small", text: bytes(file.size) }),
+      h("span", { class: "sa-upload-side" }, [h("span", { class: "lg-muted lg-small", text: bytes(file.size) }), pct, cancel]),
       bar,
     ]);
     uploadsHost.append(item);
-    const job = filesApi.upload(folder, file, { overwrite, onProgress: (f) => { bar.value = Math.round(f * 100); } });
+    const job = filesApi.upload(folder, file, { overwrite, onProgress: (f) => {
+      bar.value = Math.round(f * 100);
+      pct.textContent = `${Math.round(f * 100)} %`;
+    } });
+    cancel.addEventListener("click", () => job.abort());
     try {
       await job.promise;
       return "done";
     } catch (err) {
+      if (err instanceof ApiError && err.code === "aborted") return "skipped";
       if (err instanceof ApiError && err.code === "exists" && !overwrite) {
         item.remove();
         if (await confirmReplace(file.name)) return uploadOne(file, folder, true);
@@ -446,6 +471,8 @@ export function mountFiles(page, { editor = true } = {}) {
       queue.length = 0;
       for (const d of overlays) d.remove();
       overlays.clear();
+      for (const ed of editors) ed.destroy();
+      editors.clear();
     },
   };
 }

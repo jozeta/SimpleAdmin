@@ -12,6 +12,7 @@ import urllib.parse
 
 MAX_NAME_BYTES = 255
 MAX_TEXT_BYTES = 1024 * 1024  # the editor's limit
+MAX_DELETE_DEPTH = 64  # one open descriptor per level; macOS allows 256 per process
 CHUNK = 64 * 1024
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
@@ -39,6 +40,19 @@ class FilesError(Exception):
 
 def _not_found():
     return FilesError(404, "not_found", "There is no such file or folder.")
+
+
+def files_os_error(exc):
+    """A FilesError for an OSError a file operation raised; never names a path."""
+    known = {errno.ENOTEMPTY: (409, "not_empty", "The folder isn't empty."),
+             errno.EROFS: (403, "read_only", "That disk is read-only."),
+             errno.ENOSPC: (507, "no_space", "There isn't enough free space."),
+             errno.EDQUOT: (507, "no_space", "The disk quota is used up."),
+             errno.ENAMETOOLONG: (400, "bad_name", "That name or path is too long."),
+             errno.EXDEV: (400, "bad_path", "That can't be moved across disks.")}
+    if exc.errno in known:
+        return FilesError(*known[exc.errno])
+    return FilesError(500, "io_error", "The system refused: %s." % os.strerror(exc.errno or 5))
 
 
 def _denied(doing):
@@ -71,7 +85,7 @@ def attachment_header(name):
     """Content-Disposition for a download: an ASCII fallback plus the exact UTF-8 name."""
     fallback = "".join(ch if 32 <= ord(ch) < 127 and ch not in '"\\' else "_" for ch in name)
     return "attachment; filename=\"%s\"; filename*=UTF-8''%s" % (
-        fallback, urllib.parse.quote(name, safe=""))
+        fallback, urllib.parse.quote(name.encode("utf-8", "surrogateescape"), safe=""))
 
 
 class FileArea:
@@ -80,7 +94,18 @@ class FileArea:
     and the change can't send a write or delete outside the root."""
 
     def __init__(self, root):
-        self.root = os.path.realpath(os.fspath(root))
+        # The root as the system names it (fd_path), so a FILE_ROOT typed in another case or
+        # Unicode form on macOS compares equal to what descriptors report.
+        real = os.path.realpath(os.fspath(root))
+        try:
+            fd = os.open(real, os.O_RDONLY | _O_DIRECTORY)
+        except OSError:
+            self.root = real
+        else:
+            try:
+                self.root = fd_path(fd) or real
+            finally:
+                os.close(fd)
 
     # ---- resolving
 
@@ -117,7 +142,8 @@ class FileArea:
             os.close(fd)
             raise FilesError(500, "cannot_verify", "This system can't confirm where a file is "
                                                     "(no /proc), so Files is unavailable.")
-        if not self._within(os.path.realpath(where)):
+        # The kernel's answer is already canonical: resolving it again would walk the live tree.
+        if where.endswith(" (deleted)") or not self._within(where):
             os.close(fd)
             raise self._outside()
         return fd
@@ -146,11 +172,24 @@ class FileArea:
         return fd
 
     def _file_fd(self, real, doing):
+        """A descriptor of the regular file at real. Anything else (a device, a FIFO) is
+        refused before it is opened, because opening some devices already does something."""
+        try:
+            before = os.lstat(real)
+        except FileNotFoundError:
+            raise _not_found() from None
+        except PermissionError:
+            raise _denied(doing) from None
+        if stat.S_ISLNK(before.st_mode):
+            raise self._outside()  # real has every link resolved: this one appeared since
+        if not stat.S_ISREG(before.st_mode):
+            raise FilesError(400, "not_a_file", "Only files can be opened.")
         fd = self._open_real(real, os.O_RDONLY, doing)
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (before.st_dev,
+                                                                       before.st_ino):
             os.close(fd)
-            raise FilesError(400, "not_a_file", "Only files can be opened.")
+            raise FilesError(409, "changed", "The file changed while it was opened.")
         return fd, st
 
     # ---- reading
@@ -231,7 +270,8 @@ class FileArea:
         try:
             if not _lexists_at(dfd, name):
                 raise _not_found()
-            if new_name != name and _lexists_at(dfd, new_name):
+            if new_name != name and _lexists_at(dfd, new_name) and \
+                    not _same_entry(dfd, name, new_name):  # a case-only change on macOS
                 raise FilesError(409, "exists", "Something with that name is already there.")
             try:
                 os.rename(name, new_name, src_dir_fd=dfd, dst_dir_fd=dfd)
@@ -286,15 +326,19 @@ class FileArea:
             return
         os.unlink(tmp, dir_fd=dfd)
 
-    def _write_into(self, dfd, target, old_mode, write, overwrite):
-        """Writes a temp file with write(file), keeps old_mode, then places it at target."""
+    def _write_into(self, dfd, target, old, write, overwrite):
+        """Writes a temp file with write(file), then places it at target. old is the stat of
+        the regular file being replaced (or None): its permission bits are kept, never
+        setuid, setgid or sticky, and when running as root its owner and group too."""
         fd, tmp = self._temp_at(dfd)
         try:
             with os.fdopen(fd, "wb") as f:
                 write(f)
                 f.flush()
-                if old_mode is not None:
-                    os.fchmod(f.fileno(), old_mode)
+                if old is not None:
+                    if os.geteuid() == 0:  # before fchmod: a chown clears setuid anyway
+                        os.fchown(f.fileno(), old.st_uid, old.st_gid)
+                    os.fchmod(f.fileno(), stat.S_IMODE(old.st_mode) & 0o777)
                 os.fsync(f.fileno())
             self._place(dfd, tmp, target, overwrite)
         except BaseException:
@@ -317,6 +361,8 @@ class FileArea:
                                      "A folder with that name is already there.")
                 if not overwrite:
                     raise FilesError(409, "exists", "A file with that name is already there.")
+                if stat.S_ISREG(st.st_mode):
+                    _writable_or_refuse(dfd, name, "replace this file")
             if os.fstatvfs(dfd).f_bavail * os.fstatvfs(dfd).f_frsize < length:
                 raise FilesError(507, "no_space", "There isn't enough free space for this file.")
 
@@ -328,9 +374,8 @@ class FileArea:
                         raise FilesError(400, "cut_short", "The upload was cut short.")
                     f.write(chunk)
                     left -= len(chunk)
-            mode = stat.S_IMODE(st.st_mode) if st is not None and stat.S_ISREG(st.st_mode) \
-                else None
-            self._write_into(dfd, name, mode, write, overwrite)
+            old = st if st is not None and stat.S_ISREG(st.st_mode) else None
+            self._write_into(dfd, name, old, write, overwrite)
         finally:
             os.close(dfd)
 
@@ -375,18 +420,31 @@ class FileArea:
                 st = None
             if st is not None and not stat.S_ISREG(st.st_mode):
                 raise FilesError(400, "not_a_file", "Only files can be saved.")
+            if st is not None:
+                _writable_or_refuse(dfd, name, "change this file")
             if expect is not None:
                 if not isinstance(expect, dict) or st is None or \
                         str(expect.get("mtime_ns")) != str(st.st_mtime_ns) or \
                         expect.get("size") != st.st_size:
                     raise FilesError(409, "changed",
                                      "The file changed on disk since it was opened.")
-            mode = stat.S_IMODE(st.st_mode) if st is not None else None
-            self._write_into(dfd, name, mode, lambda f: f.write(data), True)
+            self._write_into(dfd, name, st, lambda f: f.write(data), True)
             after = os.stat(name, dir_fd=dfd, follow_symlinks=False)
         finally:
             os.close(dfd)
         return {"mtime_ns": str(after.st_mtime_ns), "size": after.st_size}
+
+
+def _same_entry(dfd, a, b):
+    sa_, sb = (os.stat(n, dir_fd=dfd, follow_symlinks=False) for n in (a, b))
+    return (sa_.st_dev, sa_.st_ino) == (sb.st_dev, sb.st_ino)
+
+
+def _writable_or_refuse(dfd, name, doing):
+    """The rename that replaces a file needs only the folder writable; honour the file's own
+    write protection too (root may write anything, as it could with any editor)."""
+    if os.geteuid() != 0 and not os.access(name, os.W_OK, dir_fd=dfd, follow_symlinks=False):
+        raise _denied(doing)
 
 
 def _lexists_at(dfd, name):
@@ -404,7 +462,7 @@ def _remove_at(dfd, name, depth=0):
     if not stat.S_ISDIR(st.st_mode):
         os.unlink(name, dir_fd=dfd)
         return
-    if depth > 256:
+    if depth >= MAX_DELETE_DEPTH:
         raise FilesError(400, "too_deep", "This folder is nested too deeply to delete here.")
     cfd = os.open(name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=dfd)
     try:

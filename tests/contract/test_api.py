@@ -485,6 +485,25 @@ class FilesTests(ContractCase):
         self.assertEqual(sorted(os.listdir(docs)), ["a.txt"])
         self.assertEqual(client.get(self.q("/api/files", path="")).status, 200)
 
+    def test_a_slow_upload_keeps_the_server_running(self):
+        # Idle timeout 2.4 s; the upload's steady progress over ~4 s counts as activity.
+        running, client = self.logged_in(FILE_ROOT=self.root, IDLE_TIMEOUT_MINUTES=0.04)
+        cookie = "; ".join("{}={}".format(*kv) for kv in client.cookies.items())
+        sock = raw_socket(running)
+        chunks = 8
+        sock.sendall((f"POST {self.q('/api/files/upload', path='docs', name='slow.bin')} "
+                      f"HTTP/1.1\r\nHost: {running.host}:{running.port}\r\n"
+                      f"Origin: {running.base_url}\r\nX-SimpleAdmin: 1\r\nCookie: {cookie}\r\n"
+                      f"Content-Length: {chunks * 65536}\r\n\r\n").encode())
+        for _ in range(chunks):
+            sock.sendall(b"y" * 65536)
+            time.sleep(0.5)
+        sock.settimeout(5)
+        self.assertIn(b" 201 ", sock.recv(4096))
+        sock.close()
+        self.assertEqual(os.path.getsize(os.path.join(self.root, "docs", "slow.bin")),
+                         chunks * 65536)
+
     def test_changes_need_origin_and_header(self):
         client = self.client()
         resp = client.post("/api/files/mkdir", {"path": "", "name": "x"}, xsa=False)

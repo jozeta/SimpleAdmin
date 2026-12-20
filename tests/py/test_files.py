@@ -291,3 +291,88 @@ class FailClosedTests(Tree):
         self.refused(self.area.mkdir, "docs", "x", codes=("cannot_verify",))
         self.refused(self.area.listing, "docs", codes=("cannot_verify",))
         self.assertFalse(os.path.exists(os.path.join(self.root, "docs", "x")))
+
+
+class ReviewTests(Tree):
+    def test_replacing_never_keeps_setuid_setgid_or_sticky(self):
+        target = os.path.join(self.root, "tool")
+        with open(target, "w") as f:
+            f.write("old")
+        os.chmod(target, 0o6755)
+        self.area.upload("", "tool", 3, reader(b"new"), True)
+        self.assertEqual(os.stat(target).st_mode & 0o7777, 0o755)
+        os.chmod(target, 0o4700)
+        self.area.write_text("tool", "text", None)
+        self.assertEqual(os.stat(target).st_mode & 0o7777, 0o700)
+
+    def test_something_not_a_regular_file_is_never_opened(self):
+        fifo = os.path.join(self.root, "pipe")
+        os.mkfifo(fifo)
+        from unittest import mock
+        with mock.patch.object(os, "open", wraps=os.open) as opened:
+            for fn in (self.area.open_download, self.area.read_text):
+                self.refused(fn, "pipe", codes=("not_a_file",))
+        self.assertFalse([c for c in opened.call_args_list
+                          if c.args and os.path.basename(str(c.args[0])) == "pipe"])
+
+    def test_deep_folders_stop_at_64_levels(self):
+        deep = os.path.join(self.root, "deep")
+        os.makedirs(os.path.join(deep, *(["d"] * 70)))
+        self.refused(self.area.delete, "deep", codes=("too_deep",))
+        shallow = os.path.join(self.root, "shallow")
+        os.makedirs(os.path.join(shallow, *(["d"] * 60)))
+        self.area.delete("shallow")
+        self.assertFalse(os.path.exists(shallow))
+
+    def test_system_errors_become_answers(self):
+        import errno
+        cases = {errno.ENOTEMPTY: (409, "not_empty"), errno.EROFS: (403, "read_only"),
+                 errno.ENOSPC: (507, "no_space"), errno.EIO: (500, "io_error")}
+        for code, (status, name) in cases.items():
+            err = sa.files_os_error(OSError(code, os.strerror(code), "/secret/path"))
+            self.assertEqual((err.status, err.code), (status, name))
+            self.assertNotIn("/secret", str(err))
+
+
+def case_insensitive(folder):
+    probe = os.path.join(folder, "CaseProbe")
+    open(probe, "w").close()
+    try:
+        return os.path.exists(os.path.join(folder, "caseprobe"))
+    finally:
+        os.unlink(probe)
+
+
+class CodeReviewTests(Tree):
+    def test_a_name_that_is_not_utf8_still_downloads(self):
+        header = sa.attachment_header("caf\udce9.txt")
+        self.assertIn("filename*=UTF-8''caf%E9.txt", header)
+
+    @unittest.skipIf(os.geteuid() == 0, "root may write anything")
+    def test_a_read_only_file_is_not_replaced(self):
+        target = os.path.join(self.root, "locked.txt")
+        with open(target, "w") as f:
+            f.write("keep")
+        os.chmod(target, 0o444)
+        self.refused(self.area.write_text, "locked.txt", "new", None,
+                     codes=("permission_denied",))
+        self.refused(self.area.upload, "", "locked.txt", 3, reader(b"new"), True,
+                     codes=("permission_denied",))
+        with open(target) as f:
+            self.assertEqual(f.read(), "keep")
+
+    def test_rename_that_changes_only_case(self):
+        if not case_insensitive(self.root):
+            self.skipTest("needs a case-insensitive disk")
+        open(os.path.join(self.root, "readme.txt"), "w").close()
+        self.area.rename("readme.txt", "README.txt")
+        self.assertIn("README.txt", os.listdir(self.root))
+
+    def test_root_spelled_in_another_case(self):
+        if not case_insensitive(self.root):
+            self.skipTest("needs a case-insensitive disk")
+        parent, last = os.path.split(self.root)
+        area = sa.FileArea(os.path.join(parent, last.swapcase()))
+        self.assertIn("docs", [e["name"] for e in area.listing("")["entries"]])
+        area.mkdir("docs", "made")
+        self.assertTrue(os.path.isdir(os.path.join(self.root, "docs", "made")))
