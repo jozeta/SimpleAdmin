@@ -10,6 +10,7 @@ import pwd
 import secrets
 import stat
 import sys
+import threading
 import time
 import urllib.parse
 
@@ -18,6 +19,9 @@ MAX_TEXT_BYTES = 1024 * 1024  # the editor's limit
 MAX_DELETE_DEPTH = 64  # one open descriptor per level; macOS allows 256 per process
 MAX_COUNT_ENTRIES = 100_000  # Properties stops counting a folder here...
 COUNT_SECONDS = 3.0  # ...or after this long, and says the count is partial
+MAX_COPY_ENTRIES = 100_000  # a bigger copy is refused (copy it in parts, or in the terminal)
+COPY_COUNT_SECONDS = 30.0  # counting what a copy holds takes at most this long
+_COPYING = threading.Lock()  # one copy at a time, so two can't both pass the free-space check
 CHUNK = 64 * 1024
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
@@ -101,6 +105,7 @@ class FileArea:
     and the change can't send a write or delete outside the root."""
 
     def __init__(self, root):
+        _raise_fd_limit()
         # The root as the system names it (fd_path), so a FILE_ROOT typed in another case or
         # Unicode form on macOS compares equal to what descriptors report.
         real = os.path.realpath(os.fspath(root))
@@ -424,12 +429,29 @@ class FileArea:
         return sfd, name, st
 
     def _into_itself(self, sfd, name, st, dfd):
-        """True when the folder name (in sfd) is the folder dfd or holds it."""
+        """True when the folder name (in sfd) is the folder dfd or holds it. By identity
+        (device and inode), walking up from dfd through "..", never by spelling: on a disk
+        that ignores case or Unicode form, "Docs" and "docs" are the same folder."""
         if not stat.S_ISDIR(st.st_mode):
             return False
-        src = os.path.join(fd_path(sfd) or "", name)
-        dst = fd_path(dfd) or ""
-        return dst == src or dst.startswith(src.rstrip(os.sep) + os.sep)
+        target = (st.st_dev, st.st_ino)
+        top = os.stat(self.root)
+        top = (top.st_dev, top.st_ino)
+        fd = os.dup(dfd)
+        try:
+            for _ in range(4096):
+                here = os.fstat(fd)
+                here = (here.st_dev, here.st_ino)
+                if here == target:
+                    return True
+                if here == top:
+                    return False
+                up = os.open("..", os.O_RDONLY | _O_DIRECTORY, dir_fd=fd)
+                os.close(fd)
+                fd = up
+            return True  # can't tell: refuse
+        finally:
+            os.close(fd)
 
     def move(self, rel, to, name, activity=None):
         """Moves the entry rel into the folder to, as name (default: its own). Never
@@ -444,10 +466,14 @@ class FileArea:
                     return
                 if self._into_itself(sfd, sname, st, dfd):
                     raise _into_itself()
-                if _lexists_at(dfd, name) and not (same and _same_entry(dfd, sname, name)):
+                case_only = same and _lexists_at(dfd, name) and _same_entry(dfd, sname, name)
+                if _lexists_at(dfd, name) and not case_only:
                     raise _exists()
                 try:
-                    os.rename(sname, name, src_dir_fd=sfd, dst_dir_fd=dfd)
+                    if case_only or stat.S_ISDIR(st.st_mode) or not _move_by_link(sfd, sname,
+                                                                                    dfd, name):
+                        # a folder (or a disk without hard links): a check, then the act
+                        os.rename(sname, name, src_dir_fd=sfd, dst_dir_fd=dfd)
                 except PermissionError:
                     raise _denied("move this") from None
                 except OSError as exc:
@@ -466,6 +492,15 @@ class FileArea:
         into the folder to, as name. Never replaces. Built under a temporary name and put in
         place at the end, so a failed copy leaves nothing behind."""
         activity = activity or (lambda: None)
+        if not _COPYING.acquire(blocking=False):
+            raise FilesError(409, "busy", "Another copy is still running. Try again when it "
+                                          "has finished.")
+        try:
+            self._copy(rel, to, name, activity)
+        finally:
+            _COPYING.release()
+
+    def _copy(self, rel, to, name, activity):
         sfd, sname, st = self._source(rel, "copy this")
         try:
             name = check_name(name or sname)
@@ -489,7 +524,12 @@ class FileArea:
                     return
                 if kind == stat.S_IFDIR:
                     _check_depth(sfd, sname)
-                    need = _tree_count(sfd, sname, None)[1]
+                    items, need, partial = _tree_count(
+                        sfd, sname, time.monotonic() + COPY_COUNT_SECONDS, MAX_COPY_ENTRIES)
+                    if partial:
+                        raise FilesError(400, "too_many", "This folder holds too much to copy "
+                                         "here (over %d items, or unreadable parts). Copy it in "
+                                         "parts, or use the terminal." % MAX_COPY_ENTRIES)
                 else:
                     need = st.st_size
                 vfs = os.fstatvfs(dfd)
@@ -511,15 +551,18 @@ class FileArea:
                 self._place(dfd, tmp, name, False)
                 return
             os.mkdir(tmp, 0o700, dir_fd=dfd)
-            _copy_tree(sfd, sname, dfd, tmp, activity, 0)
+            modes = []  # (names from tmp, mode): set only once everything is copied
+            _copy_tree(sfd, sname, dfd, tmp, activity, 0, modes, ())
+            for parts, mode in reversed(modes):  # deepest first
+                _chmod_at(dfd, (tmp,) + parts, mode)
             if _lexists_at(dfd, name):  # a check, then the act: rename would replace an
                 raise _exists()         # empty folder that appeared in between
             os.rename(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
         except PermissionError:
-            _remove_quietly(dfd, tmp)
+            _remove_own(dfd, tmp)
             raise _denied("copy into this folder") from None
         except BaseException:
-            _remove_quietly(dfd, tmp)
+            _remove_own(dfd, tmp)
             raise
 
     def info(self, rel):
@@ -542,7 +585,9 @@ class FileArea:
                 if self._within(real):
                     link_inside = self.rel(real)
                     try:
-                        st = os.stat(real)
+                        # real has every link resolved; lstat, so a link swapped in since
+                        # is described as itself, never followed outside
+                        st = os.lstat(real)
                     except OSError:
                         st = lst
             elif stat.S_ISDIR(lst.st_mode):
@@ -555,8 +600,10 @@ class FileArea:
             os.close(sfd)
 
     def _info_of(self, name, path, kind, st, link_inside, dfd, count_name):
+        hide = kind == "link" and link_inside is None  # not even the length of the target
         out = {"name": name, "path": path, "type": kind,
-               "size": st.st_size if kind != "dir" else 0, "items": None, "partial": False,
+               "size": st.st_size if kind != "dir" and not hide else 0,
+               "items": None, "partial": False,
                "mtime": st.st_mtime, "ctime": st.st_ctime,
                "created": getattr(st, "st_birthtime", None),
                "mode": stat.filemode(st.st_mode)[1:], "mode_octal": "%04o" % stat.S_IMODE(
@@ -565,7 +612,7 @@ class FileArea:
         if kind == "dir":
             deadline = time.monotonic() + COUNT_SECONDS
             if count_name is None:  # the top folder: count what dfd itself holds
-                items, size, partial = _tree_count_fd(dfd, deadline)
+                items, size, partial = _tree_count_fd(dfd, deadline, None)
             else:
                 items, size, partial = _tree_count(dfd, count_name, deadline)
             out.update(items=items, size=size, partial=partial)
@@ -749,10 +796,12 @@ def _copy_file_at(sfd, sname, dfd, dname):
         os.close(src)
 
 
-def _copy_tree(sfd, sname, dfd, dname, activity, depth):
+def _copy_tree(sfd, sname, dfd, dname, activity, depth, modes, parts):
     """Copies what the folder sname (in sfd) holds into the new, empty folder dname (in dfd),
     through descriptors opened without following links. Links are copied as links; devices,
-    FIFOs and sockets are skipped. The folders' permission bits are set last."""
+    FIFOs and sockets are skipped. Folders stay 0700 while copying (so a failure can always be
+    cleaned up); their own permission bits go into modes as (parts, mode), set by the caller
+    once everything is copied."""
     if depth >= MAX_DELETE_DEPTH:
         raise FilesError(400, "too_deep", "This folder is nested too deeply to copy here.")
     cfd = os.open(sname, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=sfd)
@@ -766,28 +815,31 @@ def _copy_tree(sfd, sname, dfd, dname, activity, depth):
                     os.symlink(os.readlink(child, dir_fd=cfd), child, dir_fd=tfd)
                 elif stat.S_ISDIR(st.st_mode):
                     os.mkdir(child, 0o700, dir_fd=tfd)
-                    _copy_tree(cfd, child, tfd, child, activity, depth + 1)
+                    _copy_tree(cfd, child, tfd, child, activity, depth + 1, modes,
+                               parts + (child,))
                 elif stat.S_ISREG(st.st_mode):
                     _copy_file_at(cfd, child, tfd, child)
                     activity()
-            os.fchmod(tfd, stat.S_IMODE(mode) & 0o777)
+            modes.append((parts, stat.S_IMODE(mode) & 0o777))
         finally:
             os.close(tfd)
     finally:
         os.close(cfd)
 
 
-def _tree_count(dfd, name, deadline):
+def _tree_count(dfd, name, deadline, limit=None):
     """(entries, bytes of regular files, partial) under the folder name in dfd, links not
-    followed. Stops at MAX_COUNT_ENTRIES or the deadline (None: no limit) with partial True."""
+    followed. Stops at limit entries (default MAX_COUNT_ENTRIES) or the deadline with partial
+    True."""
     cfd = os.open(name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=dfd)
     try:
-        return _tree_count_fd(cfd, deadline)
+        return _tree_count_fd(cfd, deadline, limit)
     finally:
         os.close(cfd)
 
 
-def _tree_count_fd(cfd, deadline, depth=0, seen=None):
+def _tree_count_fd(cfd, deadline, limit=None, depth=0, seen=None):
+    limit = MAX_COUNT_ENTRIES if limit is None else limit
     seen = seen if seen is not None else [0, 0]
     partial = False
     try:
@@ -795,7 +847,7 @@ def _tree_count_fd(cfd, deadline, depth=0, seen=None):
     except PermissionError:
         return seen[0], seen[1], True
     for child in names:
-        if (deadline is not None and (seen[0] >= MAX_COUNT_ENTRIES
+        if (deadline is not None and (seen[0] >= limit
                                       or time.monotonic() > deadline)):
             return seen[0], seen[1], True
         try:
@@ -812,19 +864,82 @@ def _tree_count_fd(cfd, deadline, depth=0, seen=None):
                 partial = True
                 continue
             try:
-                partial = _tree_count_fd(sub, deadline, depth + 1, seen)[2] or partial
+                partial = _tree_count_fd(sub, deadline, limit, depth + 1, seen)[2] or partial
             finally:
                 os.close(sub)
-            if partial and deadline is not None and (seen[0] >= MAX_COUNT_ENTRIES
+            if partial and deadline is not None and (seen[0] >= limit
                                                      or time.monotonic() > deadline):
                 return seen[0], seen[1], True
     return seen[0], seen[1], partial
 
 
-def _remove_quietly(dfd, name):
+FD_LIMIT_WANTED = 4096
+
+
+def _raise_fd_limit():
+    """A deep copy holds two descriptors per level and runs beside other requests; macOS
+    starts processes with a soft limit of 256. Raise it toward FD_LIMIT_WANTED (never above the
+    hard limit). Where it can't be raised, Files still works, with less headroom."""
     try:
-        _remove_at(dfd, name)
-    except (OSError, FilesError):
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        want = FD_LIMIT_WANTED if hard == resource.RLIM_INFINITY else min(hard, FD_LIMIT_WANTED)
+        if soft != resource.RLIM_INFINITY and soft < want:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+    except (ImportError, ValueError, OSError):
+        pass
+
+
+def _move_by_link(sfd, sname, dfd, name):
+    """Moves a non-folder by a hard link (which fails if name exists, with no window for a
+    race), then removing the old name. False where the disk can't make hard links."""
+    try:
+        os.link(sname, name, src_dir_fd=sfd, dst_dir_fd=dfd, follow_symlinks=False)
+    except FileExistsError:
+        raise _exists() from None
+    except OSError as exc:
+        if exc.errno in (errno.EXDEV, errno.EACCES):
+            raise
+        return False  # EPERM, ENOTSUP, EMLINK...: fall back to rename
+    except NotImplementedError:
+        return False
+    os.unlink(sname, dir_fd=sfd)
+    return True
+
+
+def _chmod_at(dfd, parts, mode):
+    """Sets the mode of the folder dfd/parts..., opened step by step without following
+    links."""
+    fd = os.dup(dfd)
+    try:
+        for part in parts:
+            nxt = os.open(part, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
+
+
+def _remove_own(dfd, name, depth=0):
+    """Removes a tree SimpleAdmin itself was building (a copy's temporary folder): folders are
+    made writable first, so a copied read-only folder can't keep its files. Never follows a
+    link. Quiet: it is cleanup after another error."""
+    try:
+        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+        if not stat.S_ISDIR(st.st_mode):
+            os.unlink(name, dir_fd=dfd)
+            return
+        cfd = os.open(name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=dfd)
+        try:
+            os.fchmod(cfd, 0o700)
+            if depth < 4 * MAX_DELETE_DEPTH:
+                for child in os.listdir(cfd):
+                    _remove_own(cfd, child, depth + 1)
+        finally:
+            os.close(cfd)
+        os.rmdir(name, dir_fd=dfd)
+    except OSError:
         pass
 
 

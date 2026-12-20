@@ -94,7 +94,13 @@ export function mountFiles(page, { editor = true } = {}) {
     try { localStorage.setItem(HIDDEN_KEY, showHidden ? "1" : "0"); } catch { /* private mode: this page only */ }
     if (data && data.path === path) renderList();  // not over an error card for another folder
   });
+  // How to reach the menu, worded for the device (CSS shows one): touch first on phones.
+  const hint = h("p", { class: "sa-files-hint lg-muted lg-small" }, [
+    h("span", { class: "sa-hint-touch", text: "Press and hold an item for more." }),
+    h("span", { class: "sa-hint-mouse", text: "Right-click an item for more (Shift+F10 from the keyboard)." }),
+  ]);
   const tools = h("div", { class: "sa-files-tools" }, [
+    hint,
     h("label", { class: "sa-check", attrs: { for: hiddenBox.id } }, [hiddenBox, h("span", { text: "Show hidden files" })]),
   ]);
   const dropZone = h("div", { class: "sa-drop" }, [listHost]);
@@ -207,7 +213,8 @@ export function mountFiles(page, { editor = true } = {}) {
       h("section", { class: "lg-card sa-files-card" }, [
         h("ul", { class: "sa-files", attrs: { "aria-label": "Files and folders" } }, entries.map(row)),
       ]),
-      h("p", { class: "sa-files-hint lg-muted lg-small", text: "Right-click an item, or press and hold it, for more (Shift+F10 from the keyboard)." }),
+      // The empty space under the list: right-click here for the folder's own menu.
+      h("div", { class: "sa-files-below", attrs: { "aria-hidden": "true" } }),
     );
   }
 

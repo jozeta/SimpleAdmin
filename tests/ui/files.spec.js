@@ -31,7 +31,7 @@ const rowOf = (page, name) => page.locator(`.sa-file[data-name="${name.replace(/
 const menu = (page) => page.locator(".sa-files-menu");
 // Right-clicks a row (or the empty part of the list) and picks an item from its menu.
 async function pick(page, name, item) {
-  await (name === null ? page.locator(".sa-files-hint") : rowOf(page, name).locator(".sa-file-name")).click({ button: "right" });
+  await (name === null ? page.locator(".sa-files-below") : rowOf(page, name).locator(".sa-file-name")).click({ button: "right" });
   await expect(menu(page)).toBeVisible();
   await menu(page).getByRole("menuitem", { name: item, exact: true }).click();
 }
@@ -397,7 +397,7 @@ test.describe("the file manager", () => {
     await rowOf(page, "docs").locator(".sa-file-name").click({ button: "right" });
     expect(await items()).toEqual(["Open", "Cut", "Copy", "Rename", "Move to…", "Copy to…", "Properties", "Delete"]);
     await page.keyboard.press("Escape");
-    await page.locator(".sa-files-hint").click({ button: "right" });
+    await page.locator(".sa-files-below").click({ button: "right" });
     expect(await items()).toEqual(["New file", "New folder", "Upload", "Refresh"]);
   });
 
@@ -512,4 +512,19 @@ test.describe("the file manager", () => {
     await pick(page, "docs", "Properties");
     await expect(page.getByRole("dialog", { name: "docs" }).getByText("1 item")).toBeVisible();
   });
+});
+
+test("a real touch press and hold keeps the menu open after the finger lifts", async ({ page, server, browserName }) => {
+  test.skip(browserName !== "chromium", "touch is driven through the Chromium DevTools protocol");
+  await openFiles(page, server);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  const box = await rowOf(page, "photo.bin").locator(".sa-file-name").boundingBox();
+  const point = [{ x: box.x + 30, y: box.y + box.height / 2 }];
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: point });
+  await page.waitForTimeout(800);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await page.waitForTimeout(300);
+  await expect(menu(page)).toBeVisible();
+  await expect(menu(page).getByRole("menuitem", { name: "Rename" })).toBeVisible();
 });

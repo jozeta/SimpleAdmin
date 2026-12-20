@@ -81,8 +81,11 @@ class MoveTests(Tree):
         self.assertTrue(os.path.isfile(os.path.join(self.root, "docs", "a.txt")))
 
     def test_another_disk_is_refused_clearly(self):
-        with mock.patch.object(sa.os, "rename", side_effect=OSError(18, "Cross-device link")):
+        exdev = OSError(18, "Cross-device link")
+        with mock.patch.object(sa.os, "rename", side_effect=exdev), \
+                mock.patch.object(sa.os, "link", side_effect=exdev):
             err = self.refused(self.area.move, "docs/a.txt", "", None, codes=("other_disk",))
+            self.refused(self.area.move, "docs/deep", "", None, codes=("other_disk",))
         self.assertEqual(err.status, 400)
         self.assertIn("copy", str(err).lower())
 
@@ -221,3 +224,86 @@ class InfoTests(Tree):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SecurityReviewTests(Tree):
+    def test_into_itself_is_by_identity_not_spelling(self):
+        # On a disk that ignores case "Docs" is "docs"; elsewhere it doesn't exist.
+        for fn in (self.area.copy, self.area.move):
+            self.refused(fn, "Docs", "docs/deep", None, codes=("into_itself", "not_found"))
+        self.assertEqual(sorted(os.listdir(os.path.join(self.root, "docs", "deep"))), [])
+
+    def test_into_itself_through_a_link_inside(self):
+        self.refused(self.area.copy, "docs", "docs-link/deep", None, codes=("into_itself",))
+
+    def test_a_failed_copy_of_read_only_folders_leaves_nothing_behind(self):
+        os.makedirs(os.path.join(self.root, "src", "ro"))
+        self.write("src/ro/f.txt", "f")
+        self.write("src/zz.txt", "z")
+        os.chmod(os.path.join(self.root, "src", "ro"), 0o555)
+        self.addCleanup(os.chmod, os.path.join(self.root, "src", "ro"), 0o755)
+        os.makedirs(os.path.join(self.root, "dest"))
+        real = sa._copy_file_at
+
+        def failing(sfd, sname, dfd, dname):
+            if sname == "zz.txt":
+                raise OSError(28, "No space left on device")
+            return real(sfd, sname, dfd, dname)
+        listdir = os.listdir
+        with mock.patch.object(sa, "_copy_file_at", side_effect=failing), \
+                mock.patch.object(sa.os, "listdir", side_effect=lambda d: sorted(listdir(d))):
+            with self.assertRaises(OSError):  # "ro" is copied (and made read-only) first
+                self.area.copy("src", "dest", None)
+        self.assertEqual(os.listdir(os.path.join(self.root, "dest")), [])
+
+    def test_a_copied_read_only_folder_keeps_its_mode(self):
+        os.makedirs(os.path.join(self.root, "src", "ro"))
+        self.write("src/ro/f.txt", "f")
+        os.chmod(os.path.join(self.root, "src", "ro"), 0o555)
+        self.addCleanup(os.chmod, os.path.join(self.root, "src", "ro"), 0o755)
+        self.area.copy("src", "", "copy")
+        made = os.path.join(self.root, "copy", "ro")
+        self.addCleanup(os.chmod, made, 0o755)
+        self.assertEqual(stat.S_IMODE(os.stat(made).st_mode), 0o555)
+        self.assertEqual(read(os.path.join(made, "f.txt")), b"f")
+
+    def test_info_of_a_link_outside_says_nothing_about_its_target(self):
+        info = self.area.info("out-link")
+        self.assertEqual(info["size"], 0)
+
+    def test_move_never_replaces_a_file_that_appears_at_the_last_moment(self):
+        self.write("late.txt", "theirs")
+        real = sa._lexists_at
+
+        def says_free(dfd, name):
+            return False if name == "a.txt" else real(dfd, name)
+        self.write("a.txt", "already here")
+        with mock.patch.object(sa, "_lexists_at", side_effect=says_free):
+            self.refused(self.area.move, "docs/a.txt", "", None, codes=("exists",))
+        self.assertEqual(read(os.path.join(self.root, "a.txt")), b"already here")
+        self.assertEqual(read(os.path.join(self.root, "docs", "a.txt")), b"hello\n")
+
+    def test_a_copy_too_large_to_do_here_is_refused(self):
+        with mock.patch.object(sa, "MAX_COPY_ENTRIES", 1):
+            self.refused(self.area.copy, "docs", "", "docs2", codes=("too_many",))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "docs2")))
+
+    def test_one_copy_at_a_time(self):
+        self.assertTrue(sa._COPYING.acquire(blocking=False))
+        try:
+            err = self.refused(self.area.copy, "docs/a.txt", "", None, codes=("busy",))
+            self.assertEqual(err.status, 409)
+        finally:
+            sa._COPYING.release()
+
+
+class FdLimitTests(unittest.TestCase):
+    def test_the_descriptor_limit_is_raised_for_deep_copies(self):
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (min(256, hard), hard))
+        sa.FileArea(os.getcwd())
+        now = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+        want = sa.FD_LIMIT_WANTED if hard == resource.RLIM_INFINITY else min(hard, 4096)
+        self.assertEqual(now, want)

@@ -93,6 +93,11 @@ export function rowMenu(zone, { row, items, label, className = "" }) {
   const onMove = (event) => {
     if (timer && start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > SLOP_PX) stop();
   };
+  // After a hold, cancel the touch's follow-up mouse events: some browsers focus the row under
+  // the finger on lift, which would count as focus leaving the menu and close it.
+  const onTouchEnd = (event) => {
+    if (swallow && event.cancelable) event.preventDefault();
+  };
   const onClick = (event) => {
     if (!swallow) return;
     swallow = false;
@@ -104,6 +109,7 @@ export function rowMenu(zone, { row, items, label, className = "" }) {
   zone.addEventListener("pointerup", stop);
   zone.addEventListener("pointercancel", stop);
   zone.addEventListener("click", onClick, true);
+  zone.addEventListener("touchend", onTouchEnd, { passive: false });
 
   return {
     openAt,
@@ -117,6 +123,7 @@ export function rowMenu(zone, { row, items, label, className = "" }) {
       zone.removeEventListener("pointerup", stop);
       zone.removeEventListener("pointercancel", stop);
       zone.removeEventListener("click", onClick, true);
+      zone.removeEventListener("touchend", onTouchEnd);
       menu.remove();
     },
   };

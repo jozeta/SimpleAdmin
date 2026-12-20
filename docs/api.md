@@ -100,7 +100,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/files/delete` `{path}` | as above | `204` (a folder with everything in it; a link, never its target) |
 | `POST /api/files/new` `{path, name}` | as above | `201` an empty file; `409 exists` |
 | `POST /api/files/move` `{from, to, name?}` | as above | `204`; `409 exists`; `400 into_itself`; `400 other_disk` |
-| `POST /api/files/copy` `{from, to, name?}` | as above | `201`; `409 exists`; `400 into_itself`; `400 too_deep`; `507 no_space` |
+| `POST /api/files/copy` `{from, to, name?}` | as above | `201`; `409 exists`; `400 into_itself`; `400 too_deep`; `400 too_many`; `409 busy`; `507 no_space` |
 | `GET /api/files/info?path=` | session; `files` on | `{name, path, type, size, items, partial, mtime, ctime, created, mode, mode_octal, owner, group, link_inside}` |
 | `GET /api/files/text?path=` | session; `files` and `editor` on | `{text, mtime_ns, size}`; `413 too_large` over 1 MiB; `415 not_text` |
 | `POST /api/files/text` `{path, text, expect}` | session + origin + header; `files` and `editor` on | `200 {mtime_ns, size}`; `409 changed`; `413 too_large` |
@@ -304,16 +304,24 @@ escaping) and has 60 s to arrive; other JSON bodies stay at 64 KiB and 15 s.
 New file, move, copy and properties: `new` creates an empty file (never through a link, never
 over anything). `move` and `copy` take the entry `from` into the folder `to`, as `name` (default: its
 own name); neither ever replaces (`409 exists`), and a folder can't go into itself or anything inside
-it (`400 into_itself`). Moving within the same folder under the same name does nothing; moving to
+it (`400 into_itself`, decided by the folders' identity, never by how the path is spelled, so
+`Docs` and `docs` on a disk that ignores case are one folder). Moving within the same folder under the same name does nothing; moving to
 another disk is refused (`400 other_disk`) rather than copied and deleted. A copy is built under a
 temporary `.sa-<hex>.tmp` name in the destination and renamed into place at the end, so a failed copy
 leaves nothing behind; links inside are copied as links (never followed), devices, FIFOs and sockets
 are skipped, permission bits are kept without setuid, setgid or sticky, and the modified time is
-kept. Free space and depth (64 levels) are checked first. Each file copied counts as activity for the
-idle timeout. As with rename, putting a folder in place is a check followed by the act, so an empty
-folder created at that name in between can be replaced. `info` gives a link's own `type` `link`;
+kept. Folders are 0700 while the copy is built and get their own permissions at the end, so a failed
+copy of read-only folders can still be removed. Free space, depth (64 levels) and size (at most
+100 000 items, counted in at most 30 s; else `400 too_many`) are checked first. Only one copy runs
+at a time (`409 busy`), so two can't both pass the free-space check. Each file copied counts as
+activity for the idle timeout. A file or link is moved by a hard link to the new name (which fails
+if the name exists, with no race) and then removing the old name; a folder, or anything on a disk
+without hard links, is moved by a check followed by a rename, so an entry created at that name in
+between can be replaced (as with rename). Putting a copied folder in place is also a check followed
+by the act. A link keeps its target text when moved or copied, so a relative link can point
+somewhere else afterwards (SimpleAdmin still never follows a link out of `FILE_ROOT`). `info` gives a link's own `type` `link`;
 `link_inside` is its target relative to the root, or `null` when it points outside (the target is
-then never revealed). For a folder, `size` (bytes of regular files) and `items` (every entry, at any
+then never revealed, nor its length: `size` is 0). For a folder, `size` (bytes of regular files) and `items` (every entry, at any
 depth, links not followed) stop at 100 000 entries or 3 s with `partial: true`. `mode` is like
 `rwxr-xr-x`, `mode_octal` like `0755`; `owner` and `group` are names, or the number when unknown;
 `created` is `null` where the disk doesn't record it.
