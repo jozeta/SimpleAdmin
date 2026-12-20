@@ -351,11 +351,13 @@ class FileArea:
         except ValueError:
             raise FilesError(415, "not_text", "This isn't a UTF-8 text file, so it can't be "
                                               "edited here.") from None
-        return {"text": text, "mtime_ns": st.st_mtime_ns, "size": st.st_size}
+        return {"text": text, "mtime_ns": str(st.st_mtime_ns), "size": st.st_size}
 
     def write_text(self, rel, text, expect):
         """Saves text at rel. expect {mtime_ns, size} must match the file on disk (else 409
-        changed); None saves anyway (a new file, or "Overwrite"). Keeps the file's mode."""
+        changed); None saves anyway (a new file, or "Overwrite"). Keeps the file's mode.
+        mtime_ns travels as a string of digits: as a JSON number it would lose its last digits
+        in a browser (above 2**53)."""
         if not isinstance(text, str):
             raise FilesError(400, "bad_request", "Send the text as a string.")
         data = text.encode("utf-8", "surrogatepass")
@@ -375,7 +377,7 @@ class FileArea:
                 raise FilesError(400, "not_a_file", "Only files can be saved.")
             if expect is not None:
                 if not isinstance(expect, dict) or st is None or \
-                        expect.get("mtime_ns") != st.st_mtime_ns or \
+                        str(expect.get("mtime_ns")) != str(st.st_mtime_ns) or \
                         expect.get("size") != st.st_size:
                     raise FilesError(409, "changed",
                                      "The file changed on disk since it was opened.")
@@ -384,7 +386,7 @@ class FileArea:
             after = os.stat(name, dir_fd=dfd, follow_symlinks=False)
         finally:
             os.close(dfd)
-        return {"mtime_ns": after.st_mtime_ns, "size": after.st_size}
+        return {"mtime_ns": str(after.st_mtime_ns), "size": after.st_size}
 
 
 def _lexists_at(dfd, name):

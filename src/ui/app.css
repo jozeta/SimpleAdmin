@@ -372,7 +372,7 @@ body { min-height: 100dvh; }
 .sa-actions .lg-btn { justify-content: flex-start; width: 100%; }
 .sa-files-modal .sa-modal-text { overflow-wrap: anywhere; }
 
-.lg-modal.sa-editor { width: min(1100px, 96vw); max-width: 96vw; height: min(90vh, 900px); max-height: 90vh; display: flex; flex-direction: column; }
+.lg-modal.sa-editor { width: min(1100px, 96vw); max-width: 96vw; height: min(90vh, 900px); max-height: 90vh; flex-direction: column; }
 .lg-modal.sa-editor[open] { display: flex; }
 .sa-ed-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--lg-space-s);
               padding: var(--lg-space-m) var(--lg-space-l); border-bottom: 1px solid var(--lg-line); }

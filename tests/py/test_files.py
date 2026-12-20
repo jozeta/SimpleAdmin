@@ -205,7 +205,7 @@ class TextTests(Tree):
         body = self.area.read_text("docs/a.txt")
         self.assertEqual(body["text"], "hello\n")
         self.assertEqual(body["size"], 6)
-        self.assertIsInstance(body["mtime_ns"], int)
+        self.assertRegex(body["mtime_ns"], r"^\d+$")
 
     def test_not_text_and_too_large(self):
         self.refused(self.area.read_text, "b.bin", codes=("not_text",))

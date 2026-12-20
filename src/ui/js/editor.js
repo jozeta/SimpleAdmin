@@ -63,7 +63,14 @@ export function openEditor({ path, name, trigger, onSaved }) {
   });
   save.addEventListener("click", () => doSave(expect));
   closeBtn.addEventListener("click", () => tryClose());
-  // Esc: ask first when there are unsaved changes. This listener runs before the overlay's own.
+  // Esc: ask first when there are unsaved changes. The overlay closes the newest dialog on a
+  // document keydown unless it was prevented, so handle it here first; "cancel" covers the
+  // browser's own close request.
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.isComposing || event.target.closest("dialog") !== dialog) return;
+    event.preventDefault();
+    tryClose();
+  });
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
     event.stopImmediatePropagation();
