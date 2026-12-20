@@ -1,0 +1,301 @@
+"""The Security section's checks (src/py/48-checks.py): parsers, then the check list."""
+import unittest
+
+from tests.helpers import load_built_python
+
+sa = load_built_python()
+
+
+class MacParserTests(unittest.TestCase):
+    def test_firewall(self):
+        self.assertIs(sa.parse_socketfilterfw("Firewall is enabled. (State = 1)\n"), True)
+        self.assertIs(sa.parse_socketfilterfw("Firewall is blocking all non-essential incoming "
+                                              "connections. (State = 2)\n"), True)
+        self.assertIs(sa.parse_socketfilterfw("Firewall is disabled. (State = 0)\n"), False)
+        self.assertIsNone(sa.parse_socketfilterfw(""))
+
+    def test_filevault(self):
+        self.assertEqual(sa.parse_fdesetup("FileVault is On.\n"), "on")
+        self.assertEqual(sa.parse_fdesetup("FileVault is Off.\n"), "off")
+        self.assertEqual(sa.parse_fdesetup(
+            "FileVault is Off, but will be enabled after the next restart.\n"), "pending")
+        self.assertEqual(sa.parse_fdesetup("Encryption in progress: Percent completed = 40\n"
+                                           "FileVault is On.\n"), "on")
+        self.assertIsNone(sa.parse_fdesetup("garbage"))
+
+    def test_gatekeeper(self):
+        self.assertIs(sa.parse_spctl("assessments enabled\n"), True)
+        self.assertIs(sa.parse_spctl("assessments disabled\n"), False)
+        self.assertIsNone(sa.parse_spctl(""))
+
+    def test_sip(self):
+        self.assertEqual(sa.parse_csrutil("System Integrity Protection status: enabled.\n"), "on")
+        self.assertEqual(sa.parse_csrutil("System Integrity Protection status: disabled.\n"), "off")
+        self.assertEqual(sa.parse_csrutil(
+            "System Integrity Protection status: unknown (Custom Configuration).\n"), "custom")
+        self.assertIsNone(sa.parse_csrutil(""))
+
+    def test_update_defaults(self):
+        text = ("{\n    AutomaticCheckEnabled = 1;\n    AutomaticDownload = 0;\n"
+                "    CriticalUpdateInstall = 1;\n    LastResultCode = 2;\n}\n")
+        self.assertEqual(sa.parse_defaults_ints(text), {
+            "AutomaticCheckEnabled": 1, "AutomaticDownload": 0, "CriticalUpdateInstall": 1,
+            "LastResultCode": 2})
+        self.assertEqual(sa.parse_defaults_ints(""), {})
+
+
+class LinuxParserTests(unittest.TestCase):
+    def test_ufw(self):
+        self.assertIs(sa.parse_ufw("Status: active\n\nTo Action From\n"), True)
+        self.assertIs(sa.parse_ufw("Status: inactive\n"), False)
+        self.assertIsNone(sa.parse_ufw("ERROR: You need to be root to run this script\n"))
+
+    def test_apt_auto_upgrades(self):
+        on = 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n'
+        self.assertIs(sa.parse_apt_periodic(on), True)
+        self.assertIs(sa.parse_apt_periodic(on.replace('Upgrade "1"', 'Upgrade "0"')), False)
+        self.assertIs(sa.parse_apt_periodic('// APT::Periodic::Unattended-Upgrade "1";\n'), False)
+        self.assertIs(sa.parse_apt_periodic(""), False)
+
+    def test_sshd_first_value_wins_and_includes_expand_in_place(self):
+        files = {
+            "/etc/ssh/sshd_config": "Include /etc/ssh/sshd_config.d/*.conf\n"
+                                    "#PasswordAuthentication no\nPasswordAuthentication yes\n"
+                                    "PermitRootLogin prohibit-password\n",
+            "/etc/ssh/sshd_config.d/50-cloud.conf": "passwordauthentication  no\n",
+        }
+        got = sa.sshd_settings("/etc/ssh/sshd_config", files.__getitem__,
+                               lambda pattern: sorted(p for p in files if p.endswith(".conf")))
+        self.assertEqual(got, {"passwordauthentication": "no",
+                               "permitrootlogin": "prohibit-password"})
+
+    def test_sshd_stops_at_match(self):
+        files = {"/c": "Match User bob\n    PasswordAuthentication no\n"}
+        self.assertEqual(sa.sshd_settings("/c", files.__getitem__, lambda p: []), {})
+
+    def test_sshd_equals_form(self):
+        files = {"/c": "PasswordAuthentication=no\n"}
+        self.assertEqual(sa.sshd_settings("/c", files.__getitem__, lambda p: []),
+                         {"passwordauthentication": "no"})
+
+
+def _settings(**over):
+    ns = {"PASSWORD": "pw", "PORT": 8443, "BIND": "0.0.0.0", "HTTPS": True, "FILE_ROOT": "~",
+          "IDLE_TIMEOUT_MINUTES": 30, "ALLOWED_NETWORKS": ["private"], "SHELL": "",
+          "FEATURES": {}, "STATE_DIR": "~/.sa"}
+    ns.update(over)
+    return sa.load_settings(ns)
+
+
+class FakeSystem:
+    """Commands and files of a pretend computer. A missing entry is a missing tool or file."""
+
+    def __init__(self, commands=None, files=None, elevated=False):
+        self.commands = commands or {}
+        self.files = files or {}
+        self.elevated = elevated
+        self.ran = []
+
+    def run(self, cmd):
+        self.ran.append(cmd)
+        key = " ".join(cmd)
+        if key not in self.commands:
+            raise FileNotFoundError(cmd[0])
+        return self.commands[key]
+
+    def read(self, path):
+        if path not in self.files:
+            raise FileNotFoundError(path)
+        return self.files[path]
+
+    def exists(self, path):
+        return path in self.files or any(c.split(" ")[0] == path for c in self.commands)
+
+    def glob(self, pattern):
+        prefix = pattern.split("*")[0]
+        return sorted(p for p in self.files if p.startswith(prefix) and p.endswith(".conf"))
+
+
+REACH_OK = {"lan": {"reachable": True, "url": "https://192.168.0.5:8443"}, "internet": "blocked"}
+
+MAC_GOOD = {
+    "/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate":
+        "Firewall is enabled. (State = 1)\n",
+    "/usr/bin/fdesetup status": "FileVault is On.\n",
+    "/usr/sbin/spctl --status": "assessments enabled\n",
+    "/usr/bin/csrutil status": "System Integrity Protection status: enabled.\n",
+    "/usr/bin/defaults read /Library/Preferences/com.apple.SoftwareUpdate":
+        "{\n    AutomaticDownload = 1;\n    CriticalUpdateInstall = 1;\n}\n",
+}
+
+
+def by_id(checks):
+    return {c["id"]: c for c in checks}
+
+
+class CheckListTests(unittest.TestCase):
+    def run_checks(self, system, platform="darwin", settings=None, reach=REACH_OK):
+        return sa.security_checks(settings or _settings(), reach, platform=platform,
+                                  system=system)
+
+    def test_every_check_has_the_fields_and_a_known_state(self):
+        for check in self.run_checks(FakeSystem(MAC_GOOD)):
+            self.assertEqual(set(check), {"id", "title", "state", "detail", "how"}, check)
+            self.assertIn(check["state"], ("ok", "attention", "unknown"))
+            for key in ("title", "detail"):
+                self.assertTrue(check[key], (check["id"], key))
+
+    def test_good_mac_is_all_ok_in_a_fixed_order(self):
+        checks = self.run_checks(FakeSystem(MAC_GOOD))
+        self.assertEqual([c["id"] for c in checks], [
+            "https", "password", "network", "firewall", "disk_encryption", "gatekeeper", "sip",
+            "auto_updates"])
+        self.assertEqual({c["state"] for c in checks}, {"ok"})
+
+    def test_bad_mac_needs_attention_everywhere(self):
+        bad = {
+            "/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate":
+                "Firewall is disabled. (State = 0)\n",
+            "/usr/bin/fdesetup status": "FileVault is Off.\n",
+            "/usr/sbin/spctl --status": "assessments disabled\n",
+            "/usr/bin/csrutil status": "System Integrity Protection status: disabled.\n",
+            "/usr/bin/defaults read /Library/Preferences/com.apple.SoftwareUpdate":
+                "{\n    CriticalUpdateInstall = 0;\n}\n",
+        }
+        checks = by_id(self.run_checks(FakeSystem(bad), settings=_settings(
+            PASSWORD="", HTTPS=False), reach={"lan": {"reachable": True, "url": None},
+                                              "internet": "exposed"}))
+        for cid in ("https", "password", "network", "firewall", "disk_encryption", "gatekeeper",
+                    "sip", "auto_updates"):
+            self.assertEqual(checks[cid]["state"], "attention", cid)
+            self.assertTrue(checks[cid]["how"], cid)
+
+    def test_missing_mac_tools_cannot_tell(self):
+        checks = by_id(self.run_checks(FakeSystem({})))
+        for cid in ("firewall", "disk_encryption", "gatekeeper", "sip"):
+            self.assertEqual(checks[cid]["state"], "unknown", cid)
+
+    def test_mac_update_defaults_missing_means_the_macos_defaults(self):
+        system = dict(MAC_GOOD)
+        del system["/usr/bin/defaults read /Library/Preferences/com.apple.SoftwareUpdate"]
+        self.assertEqual(by_id(self.run_checks(FakeSystem(system)))["auto_updates"]["state"], "ok")
+
+    def test_port_forward_only_needs_attention(self):
+        reach = {"lan": {"reachable": True, "url": None}, "internet": "port_forward_only"}
+        self.assertEqual(by_id(self.run_checks(FakeSystem(MAC_GOOD), reach=reach))
+                         ["network"]["state"], "attention")
+
+    def test_a_tool_that_hangs_or_fails_cannot_tell(self):
+        class Hanging(FakeSystem):
+            def run(self, cmd):
+                raise sa.subprocess.TimeoutExpired(cmd, 3)
+        checks = by_id(self.run_checks(Hanging(MAC_GOOD)))
+        self.assertEqual(checks["firewall"]["state"], "unknown")
+
+    def test_details_are_short_and_printable(self):
+        noisy = dict(MAC_GOOD)
+        noisy["/usr/bin/fdesetup status"] = "\x1b[31m" + "x" * 5000
+        for check in self.run_checks(FakeSystem(noisy)):
+            self.assertLessEqual(len(check["detail"]), 300)
+            self.assertTrue(check["detail"].isprintable(), check["id"])
+
+
+LINUX_GOOD = FakeSystem(
+    commands={
+        "/usr/sbin/ufw status": "Status: active\n",
+        "/usr/bin/findmnt -no SOURCE /": "/dev/mapper/vg-root\n",
+        "/usr/bin/lsblk -nso TYPE /dev/mapper/vg-root": "lvm\ncrypt\npart\ndisk\n",
+    },
+    files={
+        "/etc/apt/apt.conf.d/20auto-upgrades": 'APT::Periodic::Unattended-Upgrade "1";\n',
+        "/usr/bin/unattended-upgrade": "",
+        "/etc/ssh/sshd_config": "PasswordAuthentication no\nPermitRootLogin no\n",
+        "/sys/module/apparmor/parameters/enabled": "Y\n",
+    },
+    elevated=True,
+)
+
+
+class LinuxCheckTests(unittest.TestCase):
+    def run_checks(self, system):
+        return by_id(sa.security_checks(_settings(), REACH_OK, platform="linux", system=system))
+
+    def test_good_linux(self):
+        checks = sa.security_checks(_settings(), REACH_OK, platform="linux", system=LINUX_GOOD)
+        self.assertEqual([c["id"] for c in checks], [
+            "https", "password", "network", "firewall", "disk_encryption", "auto_updates", "ssh",
+            "mac"])
+        self.assertEqual({c["id"]: c["state"] for c in checks if c["state"] != "ok"}, {})
+
+    def test_ufw_needs_root(self):
+        system = FakeSystem(commands={"/usr/sbin/ufw status": "ERROR: You need to be root\n"})
+        check = self.run_checks(system)["firewall"]
+        self.assertEqual(check["state"], "unknown")
+        self.assertIn("root", check["detail"])
+
+    def test_firewalld_as_a_standard_user(self):
+        system = FakeSystem(commands={"/usr/bin/firewall-cmd --state": "running\n"})
+        self.assertEqual(self.run_checks(system)["firewall"]["state"], "ok")
+        system = FakeSystem(commands={"/usr/bin/firewall-cmd --state": "not running\n"})
+        self.assertEqual(self.run_checks(system)["firewall"]["state"], "attention")
+
+    def test_no_firewall_tool(self):
+        self.assertEqual(self.run_checks(FakeSystem())["firewall"]["state"], "unknown")
+
+    def test_unencrypted_root(self):
+        system = FakeSystem(commands={
+            "/usr/bin/findmnt -no SOURCE /": "/dev/sda2\n",
+            "/usr/bin/lsblk -nso TYPE /dev/sda2": "part\ndisk\n"})
+        self.assertEqual(self.run_checks(system)["disk_encryption"]["state"], "attention")
+
+    def test_dnf_automatic_timer(self):
+        system = FakeSystem(commands={
+            "/usr/bin/systemctl is-enabled dnf-automatic.timer": "enabled\n"},
+            files={"/etc/dnf/dnf.conf": ""})
+        self.assertEqual(self.run_checks(system)["auto_updates"]["state"], "ok")
+
+    def test_apt_without_unattended_upgrades(self):
+        system = FakeSystem(files={"/etc/apt/apt.conf.d/20auto-upgrades":
+                                   'APT::Periodic::Unattended-Upgrade "1";\n',
+                                   "/etc/apt/sources.list": ""})
+        self.assertEqual(self.run_checks(system)["auto_updates"]["state"], "attention")
+
+    def test_ssh_check_only_when_sshd_is_installed(self):
+        self.assertNotIn("ssh", self.run_checks(FakeSystem()))
+
+    def test_ssh_defaults_accept_passwords(self):
+        system = FakeSystem(files={"/etc/ssh/sshd_config": "# all defaults\n"})
+        check = self.run_checks(system)["ssh"]
+        self.assertEqual(check["state"], "attention")
+        self.assertIn("password", check["detail"].lower())
+
+    def test_ssh_root_login_with_password(self):
+        system = FakeSystem(files={"/etc/ssh/sshd_config":
+                                   "PasswordAuthentication no\nPermitRootLogin yes\n"})
+        self.assertEqual(self.run_checks(system)["ssh"]["state"], "attention")
+
+    def test_selinux_permissive_and_none(self):
+        system = FakeSystem(files={"/sys/fs/selinux/enforce": "0"})
+        self.assertEqual(self.run_checks(system)["mac"]["state"], "attention")
+        system = FakeSystem(files={"/sys/fs/selinux/enforce": "1"})
+        self.assertEqual(self.run_checks(system)["mac"]["state"], "ok")
+        self.assertEqual(self.run_checks(FakeSystem())["mac"]["state"], "attention")
+
+
+class CacheTests(unittest.TestCase):
+    def test_cached_for_a_while_then_fresh(self):
+        calls = []
+        now = [100.0]
+
+        def compute():
+            calls.append(now[0])
+            return [{"id": "x"}]
+
+        cache = sa.ChecksCache(compute, ttl_s=10, clock=lambda: now[0], wall=lambda: now[0])
+        first = cache.get()
+        self.assertEqual(cache.get(), first)
+        now[0] += 11
+        cache.get()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(first["checks"], [{"id": "x"}])
+        self.assertEqual(first["checked_at"], 100.0)

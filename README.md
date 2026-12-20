@@ -15,6 +15,10 @@ will be in version 1.0. The [milestones](#roadmap) show what exists so far.
 
 ### Unreleased
 
+- **Security section** (macOS and Linux): a read-only list of this computer's basic protections
+  (firewall, disk encryption, automatic updates, Gatekeeper and SIP on macOS, SSH and
+  AppArmor/SELinux on Linux) and of SimpleAdmin's own settings, each with what to change. See
+  [How to](#how-to).
 - **Reachability on the dashboard**: the system card says whether other devices on your network can
   reach SimpleAdmin and whether the internet can. See [How to](#how-to).
 
@@ -51,6 +55,7 @@ Linux, and runs only while you need it.
 | Logs | Read system logs with a filter, a time range and live follow |
 | Updates | See pending OS and package updates and apply all or some of them |
 | Power | Restart or shut down the machine |
+| Security | Read-only checks of the firewall, disk encryption, automatic updates and other basic protections, and of SimpleAdmin's own settings, each with what to change (macOS and Linux; Windows follows) |
 | Users | List users and groups; create, reset a password, lock or unlock, change groups, delete (macOS and Linux; needs root) |
 
 The UI is built on the Låda Glass design system. It has dark and light themes, works on phones,
@@ -105,7 +110,7 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
 | `IDLE_TIMEOUT_MINUTES` | `30` | Stop after this long with no activity; `0` means never |
 | `ALLOWED_NETWORKS` | `["private"]` | Who may connect: `private` means this machine and private LAN addresses; or list CIDRs |
 | `SHELL` | `""` | The terminal's shell; empty means your login shell, or PowerShell on Windows |
-| `FEATURES` | all on | Turn off individual areas, such as the terminal, power or users and groups |
+| `FEATURES` | all on | Turn off individual areas, such as the terminal, power, users and groups, or the security checks |
 | `EXTRA_HOSTS` | `[]` | Extra host names or IP addresses it answers to and puts in its certificate, such as a router DNS name (`server.home.arpa`) or a Tailscale name. Exact names only: no wildcards, ports or `https://`. List only names you control. macOS and Linux for now; Windows follows. |
 | `STATE_DIR` | `~/.simpleadmin` or `%LOCALAPPDATA%\SimpleAdmin` | Where the generated certificate is kept, and on Linux the expiry each locked account had before (`account-locks.json`) |
 
@@ -118,6 +123,11 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
   elevated and explains when an action needs it.
 - **Reach it through the Windows firewall:** run it as administrator. It then adds a temporary
   firewall rule for its port and removes it when it stops.
+- **Check this computer's protections:** open **Security**. Each card says **On**, **Needs
+  attention** or **Can't tell**, what was found, and how to change it; the ones needing attention
+  come first. Nothing is changed from this page. Some Linux checks (ufw, nftables) need root and
+  say "Can't tell" otherwise. **Check again** runs them anew (the answer is reused for 10 s). Turn
+  the section off with `FEATURES["security"] = False`.
 - **Manage users and groups:** open **Users**. Without administrator rights a banner says so and
   every change is greyed with a lock icon; start SimpleAdmin with `sudo` (or as root) to use them.
   - *Create:* **New user**, then a name (lowercase letters, digits, `_` and `-`, at most 32), an

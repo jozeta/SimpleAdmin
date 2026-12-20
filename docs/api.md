@@ -92,6 +92,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/users/<name>/password` `{password}` | as above | `204` |
 | `POST /api/users/<name>/lock` `{locked, end_sessions}` | as above | `204`, or `200 {warning}` when the change worked only in part (see "Lock and unlock") |
 | `POST /api/users/<name>/delete` `{keep_home}` | as above | `204` |
+| `GET /api/security` | session; `security` on | `{checks:[{id, title, state, detail, how}], checked_at}` (see "Security checks") |
 | `WS /ws/stats` | session + `Origin` at the handshake; `dashboard` on | A stats object (as `/api/stats`) every 2 s; closed with code 1008 within 1 s of the session ending (logout) |
 
 `gpu_pct` is the busiest GPU's busy percentage (0–100), or `null` when this machine's GPU usage
@@ -229,6 +230,28 @@ Error codes of these routes (all `{error, message}`):
 | `has_secure_token` | 409 | macOS: the user can unlock FileVault, so the password can't be reset here. |
 | `system_refused` | 502 | The system tool failed; `message` carries its own (password-free) text. |
 | `not_supported` | 501 | No users backend on this system. |
+
+## Security checks
+
+Read-only. `state` is `ok`, `attention` or `unknown` (a tool is missing, needs root, or gave output
+that couldn't be read). `detail` is one printable line of at most 300 characters; `how` says how
+to change it, or is empty. `checked_at` is a Unix time in seconds. The answer is reused for 10 s,
+and only one run happens at a time. Every tool runs as an argument list with a 3 s timeout.
+
+The list, in this order (a check that doesn't apply is left out):
+
+| id | macOS | Linux |
+| --- | --- | --- |
+| `https`, `password`, `network` | SimpleAdmin's own settings and the `reach` result | same |
+| `firewall` | `socketfilterfw --getglobalstate` | `firewall-cmd --state`, else `ufw status` (root) |
+| `disk_encryption` | `fdesetup status` | `findmnt` + `lsblk -s`: a `crypt` layer under `/` |
+| `gatekeeper`, `sip` | `spctl --status`, `csrutil status` | — |
+| `auto_updates` | `defaults read /Library/Preferences/com.apple.SoftwareUpdate` | apt `20auto-upgrades` + `unattended-upgrade`, or an enabled `dnf-automatic` timer |
+| `ssh` | — | `/etc/ssh/sshd_config` (with `Include`), only when it exists |
+| `mac` | — | AppArmor or SELinux enforcing |
+
+Windows: not built yet; it gets the same endpoint and shape (Defender, firewall profiles,
+BitLocker, Windows Update) with the Windows server.
 
 ## Login back-off
 

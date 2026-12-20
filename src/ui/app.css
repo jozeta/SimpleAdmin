@@ -319,3 +319,16 @@ body { min-height: 100dvh; }
   .sa-system { grid-template-columns: 132px minmax(0, 1fr); padding: var(--lg-space-xl); }
   .sa-system-art { width: 132px; height: 132px; }
 }
+
+/* ---- Security section ------------------------------------------------------------------------ */
+.sa-sec-intro { margin: 0 0 var(--lg-space-xs); color: var(--lg-muted); max-width: 70ch; }
+.sa-sec-summary { margin: 0 0 var(--lg-space-m); font-weight: 600; min-height: 1.4em; }
+.sa-security-page .sa-page-head .lg-btn { min-height: var(--lg-touch); }
+.sa-sec-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--lg-space-s); }
+@media (min-width: 900px) { .sa-sec-list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.sa-sec-item { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.sa-sec-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--lg-space-xs) var(--lg-space-s); }
+.sa-sec-title { margin: 0; font-size: 1rem; }
+.sa-sec-detail { margin: var(--lg-space-xs) 0 0; }
+.sa-sec-how { margin: var(--lg-space-xs) 0 0; color: var(--lg-muted); font-size: 0.9rem; }
+.sa-sec-attention { border-left: 3px solid var(--lg-warn); }

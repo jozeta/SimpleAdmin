@@ -53,7 +53,8 @@ npx eslint src/ui                                    # ESLint with no-unsanitize
 src/ui/            the one web app (index.html, JS modules, CSS, icons), plain JS, no framework
 src/templates/     head.py / head.ps1: shebang, param block and the config block
 src/py/NN-*.py     macOS/Linux backend, in numbered parts joined in order by build.py
-                   (45-accounts, 46-accounts-linux, 47-accounts-macos: users and groups)
+                   (45-accounts, 46-accounts-linux, 47-accounts-macos: users and groups;
+                   48-checks: the Security section's read-only checks)
 src/ps/NN-*.ps1    Windows backend: system actions in PowerShell
 src/cs/NN-*.cs     Windows network core (TLS, HTTP, WebSockets, ConPTY), compiled at start via Add-Type
 vendor/            lada-glass/2.6.0/, xterm-<version>/  (self-hosted, never a CDN)
@@ -73,7 +74,8 @@ tests/
 - **Both backends implement the same API** (`docs/api.md`). A change to one needs the same change to
   the other, and the contract suite must pass for both.
   Exception: the Windows users backend is not built until the Windows server exists
-  (contract tests skip for `ps`; ends when Windows lands, decided 2026-12-18).
+  (contract tests skip for `ps`; ends when Windows lands, decided 2026-12-18). The same holds
+  for the Security section's Windows checks (`/api/security`, contract tests skip for `ps`).
   `/api/system` `reach` is not part of that exception: it is in the Windows server's first cut
   (the contract test asserts it for both backends).
 - **Config block** at the top of each dist file: `PASSWORD` (plain text, no strength rules, on the

@@ -39,7 +39,8 @@ BAD_HOST_TEXT = ("This address isn't allowed. Open one of the addresses SimpleAd
                  "when it started.")
 
 # Paths that belong to one FEATURES switch; the rest are always on.
-FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard"}
+FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard",
+                 "/api/security": "security"}
 
 _USERS_ACTION_RE = re.compile(
     r"^/api/users/([a-z_][a-z0-9_-]{0,31})/(groups|password|lock|delete)$")
@@ -578,6 +579,7 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/api/logout"): self._api_logout,
             ("GET", "/api/system"): self._api_system,
             ("GET", "/api/stats"): self._api_stats,
+            ("GET", "/api/security"): self._api_security,
             ("POST", "/api/keepalive"): self._api_keepalive,
             ("POST", "/api/stop"): self._api_stop,
             ("GET", "/ws/stats"): self._ws_stats,
@@ -683,6 +685,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_stats(self, token):
         self._json(200, self._stats())
+
+    def _api_security(self, token):
+        self._json(200, self.server.security.get())
 
     def _api_users(self, token):
         accounts = self.server.get_accounts()
@@ -852,8 +857,14 @@ class Server(ThreadingHTTPServer):
         self._local = threading.local()
         self._sampler = StatsSampler()
         self._sample_lock = threading.Lock()
+        self.security = ChecksCache(self._security_checks)
         self.address_family = socket.AF_INET6 if ":" in settings.bind else socket.AF_INET
         super().__init__((settings.bind, settings.port), Handler)
+
+    def _security_checks(self):
+        reach = reachability(self.settings, self.addresses, getattr(self, "listener", None),
+                             self.ips)
+        return security_checks(self.settings, reach)
 
     def server_bind(self):
         if self.address_family == socket.AF_INET6 and _is_unspecified(self.settings.bind):

@@ -13,7 +13,7 @@ PRIVATE_NETWORKS = (
 )
 FEATURE_NAMES = (
     "dashboard", "files", "editor", "processes", "terminal", "services", "logs", "updates", "power",
-    "users",
+    "users", "security",
 )
 
 

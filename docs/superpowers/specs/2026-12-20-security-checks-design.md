@@ -60,7 +60,7 @@ Linux (each probe tolerant of the tool missing; missing → "Can't tell"):
 `GET /api/security` → `{"checks": [{"id", "title", "state": "ok"|"attention"|"unknown",
 "detail", "how"}]}`; behind the `FEATURES` switch `"security"` (default True; a config without the
 key counts as on, like every other feature). Checks run on request with a short per-tool timeout
-(3 s) and the whole answer is cached for 30 s **(my call)**, so opening the page repeatedly doesn't
+(3 s) and the whole answer is reused for 10 s **(my call; 30 s at first, shortened so "Check again" feels live)**, so opening the page repeatedly doesn't
 spawn tools each time. Commands as argument lists, never a shell; tool output is parsed, never echoed
 raw into `detail` beyond a short, printable excerpt.
 

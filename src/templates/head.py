@@ -33,6 +33,7 @@ FEATURES = {
     "updates": True,
     "power": True,
     "users": True,
+    "security": True,
 }
 # Extra host names or IP addresses SimpleAdmin answers to and puts in its certificate, e.g.
 # ["server.home.arpa", "studio.tail1234.ts.net"]. List only names you control. No wildcards.

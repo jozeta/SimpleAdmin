@@ -11,6 +11,7 @@ import { mark } from "./graphics.js";
 import { startIdleWatch } from "./idle.js";
 import { mountDashboard } from "./dashboard.js";
 import { mountUsers } from "./users.js";
+import { mountSecurity } from "./security.js";
 
 export const HISTORY = 150;   // 5 minutes at one frame every 2 s
 
@@ -27,6 +28,7 @@ const SECTIONS = [
   { id: "logs", label: "Logs", icon: "file", feature: "logs",
     text: "Read and follow the system logs, with search." },
   { id: "users", label: "Users", icon: "users", feature: "users" },
+  { id: "security", label: "Security", icon: "shield", feature: "security" },
   { id: "updates", label: "Updates", icon: "download", feature: "updates",
     text: "See which updates are waiting and install them." },
   { id: "power", label: "Power", icon: "power", feature: "power",
@@ -304,6 +306,8 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       view = mountDashboard(page, { system, stats: statsApi });
     } else if (sec.id === "users") {
       view = mountUsers(page, { os: system && system.os });
+    } else if (sec.id === "security") {
+      view = mountSecurity(page);
     } else {
       page.append(
         h("header", { class: "sa-page-head" }, [h("h1", { class: "sa-page-title", text: sec.label })]),
