@@ -266,9 +266,12 @@ link and checked to be inside the root (macOS `F_GETPATH`, Linux `/proc/self/fd`
 swapped for a link after the path check can't send a write or delete outside. Where a descriptor's
 path can't be read the request fails with `500 cannot_verify` rather than going ahead.
 
-Download: a regular file that reports size 0 (Linux `/proc` and `/sys`) is read to its end first
-and sent with its real length, up to 16 MiB (`413 too_large` beyond); one that would wait for data
-(`/proc/kmsg`) gives `400 not_a_file`.
+System files: on Linux a file on a pseudo filesystem (`proc`, `sysfs` and the like, told by its
+device in `/proc/self/mountinfo`) makes up its size, so download and the editor read it to its end
+without waiting, up to 16 MiB for a download and 1 MiB for the editor (`413 too_large` beyond),
+and send its real length. One that would wait for data, can't be read, or whose reading would take
+data away from the system (`/proc/kmsg`, `tracefs`, `debugfs` and similar) gives `400 not_a_file`;
+so does copying anything on a pseudo filesystem.
 
 Upload: the body is the file's bytes (`Content-Length` required, chunked refused). It is written to
 a temporary `.sa-<hex>.tmp` in the same folder (created with `O_EXCL | O_NOFOLLOW`), synced, then

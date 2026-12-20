@@ -18,7 +18,15 @@ import urllib.parse
 MAX_NAME_BYTES = 255
 MAX_TEXT_BYTES = 1024 * 1024  # the editor's limit
 MAX_DELETE_DEPTH = 64  # one open descriptor per level; macOS allows 256 per process
-# A file that reports size 0 but has contents (Linux /proc and /sys) is read to the end, up to this.
+# Files on these Linux pseudo filesystems make up their size (0, or 4096 in /sys): they are read
+# to their end, without waiting, up to MAX_UNSIZED_DOWNLOAD (the editor: MAX_TEXT_BYTES).
+PSEUDO_FS = frozenset({"proc", "sysfs", "tracefs", "debugfs", "securityfs", "configfs", "cgroup",
+                       "cgroup2", "pstore", "bpf", "efivarfs", "fusectl", "binfmt_misc",
+                       "rpc_pipefs", "selinuxfs", "nsfs", "mqueue"})
+# On these, reading can take data away from the system (trace pipes) or set something off:
+# SimpleAdmin never reads them. /proc/kmsg (the kernel log queue) is refused by name.
+UNREADABLE_FS = frozenset({"tracefs", "debugfs", "securityfs", "configfs", "rpc_pipefs",
+                           "binfmt_misc", "fusectl", "bpf", "nsfs", "mqueue"})
 MAX_UNSIZED_DOWNLOAD = 16 * 1024 * 1024
 MAX_COUNT_ENTRIES = 100_000  # Properties stops counting a folder here...
 COUNT_SECONDS = 3.0  # ...or after this long, and says the count is partial
@@ -268,17 +276,17 @@ class FileArea:
             raise
         parts = _parts(rel)
         name = parts[-1] if parts else os.path.basename(real)
-        if st.st_size:
-            return os.fdopen(fd, "rb"), st.st_size, name
-        # Size 0 may be a pseudo-file whose length is only known by reading it. Non-blocking, so
-        # one that waits for data (/proc/kmsg) is refused instead of holding a thread forever.
         try:
-            data = _read_unsized(fd)
+            pseudo = _system_file(real, st)
+        except BaseException:
+            os.close(fd)
+            raise
+        if not pseudo:
+            return os.fdopen(fd, "rb"), st.st_size, name
+        try:
+            data = _read_unsized(fd, MAX_UNSIZED_DOWNLOAD)
         finally:
             os.close(fd)
-        if data is None:
-            raise FilesError(400, "not_a_file", "This file only gives data as it happens, so it "
-                                                "can't be downloaded.")
         if len(data) > MAX_UNSIZED_DOWNLOAD:
             raise FilesError(413, "too_large", "This file doesn't say how big it is and is over "
                                                "16 MB, so it can't be downloaded here.")
@@ -532,6 +540,8 @@ class FileArea:
             if kind not in (stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK):
                 raise FilesError(400, "not_a_file", "Only files, folders and links can be "
                                                     "copied.")
+            if kind != stat.S_IFLNK and _fs_type(st.st_dev) in PSEUDO_FS:
+                raise _no_system_copy()
             dfd = self._parent_fd(to, "copy into this folder")
             try:
                 if self._into_itself(sfd, sname, st, dfd):
@@ -648,11 +658,15 @@ class FileArea:
     # ---- text (the editor)
 
     def read_text(self, rel):
-        fd, st = self._file_fd(self.inside(rel), "read this file")
+        real = self.inside(rel)
+        fd, st = self._file_fd(real, "read this file")
         with os.fdopen(fd, "rb") as f:
-            if st.st_size > MAX_TEXT_BYTES:
-                raise FilesError(413, "too_large", "Files over 1 MB can't be edited here.")
-            data = f.read(MAX_TEXT_BYTES + 1)
+            if _system_file(real, st):
+                data = _read_unsized(fd, MAX_TEXT_BYTES)
+            else:
+                if st.st_size > MAX_TEXT_BYTES:
+                    raise FilesError(413, "too_large", "Files over 1 MB can't be edited here.")
+                data = f.read(MAX_TEXT_BYTES + 1)
         if len(data) > MAX_TEXT_BYTES:
             raise FilesError(413, "too_large", "Files over 1 MB can't be edited here.")
         try:
@@ -805,6 +819,8 @@ def _copy_file_at(sfd, sname, dfd, dname):
         st = os.fstat(src)
         if not stat.S_ISREG(st.st_mode):
             raise FilesError(409, "changed", "It changed while being copied.")
+        if _fs_type(st.st_dev) in PSEUDO_FS:
+            raise _no_system_copy()
         dst = os.open(dname, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o600,
                       dir_fd=dfd)
         try:
@@ -906,17 +922,61 @@ def _tree_count_fd(cfd, deadline, limit=None, depth=0, seen=None):
 FD_LIMIT_WANTED = 4096
 
 
-def _read_unsized(fd):
-    """Up to MAX_UNSIZED_DOWNLOAD + 1 bytes of fd, read to its end; None when it would wait."""
+def _fs_type(dev):
+    """The Linux filesystem type ("proc", "ext4") of the device dev, from /proc/self/mountinfo;
+    None on other systems or when it can't be told."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as f:
+            return _mount_fs_type(f, dev)
+    except OSError:
+        return None
+
+
+def _mount_fs_type(lines, dev):
+    """The filesystem type of dev in mountinfo lines ("36 25 0:22 / /sys rw - sysfs sysfs rw")."""
+    want = "%d:%d" % (os.major(dev), os.minor(dev))
+    for line in lines:
+        head, _, tail = line.partition(" - ")
+        fields = head.split()
+        if len(fields) > 2 and fields[2] == want and tail.split():
+            return tail.split()[0]
+    return None
+
+
+def _system_file(real, st):
+    """True for a file on a Linux pseudo filesystem (/proc, /sys), whose size is made up so it
+    must be read to its end; refuses one whose reading would take data from the system."""
+    fs = _fs_type(st.st_dev)
+    if fs not in PSEUDO_FS:
+        return False
+    if fs in UNREADABLE_FS or (fs == "proc" and os.path.basename(real) == "kmsg"):
+        raise FilesError(400, "not_a_file", "Reading this system file would take its data "
+                                            "away from the system, so SimpleAdmin doesn't.")
+    return True
+
+
+def _no_system_copy():
+    return FilesError(400, "not_a_file", "System files (/proc, /sys) can't be copied. "
+                                         "Download or open them instead.")
+
+
+def _read_unsized(fd, cap):
+    """Up to cap + 1 bytes of a system file, read to its end without waiting: one that would
+    wait for data, or that can't be read, is refused."""
     os.set_blocking(fd, False)
     chunks, total = [], 0
-    while total <= MAX_UNSIZED_DOWNLOAD:
+    while total <= cap:
         try:
-            chunk = os.read(fd, min(CHUNK, MAX_UNSIZED_DOWNLOAD + 1 - total))
+            chunk = os.read(fd, min(CHUNK, cap + 1 - total))
         except BlockingIOError:
-            return None
+            raise FilesError(400, "not_a_file", "This file only gives data as it happens, so "
+                                                "it can't be opened here.") from None
         except PermissionError:
             raise _denied("read this file") from None
+        except OSError:
+            raise FilesError(400, "not_a_file", "This system file can't be read.") from None
         if not chunk:
             break
         chunks.append(chunk)

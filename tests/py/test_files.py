@@ -109,35 +109,77 @@ class DownloadTests(Tree):
         self.refused(self.area.open_download, "out-link/secret.txt")
         self.refused(self.area.open_download, "nope", codes=("not_found",))
 
-    def pseudo(self, data):
-        """Makes docs/a.txt look like a /proc file: its stat size says 0 but reading gives data."""
-        with open(os.path.join(self.root, "docs", "a.txt"), "wb") as f:
-            f.write(data)
+    def on_fs(self, fs):
+        """Makes every file look as if it were on the Linux filesystem fs."""
+        real = sa._fs_type
+        sa._fs_type = lambda dev: fs
+        self.addCleanup(setattr, sa, "_fs_type", real)
+
+    def fake_size(self, size):
+        """Makes docs/a.txt report size (like /sys files, which say 4096 whatever they hold)."""
         real_fd = self.area._file_fd
 
-        def zero_size(real, doing):
+        def sized(real, doing):
             fd, st = real_fd(real, doing)
-            return fd, os.stat_result((*st[:6], 0, *st[7:]))
-        self.area._file_fd = zero_size
+            return fd, os.stat_result((*st[:6], size, *st[7:]))
+        self.area._file_fd = sized
 
-    def test_a_file_that_reports_no_size_is_read_to_the_end(self):
-        self.pseudo(b"processor : 0\n")
-        f, size, _ = self.area.open_download("docs/a.txt")
+    def test_a_system_file_is_read_to_its_end_whatever_size_it_reports(self):
+        self.on_fs("sysfs")
+        for size in (0, 4096):
+            with self.subTest(size=size):
+                self.fake_size(size)
+                f, got, _ = self.area.open_download("docs/a.txt")
+                self.addCleanup(f.close)
+                self.assertEqual((f.read(), got), (b"hello\n", 6))
+                self.assertEqual(self.area.read_text("docs/a.txt")["text"], "hello\n")
+
+    def test_an_ordinary_file_keeps_its_stat_size(self):
+        self.on_fs("ext4")
+        f, got, _ = self.area.open_download("docs/a.txt")
         self.addCleanup(f.close)
-        self.assertEqual((f.read(), size), (b"processor : 0\n", 14))
+        self.assertEqual(got, 6)
 
-    def test_a_file_that_reports_no_size_has_a_cap(self):
-        self.pseudo(b"x" * (sa.MAX_UNSIZED_DOWNLOAD + 1))
+    def test_a_system_file_has_a_cap(self):
+        self.on_fs("proc")
+        with open(os.path.join(self.root, "docs", "a.txt"), "wb") as f:
+            f.write(b"x" * (sa.MAX_UNSIZED_DOWNLOAD + 1))
         self.refused(self.area.open_download, "docs/a.txt", codes=("too_large",))
+        self.refused(self.area.read_text, "docs/a.txt", codes=("too_large",))
 
-    def test_a_file_that_waits_for_data_is_refused_not_waited_on(self):
-        r, w = os.pipe()  # like /proc/kmsg: size 0, and a read waits for data
+    def test_reading_that_would_take_data_from_the_system_is_refused(self):
+        with open(os.path.join(self.root, "docs", "kmsg"), "w") as f:
+            f.write("kernel line\n")
+        self.on_fs("proc")
+        self.refused(self.area.open_download, "docs/kmsg", codes=("not_a_file",))
+        self.refused(self.area.read_text, "docs/kmsg", codes=("not_a_file",))
+        self.on_fs("tracefs")
+        self.refused(self.area.open_download, "docs/a.txt", codes=("not_a_file",))
+        self.refused(self.area.read_text, "docs/a.txt", codes=("not_a_file",))
+
+    def test_a_system_file_that_waits_for_data_is_refused_not_waited_on(self):
+        self.on_fs("proc")
+        r, w = os.pipe()
         self.addCleanup(os.close, w)
         st = os.stat(os.path.join(self.root, "docs", "a.txt"))
-        self.area._file_fd = lambda real, doing: (r, os.stat_result((*st[:6], 0, *st[7:])))
+        self.area._file_fd = lambda real, doing: (r, st)
         self.refused(self.area.open_download, "docs/a.txt", codes=("not_a_file",))
         with self.assertRaises(OSError):
             os.fstat(r)  # closed
+
+    def test_system_files_are_not_copied(self):
+        self.on_fs("proc")
+        self.refused(self.area.copy, "docs/a.txt", "", None, codes=("not_a_file",))
+        self.refused(self.area.copy, "docs", "", "docs2", codes=("not_a_file",))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "docs2")))
+
+    def test_mountinfo_names_the_filesystem(self):
+        lines = ["22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+                 "36 22 0:22 / /sys rw,nosuid - sysfs sysfs rw\n",
+                 "37 22 0:5 / /proc rw shared:12 - proc proc rw\n"]
+        self.assertEqual(sa._mount_fs_type(lines, os.makedev(0, 5)), "proc")
+        self.assertEqual(sa._mount_fs_type(lines, os.makedev(8, 1)), "ext4")
+        self.assertIsNone(sa._mount_fs_type(lines, os.makedev(9, 9)))
 
     def test_attachment_header(self):
         self.assertEqual(sa.attachment_header("a.txt"),
