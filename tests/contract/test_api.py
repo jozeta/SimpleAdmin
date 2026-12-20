@@ -355,6 +355,40 @@ class DataTests(ContractCase):
         self.assertEqual(ws.status, 401)
 
 
+@unittest.skipIf(KIND == "ps", "Windows security checks follow the Windows server (CLAUDE.md)")
+class SecurityTests(ContractCase):
+    STATES = {"ok", "attention", "unknown"}
+
+    def test_security_shape(self):
+        _, client = self.logged_in()
+        resp = client.get("/api/security")
+        self.assertEqual(resp.status, 200)
+        body = resp.json()
+        self.assertIsInstance(body["checked_at"], (int, float))
+        ids = [c["id"] for c in body["checks"]]
+        self.assertEqual(ids[:3], ["https", "password", "network"])
+        self.assertEqual(len(ids), len(set(ids)))
+        for check in body["checks"]:
+            self.assertEqual(set(check), {"id", "title", "state", "detail", "how"}, check)
+            self.assertIn(check["state"], self.STATES, check)
+            self.assertIsInstance(check["how"], str)
+        self.assertIs(client.get("/api/system").json()["features"]["security"], True)
+
+    def test_security_reflects_the_settings(self):
+        _, client = self.logged_in(PASSWORD="")
+        checks = {c["id"]: c for c in client.get("/api/security").json()["checks"]}
+        self.assertEqual(checks["password"]["state"], "attention")
+
+    def test_security_needs_session_and_feature(self):
+        running = self.start()
+        self.assertEqual(running.client().get("/api/security").status, 401)
+        _, client = self.logged_in(FEATURES={"security": False})
+        resp = client.get("/api/security")
+        self.assertEqual(resp.status, 403)
+        self.assertEqual(resp.json()["error"], "feature_off")
+        self.assertEqual(client.post("/api/security", {}).status, 405)
+
+
 @unittest.skipIf(KIND == "ps", "Windows users backend not built yet (waiver in .claude-standards)")
 @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0,
                  "never run account tests as root")

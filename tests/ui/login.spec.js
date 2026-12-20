@@ -37,14 +37,14 @@ test("no horizontal scroll at 375 px", async ({ page, server }) => {
   await expect(page.locator(".sa-sidebar")).toBeHidden();
 });
 
-test("bottom bar reaches all 9 sections at 375 px", async ({ page, server }) => {
+test("bottom bar reaches all 10 sections at 375 px", async ({ page, server }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await login(page, server);
   const tabs = page.locator(".sa-tabbar a");
-  await expect(tabs).toHaveCount(9);
-  for (let i = 0; i < 9; i++) {
+  await expect(tabs).toHaveCount(10);
+  for (let i = 0; i < 10; i++) {
     const tab = tabs.nth(i);
-    await tab.scrollIntoViewIfNeeded();   // nine 44 px buttons need 396 px: the bar scrolls inside itself
+    await tab.scrollIntoViewIfNeeded();   // ten 44 px buttons need 440 px: the bar scrolls inside itself
     await expect(tab).toBeVisible();
     await expect(tab).toHaveAttribute("aria-label", /\w/);
     const box = await tab.boundingBox();

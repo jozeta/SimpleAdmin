@@ -94,6 +94,10 @@ export function openStats(onMessage, onClose) {
 // The users endpoints (docs/api.md, "Users and groups"). Every change is a POST; the password only
 // ever goes into a request body here.
 const userPath = (name, action) => `/api/users/${encodeURIComponent(name)}/${action}`;
+export const securityApi = {
+  checks: () => request("GET", "/api/security"),
+};
+
 export const usersApi = {
   list: () => request("GET", "/api/users"),
   create: (body) => request("POST", "/api/users", body),

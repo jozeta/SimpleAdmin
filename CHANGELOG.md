@@ -4,6 +4,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+- Security section (macOS and Linux): read-only checks of the firewall, disk encryption (FileVault or LUKS), automatic updates, Gatekeeper and System Integrity Protection (macOS), SSH password and root sign-in and AppArmor/SELinux (Linux), and SimpleAdmin's own HTTPS, password and network settings. Each says On, Needs attention or Can't tell, with how to change it. New `GET /api/security` and `FEATURES["security"]`.
 - SECURITY.md has a real threat model: assets, untrusted input, trust boundaries and the top risks, including that tunnels and reverse proxies are invisible to the reachability check and that browsers share the session cookie with other HTTPS services on the same host name.
 - CI runs the API contract suite on Ubuntu and macOS, and ESLint and the Playwright browser tests on Ubuntu.
 - `EXTRA_HOSTS` setting (macOS and Linux): extra host names or IP addresses SimpleAdmin answers to and puts in its certificate, for a router DNS name, a Tailscale name or a VPN address. Exact names only (no wildcards, ports or schemes); invalid entries stop start-up with a clear message. A config file without the line works as before.
