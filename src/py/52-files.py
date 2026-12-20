@@ -3,16 +3,31 @@
 # is never accepted or returned. Through-paths (list, read, download, write into) are resolved
 # with symlinks followed and must stay inside the root; an entry acted on itself (rename, delete,
 # a new name) has only its parent resolved, so a link is handled as a link, never its target.
+import errno
 import os
 import secrets
-import shutil
 import stat
+import sys
 import urllib.parse
 
 MAX_NAME_BYTES = 255
 MAX_TEXT_BYTES = 1024 * 1024  # the editor's limit
 CHUNK = 64 * 1024
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+_F_GETPATH = 50  # macOS fcntl: the path of an open descriptor
+
+
+def fd_path(fd):
+    """Where an open descriptor really is, or None when this system can't say."""
+    try:
+        if sys.platform == "darwin":
+            import fcntl
+            raw = fcntl.fcntl(fd, _F_GETPATH, b"\0" * 1024)
+            return os.fsdecode(raw.split(b"\0", 1)[0]) or None
+        return os.readlink("/proc/self/fd/%d" % fd)
+    except (OSError, ImportError):
+        return None
 
 
 class FilesError(Exception):
@@ -60,6 +75,10 @@ def attachment_header(name):
 
 
 class FileArea:
+    """Every change happens through a descriptor of the folder it touches, opened and then
+    checked to be inside the root (fd_path), so swapping a folder for a link between the check
+    and the change can't send a write or delete outside the root."""
+
     def __init__(self, root):
         self.root = os.path.realpath(os.fspath(root))
 
@@ -68,12 +87,15 @@ class FileArea:
     def _within(self, real):
         return real == self.root or real.startswith(self.root.rstrip(os.sep) + os.sep)
 
+    def _outside(self):
+        return FilesError(403, "outside_root", "That is outside the folder SimpleAdmin may "
+                                               "use (FILE_ROOT).")
+
     def inside(self, rel):
         """The real path of rel with every link followed; FilesError unless it is inside."""
         real = os.path.realpath(os.path.join(self.root, *_parts(rel)))
         if not self._within(real):
-            raise FilesError(403, "outside_root", "That is outside the folder SimpleAdmin may "
-                                                  "use (FILE_ROOT).")
+            raise self._outside()
         return real
 
     def entry(self, rel):
@@ -87,11 +109,59 @@ class FileArea:
     def rel(self, real):
         return "" if real == self.root else os.path.relpath(real, self.root).replace(os.sep, "/")
 
+    def _checked(self, fd, real):
+        """fd, after making sure the opened object is inside the root (closes it otherwise).
+        Where the system can't name the descriptor, the opened object must be the one at real."""
+        where = fd_path(fd)
+        if where is not None:
+            ok = self._within(os.path.realpath(where))
+        else:
+            try:
+                a, b = os.fstat(fd), os.stat(real)
+                ok = (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) and self._within(real)
+            except OSError:
+                ok = False
+        if not ok:
+            os.close(fd)
+            raise self._outside()
+        return fd
+
+    def _open_real(self, real, flags, doing):
+        try:
+            fd = os.open(real, flags | os.O_NONBLOCK | _O_NOFOLLOW)
+        except FileNotFoundError:
+            raise _not_found() from None
+        except PermissionError:
+            raise _denied(doing) from None
+        except OSError as exc:
+            # real has every link resolved, so a link here appeared after the check.
+            if exc.errno == errno.ELOOP or os.path.islink(real):
+                raise self._outside() from None
+            if exc.errno == errno.ENOTDIR:
+                raise FilesError(400, "not_a_folder", "That is a file, not a folder.") from None
+            raise
+        return self._checked(fd, real)
+
+    def _folder_fd(self, real, doing="open this folder"):
+        fd = self._open_real(real, os.O_RDONLY | _O_DIRECTORY, doing)
+        if not stat.S_ISDIR(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise FilesError(400, "not_a_folder", "That is a file, not a folder.")
+        return fd
+
+    def _file_fd(self, real, doing):
+        fd = self._open_real(real, os.O_RDONLY, doing)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            raise FilesError(400, "not_a_file", "Only files can be opened.")
+        return fd, st
+
     # ---- reading
 
-    def _kind(self, full, st):
+    def _kind(self, folder, name, st):
         if stat.S_ISLNK(st.st_mode):
-            real = os.path.realpath(full)
+            real = os.path.realpath(os.path.join(folder, name))
             if not self._within(real):
                 return "link", st
             try:
@@ -105,25 +175,26 @@ class FileArea:
         return "other", st
 
     def listing(self, rel):
-        folder = self.inside(rel)
+        real = self.inside(rel)
+        dfd = self._folder_fd(real)
         try:
-            names = os.listdir(folder)
-        except FileNotFoundError:
-            raise _not_found() from None
-        except NotADirectoryError:
-            raise FilesError(400, "not_a_folder", "That is a file, not a folder.") from None
-        except PermissionError:
-            raise _denied("open this folder") from None
-        entries = []
-        for name in names:
-            full = os.path.join(folder, name)
+            folder = os.path.realpath(fd_path(dfd) or real)
             try:
-                kind, st = self._kind(full, os.lstat(full))
-            except OSError:
-                continue  # gone since listdir
-            entries.append({"name": name, "type": kind,
-                            "size": st.st_size if kind == "file" else 0,
-                            "mtime": st.st_mtime})
+                names = os.listdir(dfd)
+            except PermissionError:
+                raise _denied("open this folder") from None
+            entries = []
+            for name in names:
+                try:
+                    st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                    kind, st = self._kind(folder, name, st)
+                except OSError:
+                    continue  # gone since listdir
+                entries.append({"name": name, "type": kind,
+                                "size": st.st_size if kind == "file" else 0,
+                                "mtime": st.st_mtime})
+        finally:
+            os.close(dfd)
         entries.sort(key=lambda e: (e["type"] != "dir", e["name"].lower(), e["name"]))
         return {"path": self.rel(folder), "entries": entries}
 
@@ -131,118 +202,129 @@ class FileArea:
         """(binary file object, size, name) of a regular file inside the root."""
         real = self.inside(rel)
         try:
-            fd = os.open(real, os.O_RDONLY | os.O_NONBLOCK)
-        except FileNotFoundError:
-            raise _not_found() from None
-        except PermissionError:
-            raise _denied("read this file") from None
-        except IsADirectoryError:
-            raise FilesError(400, "not_a_file", "A folder can't be downloaded.") from None
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            os.close(fd)
-            raise FilesError(400, "not_a_file", "Only files can be downloaded.")
+            fd, st = self._file_fd(real, "read this file")
+        except FilesError as exc:
+            if exc.code in ("not_a_file", "not_a_folder"):
+                raise FilesError(400, "not_a_file", "Only files can be downloaded.") from None
+            raise
         parts = _parts(rel)
         return os.fdopen(fd, "rb"), st.st_size, parts[-1] if parts else os.path.basename(real)
 
     # ---- changing
 
-    def _folder(self, rel):
-        folder = self.inside(rel)
-        if not os.path.isdir(folder):
-            raise _not_found() if not os.path.lexists(folder) else \
-                FilesError(400, "not_a_folder", "That is a file, not a folder.")
-        return folder
+    def _parent_fd(self, rel_folder, doing):
+        return self._folder_fd(self.inside(rel_folder), doing)
 
     def mkdir(self, rel, name):
-        folder = self._folder(rel)
+        check_name(name)
+        dfd = self._parent_fd(rel, "create a folder here")
         try:
-            os.mkdir(os.path.join(folder, check_name(name)))
+            os.mkdir(name, dir_fd=dfd)
         except FileExistsError:
             raise FilesError(409, "exists", "Something with that name is already there.") \
                 from None
         except PermissionError:
             raise _denied("create a folder here") from None
+        finally:
+            os.close(dfd)
 
     def rename(self, rel, new_name):
         folder, name = self.entry(rel)
         check_name(new_name)
-        old = os.path.join(folder, name)
-        new = os.path.join(folder, new_name)
-        if not os.path.lexists(old):
-            raise _not_found()
-        if new_name != name and os.path.lexists(new):
-            raise FilesError(409, "exists", "Something with that name is already there.")
+        dfd = self._folder_fd(folder, "rename this")
         try:
-            os.rename(old, new)
-        except PermissionError:
-            raise _denied("rename this") from None
+            if not _lexists_at(dfd, name):
+                raise _not_found()
+            if new_name != name and _lexists_at(dfd, new_name):
+                raise FilesError(409, "exists", "Something with that name is already there.")
+            try:
+                os.rename(name, new_name, src_dir_fd=dfd, dst_dir_fd=dfd)
+            except PermissionError:
+                raise _denied("rename this") from None
+        finally:
+            os.close(dfd)
 
     def delete(self, rel):
         folder, name = self.entry(rel)
-        full = os.path.join(folder, name)
+        dfd = self._folder_fd(folder, "delete this")
         try:
-            st = os.lstat(full)
-        except FileNotFoundError:
-            raise _not_found() from None
-        try:
-            if stat.S_ISDIR(st.st_mode):
-                shutil.rmtree(full)  # removes links inside, never follows them
-            else:
-                os.unlink(full)      # a link goes, its target stays
-        except PermissionError:
-            raise _denied("delete this") from None
-
-    def _temp_beside(self, folder):
-        """(fd, path) of a new private temp file in folder, never through a link."""
-        for _ in range(16):
-            path = os.path.join(folder, ".sa-%s.tmp" % secrets.token_hex(8))
             try:
-                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o666)
-                return fd, path
+                _remove_at(dfd, name)
+            except FileNotFoundError:
+                raise _not_found() from None
+            except PermissionError:
+                raise _denied("delete this") from None
+        finally:
+            os.close(dfd)
+
+    def _temp_at(self, dfd):
+        """(fd, name) of a new private temp file in the folder dfd, never through a link."""
+        for _ in range(16):
+            name = ".sa-%s.tmp" % secrets.token_hex(8)
+            try:
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o666,
+                             dir_fd=dfd)
+                return fd, name
             except FileExistsError:
                 continue
             except PermissionError:
                 raise _denied("write in this folder") from None
         raise FilesError(500, "internal", "Couldn't create a temporary file.")
 
-    def _place(self, tmp, target, overwrite):
+    def _place(self, dfd, tmp, target, overwrite):
         """Moves the finished temp file into place: replacing only when asked (a link at target
         is replaced as a link, its target untouched)."""
         if overwrite:
-            os.replace(tmp, target)
+            os.replace(tmp, target, src_dir_fd=dfd, dst_dir_fd=dfd)
             return
         try:
-            os.link(tmp, target)  # fails if target exists, with no window for a race
+            # fails if target exists, with no window for a race
+            os.link(tmp, target, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
         except FileExistsError:
             raise FilesError(409, "exists", "A file with that name is already there.") from None
-        except OSError:
-            if os.path.lexists(target):
+        except (OSError, NotImplementedError):
+            if _lexists_at(dfd, target):
                 raise FilesError(409, "exists", "A file with that name is already there.") \
                     from None
-            os.replace(tmp, target)
+            os.replace(tmp, target, src_dir_fd=dfd, dst_dir_fd=dfd)
             return
-        os.unlink(tmp)
+        os.unlink(tmp, dir_fd=dfd)
+
+    def _write_into(self, dfd, target, old_mode, write, overwrite):
+        """Writes a temp file with write(file), keeps old_mode, then places it at target."""
+        fd, tmp = self._temp_at(dfd)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                write(f)
+                f.flush()
+                if old_mode is not None:
+                    os.fchmod(f.fileno(), old_mode)
+                os.fsync(f.fileno())
+            self._place(dfd, tmp, target, overwrite)
+        except BaseException:
+            _unlink_quietly(tmp, dfd)
+            raise
 
     def upload(self, rel, name, length, read, overwrite):
         """Streams length bytes from read(n) into rel/name. read returns b"" when the sender
         stops; a short body is refused and leaves nothing behind."""
-        folder = self._folder(rel)
-        target = os.path.join(folder, check_name(name))
+        check_name(name)
+        dfd = self._parent_fd(rel, "write in this folder")
         try:
-            st = os.lstat(target)
-        except FileNotFoundError:
-            st = None
-        if st is not None:
-            if stat.S_ISDIR(st.st_mode):
-                raise FilesError(409, "is_folder", "A folder with that name is already there.")
-            if not overwrite:
-                raise FilesError(409, "exists", "A file with that name is already there.")
-        if shutil.disk_usage(folder).free < length:
-            raise FilesError(507, "no_space", "There isn't enough free space for this file.")
-        fd, tmp = self._temp_beside(folder)
-        try:
-            with os.fdopen(fd, "wb") as f:
+            try:
+                st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+            except FileNotFoundError:
+                st = None
+            if st is not None:
+                if stat.S_ISDIR(st.st_mode):
+                    raise FilesError(409, "is_folder",
+                                     "A folder with that name is already there.")
+                if not overwrite:
+                    raise FilesError(409, "exists", "A file with that name is already there.")
+            if os.fstatvfs(dfd).f_bavail * os.fstatvfs(dfd).f_frsize < length:
+                raise FilesError(507, "no_space", "There isn't enough free space for this file.")
+
+            def write(f):
                 left = length
                 while left > 0:
                     chunk = read(min(left, CHUNK))
@@ -250,29 +332,16 @@ class FileArea:
                         raise FilesError(400, "cut_short", "The upload was cut short.")
                     f.write(chunk)
                     left -= len(chunk)
-                f.flush()
-                os.fsync(f.fileno())
-            if st is not None and stat.S_ISREG(st.st_mode):
-                os.chmod(tmp, stat.S_IMODE(st.st_mode))
-            self._place(tmp, target, overwrite)
-        except BaseException:
-            _unlink_quietly(tmp)
-            raise
+            mode = stat.S_IMODE(st.st_mode) if st is not None and stat.S_ISREG(st.st_mode) \
+                else None
+            self._write_into(dfd, name, mode, write, overwrite)
+        finally:
+            os.close(dfd)
 
     # ---- text (the editor)
 
     def read_text(self, rel):
-        real = self.inside(rel)
-        try:
-            fd = os.open(real, os.O_RDONLY | os.O_NONBLOCK)
-        except FileNotFoundError:
-            raise _not_found() from None
-        except PermissionError:
-            raise _denied("read this file") from None
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            os.close(fd)
-            raise FilesError(400, "not_a_file", "Only files can be opened.")
+        fd, st = self._file_fd(self.inside(rel), "read this file")
         with os.fdopen(fd, "rb") as f:
             if st.st_size > MAX_TEXT_BYTES:
                 raise FilesError(413, "too_large", "Files over 1 MB can't be edited here.")
@@ -297,38 +366,61 @@ class FileArea:
         if len(data) > MAX_TEXT_BYTES:
             raise FilesError(413, "too_large", "Files over 1 MB can't be saved here.")
         folder, name = self.entry(rel)
-        target = os.path.join(folder, name)
-        if os.path.islink(target):
-            target = self.inside(rel)  # an inside link: write its target, keep the link
-            folder = os.path.dirname(target)
+        if os.path.islink(os.path.join(folder, name)):
+            real = self.inside(rel)  # an inside link: write its target, keep the link
+            folder, name = os.path.dirname(real), os.path.basename(real)
+        dfd = self._folder_fd(folder, "write in this folder")
         try:
-            st = os.stat(target)
-        except FileNotFoundError:
-            st = None
-        if st is not None and not stat.S_ISREG(st.st_mode):
-            raise FilesError(400, "not_a_file", "Only files can be saved.")
-        if expect is not None:
-            if not isinstance(expect, dict) or st is None or \
-                    expect.get("mtime_ns") != st.st_mtime_ns or expect.get("size") != st.st_size:
-                raise FilesError(409, "changed", "The file changed on disk since it was opened.")
-        fd, tmp = self._temp_beside(folder)
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-                f.flush()
-                os.fsync(f.fileno())
-            if st is not None:
-                os.chmod(tmp, stat.S_IMODE(st.st_mode))
-            os.replace(tmp, target)
-        except BaseException:
-            _unlink_quietly(tmp)
-            raise
-        after = os.stat(target)
+            try:
+                st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+            except FileNotFoundError:
+                st = None
+            if st is not None and not stat.S_ISREG(st.st_mode):
+                raise FilesError(400, "not_a_file", "Only files can be saved.")
+            if expect is not None:
+                if not isinstance(expect, dict) or st is None or \
+                        expect.get("mtime_ns") != st.st_mtime_ns or \
+                        expect.get("size") != st.st_size:
+                    raise FilesError(409, "changed",
+                                     "The file changed on disk since it was opened.")
+            mode = stat.S_IMODE(st.st_mode) if st is not None else None
+            self._write_into(dfd, name, mode, lambda f: f.write(data), True)
+            after = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+        finally:
+            os.close(dfd)
         return {"mtime_ns": after.st_mtime_ns, "size": after.st_size}
 
 
-def _unlink_quietly(path):
+def _lexists_at(dfd, name):
     try:
-        os.unlink(path)
+        os.stat(name, dir_fd=dfd, follow_symlinks=False)
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def _remove_at(dfd, name, depth=0):
+    """Deletes name in the folder dfd: a link or file is unlinked (a link's target stays); a
+    folder is emptied through its own descriptor, opened without following links."""
+    st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    if not stat.S_ISDIR(st.st_mode):
+        os.unlink(name, dir_fd=dfd)
+        return
+    if depth > 256:
+        raise FilesError(400, "too_deep", "This folder is nested too deeply to delete here.")
+    cfd = os.open(name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=dfd)
+    try:
+        if not stat.S_ISDIR(os.fstat(cfd).st_mode):
+            raise FilesError(409, "changed", "It changed while being deleted.")
+        for child in os.listdir(cfd):
+            _remove_at(cfd, child, depth + 1)
+    finally:
+        os.close(cfd)
+    os.rmdir(name, dir_fd=dfd)
+
+
+def _unlink_quietly(name, dfd=None):
+    try:
+        os.unlink(name, dir_fd=dfd)
     except OSError:
         pass

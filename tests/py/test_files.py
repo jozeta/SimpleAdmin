@@ -244,3 +244,40 @@ class TextTests(Tree):
         self.assertTrue(os.path.islink(os.path.join(self.root, "a-link")))
         with open(os.path.join(self.root, "docs", "a.txt")) as f:
             self.assertEqual(f.read(), "via link\n")
+
+
+class RaceTests(Tree):
+    """The folder is swapped for a link to the outside after the path check, before the change:
+    nothing may happen outside the root."""
+
+    def swapping_area(self):
+        root, outside = self.root, self.outside
+
+        class Swapping(sa.FileArea):
+            def inside(self, rel):
+                real = super().inside(rel)
+                docs = os.path.join(root, "docs")
+                if rel == "docs" and not os.path.islink(docs):
+                    os.rename(docs, docs + "-old")
+                    os.symlink(outside, docs)
+                return real
+        return Swapping(self.root)
+
+    def test_mkdir_upload_and_delete_stay_inside(self):
+        with open(os.path.join(self.outside, "keep.txt"), "w") as f:
+            f.write("keep")
+        for call in (lambda a: a.mkdir("docs", "x"),
+                     lambda a: a.upload("docs", "x", 1, reader(b"z"), False),
+                     lambda a: a.delete("docs/keep.txt"),
+                     lambda a: a.listing("docs")):
+            shutil.rmtree(os.path.join(self.root, "docs-old"), True)
+            if os.path.islink(os.path.join(self.root, "docs")):
+                os.unlink(os.path.join(self.root, "docs"))
+                os.makedirs(os.path.join(self.root, "docs"))
+            self.refused(call, self.swapping_area(), codes=("outside_root",))
+        self.assertEqual(sorted(os.listdir(self.outside)), ["keep.txt", "secret.txt"])
+
+    def test_fd_path_names_an_open_folder(self):
+        fd = os.open(self.root, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        self.assertEqual(os.path.realpath(sa.fd_path(fd)), os.path.realpath(self.root))
