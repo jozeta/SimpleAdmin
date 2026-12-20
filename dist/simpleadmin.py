@@ -9782,7 +9782,8 @@ def _linux_firewall(system):
     firewalld = None  # True running, False installed but stopped, None not installed
     if system.exists("/usr/bin/firewall-cmd"):
         active = (_try(system, ["/usr/bin/systemctl", "is-active", "firewalld.service"]) or "")
-        firewalld = active.strip() == "active"
+        # Only a clear answer counts; no systemd, a timeout or "activating" can't tell.
+        firewalld = {"active": True, "inactive": False, "failed": False}.get(active.strip())
         if firewalld:
             return _check("firewall", title, "ok", "firewalld is running.")
     ufw = None  # True active, False inactive, None not installed or unreadable
@@ -9801,6 +9802,9 @@ def _linux_firewall(system):
     if ufw is False:
         return _check("firewall", title, "attention", "ufw is installed but inactive.",
                       "sudo ufw enable (allow SSH first if you use it: sudo ufw allow ssh)")
+    if system.exists("/usr/bin/firewall-cmd"):
+        return _check("firewall", title, "unknown", "firewalld is installed, but whether it "
+                      "runs couldn't be read.", "sudo firewall-cmd --state")
     return _check("firewall", title, "unknown",
                   "No firewall tool found (firewalld or ufw); nftables rules can only be read "
                   "as root.")
@@ -9891,12 +9895,13 @@ def _linux_ssh(system):
     # Passwords also work through keyboard-interactive sign-in when PAM is on.
     kbd = conf.get("kbdinteractiveauthentication", conf.get("challengeresponseauthentication",
                                                             "yes"))
-    passwords = conf.get("passwordauthentication", "yes") != "no" or \
-        (conf.get("usepam", "no") == "yes" and kbd != "no")
+    plain = conf.get("passwordauthentication", "yes") != "no"
+    keyboard = conf.get("usepam", "no") == "yes" and kbd != "no"
+    passwords = plain or keyboard
     root = conf.get("permitrootlogin", "prohibit-password") == "yes"
     title = "SSH sign-in"
-    how = ("In /etc/ssh/sshd_config set PasswordAuthentication no and PermitRootLogin no, after "
-           "adding your SSH key, then restart sshd.")
+    how = ("In /etc/ssh/sshd_config set PasswordAuthentication no, KbdInteractiveAuthentication no "
+           "and PermitRootLogin no, after adding your SSH key, then restart sshd.")
     if not complete:
         return _check("ssh", title, "unknown",
                       "Some SSH settings can only be read as root.",
@@ -9906,9 +9911,13 @@ def _linux_ssh(system):
                       "SSH accepts passwords, also for root.", how)
     if root:
         return _check("ssh", title, "attention", "SSH lets root sign in.", how)
-    if passwords:
+    if plain:
         return _check("ssh", title, "attention",
                       "SSH accepts passwords, which can be guessed; keys are safer.", how)
+    if keyboard:
+        return _check("ssh", title, "attention",
+                      "SSH still accepts passwords through keyboard-interactive sign-in (PAM).",
+                      how)
     return _check("ssh", title, "ok", "SSH accepts keys only.")
 
 

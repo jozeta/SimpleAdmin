@@ -301,6 +301,17 @@ class LinuxCheckTests(unittest.TestCase):
         self.assertEqual(check["state"], "attention")
         self.assertIn("firewalld", check["detail"])
 
+    def test_firewalld_state_unreadable_is_not_stopped(self):
+        for answer in (None, "activating\n"):
+            commands = {} if answer is None else {self.FIREWALLD: answer}
+            system = FakeSystem(commands=commands, files={"/usr/bin/firewall-cmd": ""})
+            check = self.run_checks(system)["firewall"]
+            self.assertEqual(check["state"], "unknown", answer)
+            self.assertIn("firewalld is installed", check["detail"])
+        system = FakeSystem(commands={self.FIREWALLD: "failed\n"},
+                            files={"/usr/bin/firewall-cmd": ""})
+        self.assertEqual(self.run_checks(system)["firewall"]["state"], "attention")
+
     def test_stopped_firewalld_with_active_ufw(self):
         system = FakeSystem(commands={self.FIREWALLD: "inactive\n",
                                       "/usr/sbin/ufw status": "Status: active\n"},
@@ -407,7 +418,10 @@ class LinuxCheckTests(unittest.TestCase):
     def test_ssh_keyboard_interactive_with_pam_takes_passwords(self):
         system = FakeSystem(files={"/etc/ssh/sshd_config":
                                    "PasswordAuthentication no\nUsePAM yes\n"})
-        self.assertEqual(self.run_checks(system)["ssh"]["state"], "attention")
+        check = self.run_checks(system)["ssh"]
+        self.assertEqual(check["state"], "attention")
+        self.assertIn("KbdInteractiveAuthentication no", check["how"])
+        self.assertIn("keyboard", check["detail"].lower())
         system = FakeSystem(files={"/etc/ssh/sshd_config":
                                    "PasswordAuthentication no\nUsePAM yes\n"
                                    "ChallengeResponseAuthentication no\n"})
