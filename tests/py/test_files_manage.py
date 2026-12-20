@@ -328,3 +328,43 @@ class UnreadableFolderTests(Tree):
         err = self.refused(self.area.copy, "locked", "docs", None, codes=("permission_denied",))
         self.assertEqual(err.status, 403)
         self.assertEqual(sorted(os.listdir(os.path.join(self.root, "docs"))), ["a.txt", "deep"])
+
+
+class ScopedReviewTests(Tree):
+    def test_a_move_that_cant_remove_the_old_name_leaves_no_second_copy(self):
+        real = os.unlink
+
+        def refuse(name, *a, **kw):
+            if name == "a.txt" and kw.get("dir_fd") is not None and not a:
+                if os.path.exists(os.path.join(self.root, "a.txt")) and \
+                        os.path.exists(os.path.join(self.root, "docs", "a.txt")) and \
+                        not getattr(refuse, "done", False):
+                    refuse.done = True
+                    raise PermissionError(13, "Permission denied")
+            return real(name, *a, **kw)
+        with mock.patch.object(sa.os, "unlink", side_effect=refuse):
+            self.refused(self.area.move, "docs/a.txt", "", None, codes=("permission_denied",))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "a.txt")))
+        self.assertEqual(read(os.path.join(self.root, "docs", "a.txt")), b"hello\n")
+
+    def test_folder_modes_are_set_deepest_first(self):
+        os.makedirs(os.path.join(self.root, "src", "a", "b"))
+        order = []
+        real = sa._chmod_at
+        with mock.patch.object(sa, "_chmod_at",
+                               side_effect=lambda d, p, m: (order.append(len(p)), real(d, p, m))):
+            self.area.copy("src", "", "copy")
+        self.assertEqual(order, sorted(order, reverse=True))
+        self.assertEqual(len(order), 3)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can list any folder")
+    def test_a_folder_above_the_destination_that_cant_be_listed_doesnt_matter(self):
+        gate = os.path.join(self.root, "gate")
+        os.makedirs(os.path.join(gate, "in"))
+        os.chmod(gate, 0o311)  # enter and write, not list
+        self.addCleanup(os.chmod, gate, 0o755)
+        self.area.copy("docs", "gate/in", None)
+        self.area.move("docs", "gate/in", "moved")
+        self.assertTrue(os.path.isdir(os.path.join(gate, "in", "moved")))
+        self.refused(self.area.copy, "gate", "gate/in", None,
+                     codes=("into_itself", "permission_denied"))

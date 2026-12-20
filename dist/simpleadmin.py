@@ -11769,23 +11769,24 @@ class FileArea:
         if not stat.S_ISDIR(st.st_mode):
             return False
         target = (st.st_dev, st.st_ino)
-        top = os.stat(self.root)
-        top = (top.st_dev, top.st_ino)
-        fd = os.dup(dfd)
-        try:
-            for _ in range(4096):
-                here = os.fstat(fd)
-                here = (here.st_dev, here.st_ino)
-                if here == target:
-                    return True
-                if here == top:
-                    return False
-                up = os.open("..", os.O_RDONLY | _O_DIRECTORY, dir_fd=fd)
-                os.close(fd)
-                fd = up
+        here = os.fstat(dfd)
+        if (here.st_dev, here.st_ino) == target:
+            return True
+        # Up the destination's real path to the root, comparing identities. stat needs only
+        # search permission on the way, which reaching dfd already proved (opening ".." would
+        # need every folder above to be readable).
+        where = fd_path(dfd)
+        if where is None or not self._within(where):
             return True  # can't tell: refuse
-        finally:
-            os.close(fd)
+        while where != self.root and len(where) > len(self.root):
+            where = os.path.dirname(where)
+            try:
+                up = os.stat(where, follow_symlinks=False)
+            except OSError:
+                return True
+            if (up.st_dev, up.st_ino) == target:
+                return True
+        return False
 
     def move(self, rel, to, name, activity=None):
         """Moves the entry rel into the folder to, as name (default: its own). Never
@@ -11890,7 +11891,7 @@ class FileArea:
             os.mkdir(tmp, 0o700, dir_fd=dfd)
             modes = []  # (names from tmp, mode): set only once everything is copied
             _copy_tree(sfd, sname, dfd, tmp, activity, 0, modes, ())
-            for parts, mode in reversed(modes):  # deepest first
+            for parts, mode in modes:  # deepest first: each folder is added after its contents
                 _chmod_at(dfd, (tmp,) + parts, mode)
             if _lexists_at(dfd, name):  # a check, then the act: rename would replace an
                 raise _exists()         # empty folder that appeared in between
@@ -12243,7 +12244,11 @@ def _move_by_link(sfd, sname, dfd, name):
         return False  # EPERM, ENOTSUP, EMLINK...: fall back to rename
     except NotImplementedError:
         return False
-    os.unlink(sname, dir_fd=sfd)
+    try:
+        os.unlink(sname, dir_fd=sfd)
+    except BaseException:
+        _unlink_quietly(name, dfd)  # the old name stays, so the new one must go
+        raise
     return True
 
 
