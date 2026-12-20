@@ -946,11 +946,12 @@ def _mount_fs_type(lines, dev):
 
 
 def _system_file(real, st):
-    """True for a file on a Linux pseudo filesystem (/proc, /sys), whose size is made up so it
-    must be read to its end; refuses one whose reading would take data from the system."""
+    """True for a file on a Linux pseudo filesystem (/proc, /sys), or any that reports size 0,
+    whose size may be made up so it must be read to its end; refuses one whose reading would
+    take data from the system."""
     fs = _fs_type(st.st_dev)
     if fs not in PSEUDO_FS:
-        return False
+        return st.st_size == 0  # may be one too, on a filesystem not listed (FUSE: lxcfs)
     if fs in UNREADABLE_FS or (fs == "proc" and os.path.basename(real) == "kmsg"):
         raise FilesError(400, "not_a_file", "Reading this system file would take its data "
                                             "away from the system, so SimpleAdmin doesn't.")

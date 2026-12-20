@@ -267,7 +267,7 @@ swapped for a link after the path check can't send a write or delete outside. Wh
 path can't be read the request fails with `500 cannot_verify` rather than going ahead.
 
 System files: on Linux a file on a pseudo filesystem (`proc`, `sysfs` and the like, told by its
-device in `/proc/self/mountinfo`) makes up its size, so download and the editor read it to its end
+device in `/proc/self/mountinfo`) makes up its size, so download and the editor read it (and any file that reports size 0) to its end
 without waiting, up to 16 MiB for a download and 1 MiB for the editor (`413 too_large` beyond),
 and send its real length. One that would wait for data, can't be read, or whose reading would take
 data away from the system (`/proc/kmsg`, `tracefs`, `debugfs` and similar) gives `400 not_a_file`;

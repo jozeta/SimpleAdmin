@@ -134,6 +134,14 @@ class DownloadTests(Tree):
                 self.assertEqual((f.read(), got), (b"hello\n", 6))
                 self.assertEqual(self.area.read_text("docs/a.txt")["text"], "hello\n")
 
+    def test_any_file_that_reports_size_0_is_read_to_its_end(self):
+        self.on_fs("fuse.lxcfs")  # lxcfs over /proc/cpuinfo in a container
+        self.fake_size(0)
+        f, got, _ = self.area.open_download("docs/a.txt")
+        self.addCleanup(f.close)
+        self.assertEqual((f.read(), got), (b"hello\n", 6))
+        self.assertEqual(self.area.read_text("docs/a.txt")["text"], "hello\n")
+
     def test_an_ordinary_file_keeps_its_stat_size(self):
         self.on_fs("ext4")
         f, got, _ = self.area.open_download("docs/a.txt")
