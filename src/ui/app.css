@@ -47,6 +47,7 @@ body { min-height: 100dvh; }
 .sa-i-key { --sa-icon: url("vendor/lada-glass/2.6.0/icons/key.svg"); }
 .sa-i-trash { --sa-icon: url("vendor/lada-glass/2.6.0/icons/trash.svg"); }
 .sa-i-shield { --sa-icon: url("vendor/lada-glass/2.6.0/icons/shield.svg"); }
+.sa-i-refresh { --sa-icon: url("vendor/lada-glass/2.6.0/icons/refresh.svg"); }
 
 /* ---- per-metric accents: a data-accent on a card re-resolves the accent there ---------------- */
 .sa-metric { --lg-accent: var(--lg-accent-d); --lg-accent-2: var(--lg-accent-2-d); }
@@ -330,5 +331,5 @@ body { min-height: 100dvh; }
 .sa-sec-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--lg-space-xs) var(--lg-space-s); }
 .sa-sec-title { margin: 0; font-size: 1rem; }
 .sa-sec-detail { margin: var(--lg-space-xs) 0 0; }
-.sa-sec-how { margin: var(--lg-space-xs) 0 0; color: var(--lg-muted); font-size: 0.9rem; }
+.sa-sec-how { margin: var(--lg-space-xs) 0 0; color: var(--lg-muted); font-size: 0.92em; }
 .sa-sec-attention { border-left: 3px solid var(--lg-warn); }

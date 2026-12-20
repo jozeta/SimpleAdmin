@@ -64,19 +64,48 @@ class LinuxParserTests(unittest.TestCase):
                                     "PermitRootLogin prohibit-password\n",
             "/etc/ssh/sshd_config.d/50-cloud.conf": "passwordauthentication  no\n",
         }
-        got = sa.sshd_settings("/etc/ssh/sshd_config", files.__getitem__,
-                               lambda pattern: sorted(p for p in files if p.endswith(".conf")))
+        got, complete = sa.sshd_settings(
+            "/etc/ssh/sshd_config", files.__getitem__,
+            lambda pattern: sorted(p for p in files if p.endswith(".conf")))
+        self.assertTrue(complete)
         self.assertEqual(got, {"passwordauthentication": "no",
                                "permitrootlogin": "prohibit-password"})
 
     def test_sshd_stops_at_match(self):
         files = {"/c": "Match User bob\n    PasswordAuthentication no\n"}
-        self.assertEqual(sa.sshd_settings("/c", files.__getitem__, lambda p: []), {})
+        self.assertEqual(sa.sshd_settings("/c", files.__getitem__, lambda p: [])[0], {})
 
     def test_sshd_equals_form(self):
         files = {"/c": "PasswordAuthentication=no\n"}
-        self.assertEqual(sa.sshd_settings("/c", files.__getitem__, lambda p: []),
+        self.assertEqual(sa.sshd_settings("/c", files.__getitem__, lambda p: [])[0],
                          {"passwordauthentication": "no"})
+
+    def test_sshd_unreadable_include_is_incomplete(self):
+        def read(path):
+            if path.endswith(".conf"):
+                raise PermissionError(path)
+            return "Include /d/*.conf\nPasswordAuthentication no\n"
+        got, complete = sa.sshd_settings("/c", read, lambda p: ["/d/50-cloud-init.conf"])
+        self.assertFalse(complete)
+
+    def test_sshd_self_include_reads_each_file_once(self):
+        reads = []
+
+        def read(path):
+            reads.append(path)
+            return "Include /c /c /c\n"
+        sa.sshd_settings("/c", read, lambda p: [p])
+        self.assertEqual(reads, ["/c"])
+
+    def test_sshd_file_count_is_capped(self):
+        reads = []
+
+        def read(path):
+            reads.append(path)
+            return "Include /n%d\n" % len(reads)
+        _, complete = sa.sshd_settings("/n0", read, lambda p: [p])
+        self.assertLessEqual(len(reads), 64)
+        self.assertFalse(complete)
 
 
 def _settings(**over):
@@ -269,6 +298,20 @@ class LinuxCheckTests(unittest.TestCase):
         self.assertEqual(check["state"], "attention")
         self.assertIn("password", check["detail"].lower())
 
+    def test_ssh_unreadable_drop_in_cannot_tell(self):
+        class Locked(FakeSystem):
+            def read(self, path):
+                if path.endswith(".conf"):
+                    raise PermissionError(path)
+                return super().read(path)
+        system = Locked(files={
+            "/etc/ssh/sshd_config": "Include /etc/ssh/sshd_config.d/*.conf\n"
+                                    "PasswordAuthentication no\n",
+            "/etc/ssh/sshd_config.d/50-cloud-init.conf": "PasswordAuthentication yes\n"})
+        check = self.run_checks(system)["ssh"]
+        self.assertEqual(check["state"], "unknown")
+        self.assertIn("root", check["detail"])
+
     def test_ssh_root_login_with_password(self):
         system = FakeSystem(files={"/etc/ssh/sshd_config":
                                    "PasswordAuthentication no\nPermitRootLogin yes\n"})
@@ -280,6 +323,24 @@ class LinuxCheckTests(unittest.TestCase):
         system = FakeSystem(files={"/sys/fs/selinux/enforce": "1"})
         self.assertEqual(self.run_checks(system)["mac"]["state"], "ok")
         self.assertEqual(self.run_checks(FakeSystem())["mac"]["state"], "attention")
+
+
+class LocalReadTests(unittest.TestCase):
+    def test_reads_regular_files_only(self):
+        import os
+        import tempfile
+        d = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(d))
+        fifo = os.path.join(d, "fifo")
+        os.mkfifo(fifo)
+        with self.assertRaises(OSError):
+            sa.LocalSystem(False).read(fifo)  # must not block
+        with self.assertRaises(OSError):
+            sa.LocalSystem(False).read(d)
+        path = os.path.join(d, "f")
+        with open(path, "w") as f:
+            f.write("x" * 100000)
+        self.assertEqual(len(sa.LocalSystem(False).read(path)), 65536)
 
 
 class CacheTests(unittest.TestCase):

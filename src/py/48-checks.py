@@ -4,6 +4,7 @@
 import glob as _glob
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -64,21 +65,31 @@ def parse_apt_periodic(text):
     return on
 
 
-def sshd_settings(path, read, glob, _depth=0):
-    """The global sshd keywords (lower case) as sshd reads them: the first value wins, Include
-    expands in place, and parsing stops at the first Match block (what follows is conditional)."""
-    out = {}
-    _sshd_into(out, path, read, glob, _depth)
-    return out
+_SSHD_MAX_FILES = 64
 
 
-def _sshd_into(out, path, read, glob, depth):
-    """Returns False once a Match line was met, so the caller stops too."""
-    if depth > 8:
+def sshd_settings(path, read, glob):
+    """(settings, complete): the global sshd keywords (lower case) as sshd reads them, the first
+    value winning, Include expanded in place, stopping at the first Match block (what follows is
+    conditional). complete is False when a file couldn't be read (often: only root may) or there
+    were more than _SSHD_MAX_FILES files, so the settings may not be what sshd uses."""
+    state = {"out": {}, "seen": set(), "complete": True}
+    _sshd_into(state, path, read, glob)
+    return state["out"], state["complete"]
+
+
+def _sshd_into(state, path, read, glob):
+    """Returns False once a Match line was met, so the callers stop too."""
+    if path in state["seen"]:
         return True
+    if len(state["seen"]) >= _SSHD_MAX_FILES:
+        state["complete"] = False
+        return False
+    state["seen"].add(path)
     try:
         text = read(path)
     except (OSError, KeyError, UnicodeDecodeError):
+        state["complete"] = False
         return True
     for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip()
@@ -94,10 +105,10 @@ def _sshd_into(out, path, read, glob, depth):
                 if not pattern.startswith("/"):
                     pattern = "/etc/ssh/" + pattern
                 for name in glob(pattern):
-                    if not _sshd_into(out, name, read, glob, depth + 1):
+                    if not _sshd_into(state, name, read, glob):
                         return False
             continue
-        out.setdefault(key, value.split()[0].lower() if value else "")
+        state["out"].setdefault(key, value.split()[0].lower() if value else "")
     return True
 
 
@@ -113,8 +124,18 @@ class LocalSystem:
         return proc.stdout.decode("utf-8", "replace")
 
     def read(self, path):
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return f.read(65536)
+        """At most 64 KiB of a regular file. Anything else (a FIFO, a device, a folder) raises
+        OSError at once instead of blocking."""
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("not a regular file: %s" % path)
+            with os.fdopen(fd, "rb") as f:
+                fd = None
+                return f.read(65536).decode("utf-8", "replace")
+        finally:
+            if fd is not None:
+                os.close(fd)
 
     def exists(self, path):
         return os.path.exists(path)
@@ -345,12 +366,16 @@ def _linux_ssh(system):
     path = "/etc/ssh/sshd_config"
     if not system.exists(path):
         return None
-    conf = sshd_settings(path, system.read, system.glob)
+    conf, complete = sshd_settings(path, system.read, system.glob)
     passwords = conf.get("passwordauthentication", "yes") != "no"
     root = conf.get("permitrootlogin", "prohibit-password") == "yes"
     title = "SSH sign-in"
     how = ("In /etc/ssh/sshd_config set PasswordAuthentication no and PermitRootLogin no, after "
            "adding your SSH key, then restart sshd.")
+    if not complete:
+        return _check("ssh", title, "unknown",
+                      "Some SSH settings can only be read as root.",
+                      "Run SimpleAdmin as root to check.")
     if root and passwords:
         return _check("ssh", title, "attention",
                       "SSH accepts passwords, also for root.", how)

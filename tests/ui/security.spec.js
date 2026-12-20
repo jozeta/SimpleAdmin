@@ -87,3 +87,12 @@ test.describe("turned off", () => {
     await expect(page.locator(".sa-sidebar").getByRole("link", { name: "Security" })).toHaveCount(0);
   });
 });
+
+test("every icon on the page has an image", async ({ page, server }) => {
+  await page.route("**/api/security", (route) => route.fulfill({ json: SAMPLE }));
+  await open(page, server);
+  await expect(page.locator(".sa-sec-item")).toHaveCount(4);
+  const missing = await page.locator(".sa-security-page .sa-i").evaluateAll((els) =>
+    els.filter((e) => !getComputedStyle(e).getPropertyValue("--sa-icon").trim()).map((e) => e.className));
+  expect(missing).toEqual([]);
+});
