@@ -43,8 +43,11 @@ npx eslint src/ui                                    # ESLint with no-unsanitize
 .venv/bin/ruff check .                               # Python lint
 ```
 
-- Planned: PowerShell unit tests (Pester 5), PSScriptAnalyzer, and the contract suite against
-  `dist/simpleadmin.ps1` (`SA_SERVER=ps`); CI on Ubuntu, macOS and Windows.
+- CI (`.github/workflows/ci.yml`): lint, `build.py --check` and unit tests on Ubuntu and macOS with
+  Python 3.9 and 3.13; the contract suite (`SA_SERVER=py`) on Ubuntu and macOS; ESLint and Playwright
+  on Ubuntu. `security.yml`: Semgrep, gitleaks, npm audit, dependency review.
+- Planned with the Windows server's merge: Pester 5, PSScriptAnalyzer and the contract suite against
+  `dist/simpleadmin.ps1` (`SA_SERVER=ps`, Windows PowerShell 5.1 and PowerShell 7) as Windows CI jobs.
 - `python3 build.py --check` fails if `dist/` is out of date.
 
 ## Layout

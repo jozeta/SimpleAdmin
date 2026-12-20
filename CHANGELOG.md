@@ -4,6 +4,8 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+- SECURITY.md has a real threat model: assets, untrusted input, trust boundaries and the top risks, including that tunnels and reverse proxies are invisible to the reachability check and that browsers share the session cookie with other HTTPS services on the same host name.
+- CI runs the API contract suite on Ubuntu and macOS, and ESLint and the Playwright browser tests on Ubuntu.
 - `EXTRA_HOSTS` setting (macOS and Linux): extra host names or IP addresses SimpleAdmin answers to and puts in its certificate, for a router DNS name, a Tailscale name or a VPN address. Exact names only (no wildcards, ports or schemes); invalid entries stop start-up with a clear message. A config file without the line works as before.
 - Dashboard: times use a 24-hour clock (`18:36:48`) in every locale, in the "Live, updated" line and on the chart axes.
 - Dashboard: the system card shows "Local network" and "Internet" reachability, each with an icon and words. `/api/system` gains `reach` (see docs/api.md); only direct connections are visible, so tunnels, reverse proxies and port forwards that rewrite addresses aren't detected. The indicator is worked out from the socket SimpleAdmin actually listens on, and every IPv6 wildcard spelling of `BIND` (`::`, `::0`, `0::0`) now listens on IPv4 and IPv6.
