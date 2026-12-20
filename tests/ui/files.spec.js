@@ -45,8 +45,9 @@ test("lists folders first, opens a folder and comes back by the breadcrumb", asy
   await expect(rowOf(page, "photo.bin").locator(".sa-file-meta")).toHaveText(/^4 B · .*\b\d{2}:\d{2}$/);
   await rowOf(page, "docs").getByRole("button", { name: "Open folder docs" }).click();
   await expect(page.locator(".sa-crumb-current")).toHaveText("docs");
+  await expect(page.locator(".sa-crumbs")).not.toContainText("Home");
   expect(await names(page)).toEqual(["notes.txt"]);
-  await page.locator(".sa-crumbs").getByRole("button", { name: "Home" }).click();
+  await page.locator(".sa-crumbs").getByRole("button", { name: path.basename(ROOT), exact: true }).click();
   await expect(rowOf(page, "photo.bin")).toBeVisible();
   expect(cspErrors).toEqual([]);
 });
@@ -439,7 +440,7 @@ test.describe("the file manager", () => {
     await openFiles(page, server);
     await rowOf(page, "docs").getByRole("button", { name: "Open folder docs" }).click();
     await pick(page, "notes.txt", "Copy");
-    await page.locator(".sa-crumbs").getByRole("button", { name: "Home" }).click();
+    await page.locator(".sa-crumbs").getByRole("button", { name: path.basename(ROOT), exact: true }).click();
     await page.getByRole("button", { name: "Paste notes.txt" }).click();
     await expect(rowOf(page, "notes.txt")).toBeVisible();
     expect(fs.readFileSync(path.join(ROOT, "notes.txt"), "utf8")).toBe("line one\nline two\n");
@@ -511,6 +512,7 @@ test.describe("the file manager", () => {
     await dialog.getByRole("button", { name: "Close" }).click();
     await pick(page, "docs", "Properties");
     await expect(page.getByRole("dialog", { name: "docs" }).getByText("1 item")).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "docs" }).getByText(path.basename(ROOT), { exact: true })).toBeVisible();
   });
 });
 

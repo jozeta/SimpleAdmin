@@ -57,6 +57,11 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(s.file_root, sa.Path("~").expanduser())
         self.assertEqual(s.state_dir, sa.Path("~/.simpleadmin").expanduser())
 
+    def test_shipped_file_root_is_the_filesystem_root(self):
+        from pathlib import Path
+        head = (Path(__file__).resolve().parents[2] / "src/templates/head.py").read_text()
+        self.assertIn('\nFILE_ROOT = "/"\n', head)
+
     def test_port_range(self):
         for bad in (0, -1, 65536):
             with self.assertRaises(sa.SettingsError) as cm:

@@ -84,7 +84,7 @@ tests/
   `/api/system` `reach` is not part of that exception: it is in the Windows server's first cut
   (the contract test asserts it for both backends).
 - **Config block** at the top of each dist file: `PASSWORD` (plain text, no strength rules, on the
-  user's decision), `PORT` 8443, `BIND`, `HTTPS` true, `FILE_ROOT` home, `IDLE_TIMEOUT_MINUTES` 30,
+  user's decision), `PORT` 8443, `BIND`, `HTTPS` true, `FILE_ROOT` `/` (Windows `%SystemDrive%\`), `IDLE_TIMEOUT_MINUTES` 30,
   `ALLOWED_NETWORKS` private, `SHELL`, `FEATURES`, `EXTRA_HOSTS` empty (macOS/Linux so far),
   `STATE_DIR`. Keep it in sync with the README's Configuration table.
 - **Security model** (this is remote code execution by design; keep every layer):

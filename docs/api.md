@@ -92,7 +92,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/users/<name>/password` `{password}` | as above | `204` |
 | `POST /api/users/<name>/lock` `{locked, end_sessions}` | as above | `204`, or `200 {warning}` when the change worked only in part (see "Lock and unlock") |
 | `POST /api/users/<name>/delete` `{keep_home}` | as above | `204` |
-| `GET /api/files?path=` | session; `files` on | `{path, fold_case, entries:[{name, type, size, mtime}]}` (see "Files") |
+| `GET /api/files?path=` | session; `files` on | `{path, root_name, fold_case, entries:[{name, type, size, mtime}]}` (see "Files") |
 | `GET /api/files/download?path=` | as above | `200` the file's bytes, `application/octet-stream`, `Content-Disposition: attachment` |
 | `POST /api/files/upload?path=&name=&overwrite=1` raw body | session + origin + header; `files` on | `201`; `409 exists` without `overwrite=1`; `409 is_folder`; `507 no_space`; `411 length_required` |
 | `POST /api/files/mkdir` `{path, name}` | as above | `201`; `409 exists` |
@@ -255,7 +255,8 @@ its target). Names (`name`) are one part: not `.` or `..`, no `/` or NUL, at mos
 otherwise `400 bad_name`. A missing entry gives `404 not_found`; no permission gives
 `403 permission_denied` with what couldn't be done.
 
-`fold_case` is `true` when the disk treats names that differ only in case as one (macOS by
+`root_name` is the root's own name for display: `/` for the whole disk on macOS and Linux, the
+drive (`C:`) on Windows, otherwise the root folder's last part; never its full path. `fold_case` is `true` when the disk treats names that differ only in case as one (macOS by
 default), so a client can spot a clash before uploading. `entries` lists folders first, then by name (case-insensitive); `type` is `dir`, `file`, `link` or
 `other`, `size` is bytes (0 except for files), `mtime` Unix seconds. `path` in the answer is the
 folder's real path relative to the root (a link inside the root is resolved).
@@ -264,6 +265,13 @@ Every change is made through a descriptor of the folder it touches, opened witho
 link and checked to be inside the root (macOS `F_GETPATH`, Linux `/proc/self/fd`), so a folder
 swapped for a link after the path check can't send a write or delete outside. Where a descriptor's
 path can't be read the request fails with `500 cannot_verify` rather than going ahead.
+
+System files: on Linux a file on a pseudo filesystem (`proc`, `sysfs` and the like, told by its
+device in `/proc/self/mountinfo`) makes up its size, so download and the editor read it (and any file that reports size 0) to its end
+without waiting, up to 16 MiB for a download and 1 MiB for the editor (`413 too_large` beyond),
+and send its real length. One that would wait for data, can't be read, or whose reading would take
+data away from the system (`/proc/kmsg`, `tracefs`, `debugfs` and similar) gives `400 not_a_file`;
+so does copying anything on a pseudo filesystem.
 
 Upload: the body is the file's bytes (`Content-Length` required, chunked refused). It is written to
 a temporary `.sa-<hex>.tmp` in the same folder (created with `O_EXCL | O_NOFOLLOW`), synced, then

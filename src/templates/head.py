@@ -12,8 +12,9 @@ PORT = 8443
 BIND = "0.0.0.0"
 # Serve HTTPS with a self-signed certificate. Set to False only on a network you fully trust.
 HTTPS = True
-# Folder where the file browser starts and is confined to. "~" = your home folder.
-FILE_ROOT = "~"
+# Folder where the file browser starts and is confined to. "/" = the whole disk, "~" or empty =
+# your home folder.
+FILE_ROOT = "/"
 # Stop the server after this many minutes with no activity. 0 = never.
 IDLE_TIMEOUT_MINUTES = 30
 # Who may connect. "private" = this computer, home/office networks (RFC 1918),

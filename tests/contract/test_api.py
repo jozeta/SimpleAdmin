@@ -389,6 +389,7 @@ class FilesTests(ContractCase):
         names = [e["name"] for e in resp.json()["entries"]]
         self.assertEqual(names, ["docs", "out-link"])
         self.assertNotIn(self.root, resp.text())
+        self.assertEqual(resp.json()["root_name"], os.path.basename(self.root))
         resp = client.get(self.q("/api/files/download", path="docs/a.txt"))
         self.assertEqual((resp.status, resp.body), (200, b"hello\n"))
         self.assertEqual(resp.header("Content-Type"), "application/octet-stream")

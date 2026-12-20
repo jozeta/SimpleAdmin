@@ -52,10 +52,12 @@ The design limits who can reach the login, protects the session, and keeps each 
 3. **Server → system**: commands run as argument lists, never through an interpolated shell (only the
    terminal is a shell); paths are resolved and confined to `FILE_ROOT`; account names and passwords
    are validated before any tool sees them.
-   On Windows `FILE_ROOT` defaults to the whole system drive (`%SystemDrive%\`, normally `C:\`),
-   on the owner's decision (2026-12-20). Run as administrator, Files can then change anything on
-   that drive, including `C:\Windows` and other users' profiles. Set `FILE_ROOT` to a smaller folder
-   to narrow it; on macOS and Linux it stays the home folder.
+   `FILE_ROOT` defaults to the whole disk: `/` on macOS and Linux, the system drive
+   (`%SystemDrive%\`, normally `C:\`) on Windows, on the owner's decision (2026-12-20). Files can
+   then reach everything the account running SimpleAdmin can; run as root or administrator, that is
+   the whole system, including `/etc`, `C:\Windows` and other users' folders. Set `FILE_ROOT` to a
+   smaller folder (`"~"` for the home folder) to narrow it. Only the root's own name (`/`, `C:`)
+   is sent to the browser, never a full path.
 4. **Server → browser**: a strict CSP with Trusted Types and no inline script; the UI renders every
    value from the computer with `textContent`.
 

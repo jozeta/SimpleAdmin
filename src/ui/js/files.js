@@ -62,6 +62,9 @@ function describe(err) {
 export function mountFiles(page, { editor = true } = {}) {
   let path = "";
   let data = null;
+  // The root's own name from the server ("/" for the whole disk, "C:" on Windows), never its path.
+  let rootName = "Home";
+  const underRoot = (rel) => (!rel ? rootName : rootName.endsWith("/") ? `${rootName}${rel}` : `${rootName}/${rel}`);
   let destroyed = false;
   let loadSeq = 0;
   const overlays = new Set();
@@ -176,6 +179,7 @@ export function mountFiles(page, { editor = true } = {}) {
     }
     if (destroyed || seq !== loadSeq) return;
     data = body;
+    if (typeof body.root_name === "string" && body.root_name) rootName = body.root_name;
     path = body.path;
     renderCrumbs();
     renderList();
@@ -183,7 +187,7 @@ export function mountFiles(page, { editor = true } = {}) {
 
   function renderCrumbs() {
     const parts = path ? path.split("/") : [];
-    const items = [{ label: "Home", path: "" }];
+    const items = [{ label: rootName, path: "" }];
     parts.forEach((part, i) => items.push({ label: part, path: parts.slice(0, i + 1).join("/") }));
     crumbs.replaceChildren(h("ol", {}, items.map((item, i) => {
       const last = i === items.length - 1;
@@ -616,7 +620,7 @@ export function mountFiles(page, { editor = true } = {}) {
       if (mine !== seq) return;
       cur = body.path;
       const parts = cur ? cur.split("/") : [];
-      const items = [{ label: "Home", path: "" }, ...parts.map((part, i) => ({ label: part, path: parts.slice(0, i + 1).join("/") }))];
+      const items = [{ label: rootName, path: "" }, ...parts.map((part, i) => ({ label: part, path: parts.slice(0, i + 1).join("/") }))];
       pickCrumbs.replaceChildren(h("ol", {}, items.map((item, i) => {
         if (i === items.length - 1) return h("li", {}, [h("span", { class: "sa-crumb-current", text: item.label, attrs: { "aria-current": "location" } })]);
         const b = h("button", { class: "sa-crumb", text: item.label, attrs: { type: "button" } });
@@ -684,13 +688,13 @@ export function mountFiles(page, { editor = true } = {}) {
     const kind = { dir: "Folder", file: "File", link: info.link_inside === null ? "Link outside" : "Link", other: "Special file" }[info.type] || "Item";
     const where = parentOf(info.path || "");
     const sizeText = (n) => (n >= 1024 ? `${bytes(n)} (${n.toLocaleString()} bytes)` : bytes(n));
-    const rows = [["Kind", kind], ["Where", where ? `Home/${where}` : "Home"]];
+    const rows = [["Kind", kind], ["Where", underRoot(where)]];
     if (info.type === "dir") {
       rows.push(["Contains", `${info.partial ? "At least " : ""}${plural(info.items || 0, "item", "items")}, ${sizeText(info.size || 0)}`]);
     } else if (info.type === "file") {
       rows.push(["Size", sizeText(info.size || 0)]);
     }
-    if (info.type === "link") rows.push(["Points to", info.link_inside === null ? "Somewhere outside the folder SimpleAdmin may use" : `Home/${info.link_inside}`]);
+    if (info.type === "link") rows.push(["Points to", info.link_inside === null ? "Somewhere outside the folder SimpleAdmin may use" : underRoot(info.link_inside)]);
     rows.push(["Modified", time(info.mtime)], ["Changed", time(info.ctime)], ["Created", time(info.created)]);
     rows.push(["Permissions", `${info.mode} (${info.mode_octal})`], ["Owner", `${info.owner}, group ${info.group}`]);
     const dl = h("dl", { class: "sa-props" }, rows.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })]));
