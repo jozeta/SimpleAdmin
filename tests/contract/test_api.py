@@ -428,6 +428,43 @@ class FilesTests(ContractCase):
         resp = client.post("/api/files/delete", {"path": ""})
         self.assertEqual(resp.status, 400)
 
+    def test_new_move_copy_and_info(self):
+        client = self.client()
+        resp = client.post("/api/files/new", {"path": "docs", "name": "n.txt"})
+        self.assertEqual(resp.status, 201)
+        self.assertEqual(os.path.getsize(os.path.join(self.root, "docs", "n.txt")), 0)
+        resp = client.post("/api/files/new", {"path": "docs", "name": "n.txt"})
+        self.assertEqual((resp.status, resp.json()["error"]), (409, "exists"))
+        self.assertEqual(client.post("/api/files/mkdir", {"path": "", "name": "dest"}).status, 201)
+        resp = client.post("/api/files/copy", {"from": "docs", "to": "dest"})
+        self.assertEqual(resp.status, 201)
+        with open(os.path.join(self.root, "dest", "docs", "a.txt")) as f:
+            self.assertEqual(f.read(), "hello\n")
+        resp = client.post("/api/files/copy", {"from": "docs/a.txt", "to": "docs",
+                                               "name": "a copy.txt"})
+        self.assertEqual(resp.status, 201)
+        resp = client.post("/api/files/move", {"from": "docs/a copy.txt", "to": ""})
+        self.assertEqual(resp.status, 204)
+        self.assertTrue(os.path.isfile(os.path.join(self.root, "a copy.txt")))
+        resp = client.post("/api/files/move", {"from": "docs", "to": "docs"})
+        self.assertEqual((resp.status, resp.json()["error"]), (400, "into_itself"))
+        resp = client.post("/api/files/move", {"from": "a copy.txt", "to": "out-link"})
+        self.assertEqual(resp.status, 403)
+        resp = client.post("/api/files/copy", {"from": "docs/a.txt", "to": "out-link"})
+        self.assertEqual(resp.status, 403)
+        self.assertEqual(sorted(os.listdir(self.outside)), ["secret.txt"])
+        resp = client.post("/api/files/move", {"from": "docs", "to": 5})
+        self.assertEqual(resp.status, 400)
+        resp = client.get(self.q("/api/files/info", path="docs/a.txt"))
+        self.assertEqual(resp.status, 200)
+        info = resp.json()
+        self.assertEqual((info["name"], info["type"], info["size"]), ("a.txt", "file", 6))
+        for key in ("mtime", "ctime", "mode", "mode_octal", "owner", "group", "link_inside"):
+            self.assertIn(key, info)
+        info = client.get(self.q("/api/files/info", path="out-link")).json()
+        self.assertEqual((info["type"], info["link_inside"]), ("link", None))
+        self.assertNotIn(self.outside, json.dumps(info))
+
     def test_text(self):
         client = self.client()
         resp = client.get(self.q("/api/files/text", path="docs/a.txt"))
