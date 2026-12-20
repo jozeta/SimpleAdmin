@@ -3,4 +3,5 @@
 baseline=2026-11              # held to the full security and UX baseline (rollout rules count as important)
 pwa=no                        # only works while the script runs on the target machine (decided 2026-12-17)
 # Windows users backend: not built until the Windows server exists; contract tests skip for ps; ends when Windows lands (decided 2026-12-18)
+# Windows files backend: same as the users backend; /api/files contract tests skip for ps until the Windows server lands (2026-12-20)
 # Windows security checks: same as the users backend; /api/security contract tests skip for ps until the Windows server lands (2026-12-20)

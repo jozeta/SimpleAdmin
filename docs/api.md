@@ -92,6 +92,14 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/users/<name>/password` `{password}` | as above | `204` |
 | `POST /api/users/<name>/lock` `{locked, end_sessions}` | as above | `204`, or `200 {warning}` when the change worked only in part (see "Lock and unlock") |
 | `POST /api/users/<name>/delete` `{keep_home}` | as above | `204` |
+| `GET /api/files?path=` | session; `files` on | `{path, entries:[{name, type, size, mtime}]}` (see "Files") |
+| `GET /api/files/download?path=` | as above | `200` the file's bytes, `application/octet-stream`, `Content-Disposition: attachment` |
+| `POST /api/files/upload?path=&name=&overwrite=1` raw body | session + origin + header; `files` on | `201`; `409 exists` without `overwrite=1`; `409 is_folder`; `507 no_space`; `411 length_required` |
+| `POST /api/files/mkdir` `{path, name}` | as above | `201`; `409 exists` |
+| `POST /api/files/rename` `{path, name}` | as above | `204`; `409 exists` |
+| `POST /api/files/delete` `{path}` | as above | `204` (a folder with everything in it; a link, never its target) |
+| `GET /api/files/text?path=` | session; `files` and `editor` on | `{text, mtime_ns, size}`; `413 too_large` over 1 MiB; `415 not_text` |
+| `POST /api/files/text` `{path, text, expect}` | session + origin + header; `files` and `editor` on | `200 {mtime_ns, size}`; `409 changed`; `413 too_large` |
 | `GET /api/security` | session; `security` on | `{checks:[{id, title, state, detail, how}], checked_at}` (see "Security checks") |
 | `WS /ws/stats` | session + `Origin` at the handshake; `dashboard` on | A stats object (as `/api/stats`) every 2 s; closed with code 1008 within 1 s of the session ending (logout) |
 
@@ -230,6 +238,45 @@ Error codes of these routes (all `{error, message}`):
 | `has_secure_token` | 409 | macOS: the user can unlock FileVault, so the password can't be reset here. |
 | `system_refused` | 502 | The system tool failed; `message` carries its own (password-free) text. |
 | `not_supported` | 501 | No users backend on this system. |
+
+## Files
+
+Implemented by the Python server (macOS and Linux); the Windows server gets the same routes when it
+is built. Every `path` is relative to `FILE_ROOT`, with `/` between parts; `""` is `FILE_ROOT`
+itself. A leading `/`, an empty, `.` or `..` part, or a NUL gives `400 bad_path`; a query name given
+twice gives `400 bad_request`. A path that leads outside `FILE_ROOT`, also through a link, gives
+`403 outside_root`. A link inside the root works as its target; a link that points outside (or
+nowhere) is listed with `type` `link` and can only be renamed or deleted (deleting it never touches
+its target). Names (`name`) are one part: not `.` or `..`, no `/` or NUL, at most 255 bytes,
+otherwise `400 bad_name`. A missing entry gives `404 not_found`; no permission gives
+`403 permission_denied` with what couldn't be done.
+
+`entries` lists folders first, then by name (case-insensitive); `type` is `dir`, `file`, `link` or
+`other`, `size` is bytes (0 except for files), `mtime` Unix seconds. `path` in the answer is the
+folder's real path relative to the root (a link inside the root is resolved).
+
+Every change is made through a descriptor of the folder it touches, opened without following a
+link and checked to be inside the root (macOS `F_GETPATH`, Linux `/proc/self/fd`), so a folder
+swapped for a link after the path check can't send a write or delete outside. Where a descriptor's
+path can't be read the request fails with `500 cannot_verify` rather than going ahead.
+
+Upload: the body is the file's bytes (`Content-Length` required, chunked refused). It is written to
+a temporary `.sa-<hex>.tmp` in the same folder (created with `O_EXCL | O_NOFOLLOW`), synced, then
+put in place: without `overwrite=1` with a hard link that fails if the name exists (no race),
+with it by an atomic rename. A replaced file keeps its permissions. Free space is checked first
+(`507 no_space`). A body that stops early (`400 cut_short`) or stalls for 30 s leaves nothing behind
+and closes the connection.
+
+Text (the editor): UTF-8 without NUL, at most 1 MiB (`MAX_TEXT_BYTES`). `mtime_ns` is a string of
+digits, so a browser keeps every digit (as a JSON number it would round above 2^53). Saving sends
+`expect` `{mtime_ns, size}` from the last read or save; if the file on disk differs the answer is
+`409 changed` and nothing is written. `expect: null` saves anyway (a new file, or "Overwrite").
+Saving keeps the file's permissions, writes the target of a link inside the root (the link stays),
+and replaces the file atomically. The save body may be up to `6 × 1 MiB + 64 KiB` (worst-case JSON
+escaping) and has 60 s to arrive; other JSON bodies stay at 64 KiB and 15 s.
+
+`FEATURES["files"]` off refuses all of these with `403 feature_off`; `FEATURES["editor"]` off refuses
+only `/api/files/text`.
 
 ## Security checks
 
