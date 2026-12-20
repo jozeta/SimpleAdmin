@@ -234,6 +234,13 @@ class UsersRouteTests(unittest.TestCase):
         self.assertIsNone(sa.feature_for("/api/system"))
         self.assertIsNone(sa.feature_for("/api/usersx"))
 
+    def test_files_paths_and_the_editor(self):
+        for path in ("/api/files", "/api/files/download", "/api/files/upload"):
+            self.assertEqual(sa.features_for(path), ("files",), path)
+        self.assertEqual(sa.features_for("/api/files/text"), ("files", "editor"))
+        self.assertEqual(sa.features_for("/api/filesx"), ())
+        self.assertEqual(sa.features_for("/api/system"), ())
+
     def test_password_needs_https_unless_loopback(self):
         self.assertTrue(sa.needs_https(https=False, client="192.168.1.5"))
         self.assertFalse(sa.needs_https(https=False, client="127.0.0.1"))
