@@ -102,7 +102,7 @@ class LinuxParserTests(unittest.TestCase):
 
         def read(path):
             reads.append(path)
-            return "Include /n%d\n" % len(reads)
+            return f"Include /n{len(reads)}\n"
         _, complete = sa.sshd_settings("/n0", read, lambda p: [p])
         self.assertLessEqual(len(reads), 64)
         self.assertFalse(complete)
