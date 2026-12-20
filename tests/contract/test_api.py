@@ -444,6 +444,18 @@ class FilesTests(ContractCase):
         with open(os.path.join(self.root, "docs", "a.txt")) as f:
             self.assertEqual(f.read(), "bye\n")
 
+    def test_text_up_to_the_editor_limit(self):
+        # 1 MiB of text needing escapes (a JSON body well over 1 MiB) saves; a byte more doesn't.
+        client = self.client()
+        text = "\t\"\n" * (1024 * 1024 // 3) + "x" * (1024 * 1024 % 3)
+        resp = client.post("/api/files/text", {"path": "docs/big.txt", "text": text,
+                                               "expect": None})
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(os.path.getsize(os.path.join(self.root, "docs", "big.txt")), 1024 * 1024)
+        resp = client.post("/api/files/text", {"path": "docs/big.txt", "text": text + "x",
+                                               "expect": None})
+        self.assertEqual((resp.status, resp.json()["error"]), (413, "too_large"))
+
     def test_feature_switches_and_session(self):
         running = self.start(FILE_ROOT=self.root)
         self.assertEqual(running.client().get(self.q("/api/files", path="")).status, 401)

@@ -31,6 +31,9 @@ HEADER_DEADLINE_S = 15.0
 BODY_DEADLINE_S = 15.0
 MAX_CONNECTIONS = 64
 MAX_JSON_BODY = 64 * 1024
+# The editor's save: 1 MiB of text, each byte at most 6 once JSON-escaped (\u0001), plus room.
+MAX_TEXT_JSON_BODY = 6 * MAX_TEXT_BYTES + 64 * 1024
+TEXT_BODY_DEADLINE_S = 60.0
 UPLOAD_STALL_S = 30.0  # an upload that sends nothing for this long is cut off
 _FAILED = object()     # a files call that has already answered with an error
 WS_PUSH_INTERVAL_S = 2.0
@@ -536,7 +539,7 @@ class Handler(BaseHTTPRequestHandler):
             return token
         return None
 
-    def _read_json(self):
+    def _read_json(self, limit=MAX_JSON_BODY, deadline=BODY_DEADLINE_S):
         if self.headers.get("Transfer-Encoding"):
             raise _BadRequest(400, "bad_request", "Chunked request bodies are not supported.")
         try:
@@ -545,10 +548,10 @@ class Handler(BaseHTTPRequestHandler):
             raise _BadRequest(400, "bad_request", "Invalid Content-Length.") from None
         if length < 0:
             raise _BadRequest(400, "bad_request", "Invalid Content-Length.")
-        if length > MAX_JSON_BODY:
+        if length > limit:
             raise _BadRequest(413, "too_large", "The request body is too large.")
         key = self.server.conn_key()
-        self.server.watchdog.arm(key, self.connection, BODY_DEADLINE_S)
+        self.server.watchdog.arm(key, self.connection, deadline)
         try:
             raw = self.rfile.read(length) if length else b""
         finally:
@@ -736,8 +739,8 @@ class Handler(BaseHTTPRequestHandler):
             self._error(exc.status, exc.code, str(exc))
             return _FAILED
 
-    def _body_fields(self, *names):
-        body = self._read_json()
+    def _body_fields(self, *names, **read):
+        body = self._read_json(**read)
         if not isinstance(body, dict) or not all(isinstance(body.get(n), str) for n in names):
             raise _BadRequest(400, "bad_request", "Send %s as text." % ", ".join(names))
         return body
@@ -778,7 +781,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, result)
 
     def _api_files_save(self, token):
-        body = self._body_fields("path", "text")
+        body = self._body_fields("path", "text", limit=MAX_TEXT_JSON_BODY,
+                                 deadline=TEXT_BODY_DEADLINE_S)
         result = self._files_call(self.server.files.write_text, body["path"], body["text"],
                                   body.get("expect"))
         if result is not _FAILED:
