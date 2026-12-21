@@ -380,7 +380,7 @@ class InstallSourceTests(unittest.TestCase):
 
 class InstallTests(unittest.TestCase):
     def updates(self, elevated=True, have=("apt-get", "apt"), answers=None, text="Done.\n",
-                code=0, polls=0, platform="linux"):
+                code=0, polls=0, platform="linux", power=None, say=None):
         self.tools = Tools(answers or {"apt list": (0, APT, "")})
         self.spawned, self.said = [], []
 
@@ -393,7 +393,8 @@ class InstallTests(unittest.TestCase):
                        which=lambda n: n if n in have else None, platform=platform,
                        exists=lambda p: False, home="/home/me", clock=lambda: 1700000000.0,
                        thread=InlineThread, spawn=spawn, sleep=lambda s: None,
-                       say=self.said.append)
+                       say=say or self.said.append,
+                       power_pending=power or (lambda: None))
         u.check()
         return u
 
@@ -491,6 +492,59 @@ class InstallTests(unittest.TestCase):
         u = self.updates(text="\x1b[1mbold\x1b[0m\rprogress 50%\n")
         u.install("apt", [])
         self.assertEqual([x["text"] for x in u.job_since(0)["lines"]], ["bold", "progress 50%"])
+
+    def test_not_while_the_computer_is_going_down(self):
+        seen = []
+        u = None
+
+        def power():
+            seen.append(u.installing())  # the job is claimed before Power is asked
+            return "restart"
+        u = self.updates(power=power)
+        self.refused(u, "apt", [], 409, "busy")
+        self.assertEqual(seen, [True])
+        self.assertFalse(u.installing())
+        self.assertIsNone(u.state()["job"])
+
+    def test_a_log_that_fails_doesnt_leave_the_job_running(self):
+        def broken(line):
+            raise OSError(5, "Input/output error")
+        u = self.updates(say=broken)
+        u.install("apt", [])
+        self.assertEqual(u.job_since(0)["job"]["state"], "done")
+        self.assertFalse(u.installing())
+
+    def test_the_idle_timeout_waits_only_so_long(self):
+        u = self.updates(polls=10 ** 9)
+
+        class Later:
+            def __init__(self, target, daemon=None, name=None):
+                pass
+
+            def start(self):
+                pass
+        u._thread = Later
+        u.install("apt", [])
+        self.assertTrue(u.holds_idle())
+        u._clock = lambda: 1700000000.0 + sa.UPDATES_IDLE_HOLD_S + 1
+        self.assertFalse(u.holds_idle())
+        self.assertTrue(u.installing())  # still running: Power and Stop still wait
+
+    def test_a_line_without_an_end_is_cut_into_pieces(self):
+        u = self.updates(text="x" * (sa.UPDATES_LINE_MAX * 3 + 5) + "\nend\n")
+        u.install("apt", [])
+        lines = [x["text"] for x in u.job_since(0)["lines"]]
+        self.assertEqual([len(x) for x in lines], [sa.UPDATES_LINE_MAX] * 3 + [5, 3])
+
+    def test_ids_are_cleaned_in_the_record(self):
+        brew = '{"formulae": [{"name": "a\\nError: forged", "installed_versions": ["1"], ' \
+               '"current_version": "2", "pinned": false}], "casks": []}'
+        u = self.updates(platform="darwin", have=("/opt/homebrew/bin/brew",), elevated=False,
+                         answers={"brew outdated": (0, brew, "")})
+        u._home = "/home/me"
+        u.install("brew", ["a\nError: forged"])
+        self.assertTrue(self.said)
+        self.assertFalse(any("\n" in s for s in self.said), self.said)
 
     def test_no_job_yet(self):
         u = self.updates()

@@ -706,13 +706,16 @@ is no cancel and no time limit: stopping a package tool halfway can break the sy
 
 `GET /api/updates/job?since=N` gives the job and its output lines after line `N` (`next` is
 the number of the newest line; the newest 5000 are kept, `dropped` counts lines after `N` no
-longer kept; escape sequences are removed and a carriage return ends a line). The page asks
+longer kept; escape sequences are removed, a carriage return ends a line, and a line longer
+than 2000 characters comes in pieces; the page shows the newest 5000 too). The page asks
 every second with `auto=1` while the job runs. When it ends, a check starts by itself.
 SimpleAdmin's record gets "Installing updates from <name>: <ids or all> (from <ip>)" and then
 "Updates from <name> installed." or "Error: installing updates from <name> failed (exit code
 N).". While a job runs, `GET /api/power` reports it as `busy` and `POST /api/power` answers
-`409 busy`, `POST /api/stop` answers `409 busy`, and the idle timeout waits (it starts again
-when the job ends).
+`409 busy`, `POST /api/stop` answers `409 busy`, and the idle timeout waits, for 4 hours at
+most (a tool that hangs mustn't keep SimpleAdmin on the network for ever); it starts again when
+the job ends. While a restart or shutdown is pending, an install answers `409 busy`. Each side
+claims first and then asks the other, so of two asked for at once at least one is refused.
 
 ## Login back-off
 

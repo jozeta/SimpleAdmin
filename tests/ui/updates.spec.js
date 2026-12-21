@@ -258,3 +258,18 @@ test("a failed install says so, with what the tool printed", async ({ page, serv
   await expect(out.getByRole("log")).toContainText("Error: bash: no bottle");
   await expect(out).toContainText("3 earlier lines aren't kept");
 });
+
+test("a long install shows only its newest 5000 lines", async ({ page, server }) => {
+  const lines = (from, n) => Array.from({ length: n }, (_, i) => ({ seq: from + i, text: `line ${from + i}` }));
+  await fakeInstall(page, { steps: [
+    { job: job(), lines: lines(1, 4000), next: 4000, dropped: 0 },
+    { job: job({ state: "done", code: 0 }), lines: lines(4001, 2000), next: 6000, dropped: 0 },
+  ] });
+  await openUpdates(page, server);
+  await page.locator('[data-source="brew"]').getByRole("button", { name: "Install all" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Install" }).click();
+  const out = page.locator(".sa-upd-job");
+  await expect(out.getByRole("heading", { name: "Updates from Homebrew installed" })).toBeVisible();
+  expect(await out.getByRole("log").evaluate((el) => el.childNodes.length)).toBe(5000);
+  await expect(out).toContainText("1000 earlier lines aren't kept");
+});

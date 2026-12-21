@@ -178,8 +178,8 @@ terminals, log file) once it is merged.
   SimpleAdmin to run as root (`sudo`); Homebrew needs it to run as your own user. pacman
   installs only all at once (a partial upgrade isn't supported on Arch). The tool's output
   appears as it comes. The install keeps running if you close the page or the browser, and the
-  page picks it up again when you come back; restarting, shutting down, **Stop SimpleAdmin** and
-  the idle timeout wait until it's done. There is no cancel: stopping a package tool halfway can
+  page picks it up again when you come back; restarting, shutting down and **Stop SimpleAdmin**
+  wait until it's done, and so does the idle timeout, for 4 hours at most. There is no cancel: stopping a package tool halfway can
   break the system. apt keeps your changed configuration files rather than asking. Afterwards
   SimpleAdmin checks again by itself.
 - **Restart or shut down the computer:** open **Power** (SimpleAdmin must run as root, with

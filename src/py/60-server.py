@@ -1646,7 +1646,8 @@ class Server(ThreadingHTTPServer):
         self.files = FileArea(settings.file_root)
         self.processes = Processes(elevated=self.is_elevated)
         self.services = Services(elevated=self.is_elevated)
-        self.updates = Updates(elevated=self.is_elevated)
+        self.updates = Updates(elevated=self.is_elevated,
+                               power_pending=lambda: self.power.pending())
         self.power = Power(elevated=self.is_elevated, busy=self.updates.busy_reason)
         self._real_paths = {}  # program path -> resolved path, for files_path()
         self.logs = Logs(elevated=self.is_elevated)
@@ -1941,8 +1942,8 @@ def main(argv):
             say("Certificate fingerprint (SHA-256): %s" % cert.fingerprint_sha256)
         say("Ctrl+C to stop")
         while not stop.wait(0.25):
-            if server.updates.installing():
-                idle.touch()  # the idle timeout waits for an install, and starts after it
+            if server.updates.holds_idle():
+                idle.touch()  # the idle timeout waits for an install (4 h at most)
             elif idle.expired():
                 break
         busy = server.updates.busy_reason()

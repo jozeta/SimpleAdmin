@@ -23,6 +23,7 @@ _BREWS = ("/opt/homebrew/bin/brew", "/usr/local/bin/brew", "/home/linuxbrew/.lin
 UPDATES_JOB_LINES = 5000  # the newest lines of an install's output that are kept
 UPDATES_LINE_MAX = 2000
 UPDATES_POLL_S = 0.2
+UPDATES_IDLE_HOLD_S = 4 * 3600  # an install holds off the idle timeout this long at most
 
 
 class UpdatesError(Exception):
@@ -285,10 +286,10 @@ def _spawn_install(argv, env, out_fd):
 _ANSI = re.compile(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07]*(\x07|\x1b\\)|[@-Z\\-_])")
 
 
-def _clean_line(text):
+def _clean_line(text, cap=True):
     text = _ANSI.sub("", text)
     text = "".join(ch if ch.isprintable() or ch == "\t" else " " for ch in text).rstrip()
-    return text[:UPDATES_LINE_MAX]
+    return text[:UPDATES_LINE_MAX] if cap else text
 
 
 def _run_tool(argv, env, timeout):
@@ -350,7 +351,7 @@ class Updates:
 
     def __init__(self, elevated, run=_run_tool, which=_which, platform=None,
                  exists=os.path.exists, home=None, clock=time.time, thread=threading.Thread,
-                 spawn=_spawn_install, sleep=time.sleep, say=None):
+                 spawn=_spawn_install, sleep=time.sleep, say=None, power_pending=lambda: None):
         self._elevated = elevated
         self._run = run
         self._which = which
@@ -366,6 +367,7 @@ class Updates:
         self._partial = []    # results of the check under way, as they come
         self._defs = {}       # source id -> how to install, from the last check
         self._spawn = spawn
+        self._power_pending = power_pending
         self._sleep = sleep
         self._say = say if say is not None else (lambda line: globals()["say"](line))
         self._job = None      # the last install: {id, source, name, ids, state, ...}
@@ -433,6 +435,18 @@ class Updates:
         with self._lock:
             return self._running()
 
+    def holds_idle(self):
+        """True while an install runs, for UPDATES_IDLE_HOLD_S at most: a tool that hangs
+        mustn't keep SimpleAdmin up on the network for ever (Power and Stop still wait)."""
+        with self._lock:
+            return self._running() and self._clock() - self._job["started"] < UPDATES_IDLE_HOLD_S
+
+    def _log(self, line):
+        try:
+            self._say(_clean_line(line))
+        except Exception:  # noqa: BLE001 (a log that fails must not change what happens)
+            pass
+
     def busy_reason(self):
         """Why restarting or stopping must wait, or None."""
         with self._lock:
@@ -477,8 +491,20 @@ class Updates:
                          "ended": None, "code": None}
             self._lines.clear()
             job = dict(self._job)
+        # Claimed first, then Power asked (it does the same the other way round): of an
+        # install and a restart asked for at once, at least one sees the other.
+        try:
+            going = self._power_pending()
+        except BaseException:
+            going = "unknown"
+        if going:
+            with self._lock:
+                self._job, self._jobs = None, self._jobs - 1
+            raise UpdatesError("This computer is going to %s: install the updates after it."
+                               % ("restart" if going == "restart" else "shut down"),
+                               409, "busy")
         argv, env = install_command(source, ids)
-        self._say("Installing updates from %s: %s%s" % (
+        self._log("Installing updates from %s: %s%s" % (
             source["name"], ", ".join(ids) if ids else "all",
             " (from %s)" % who if who else ""))
         try:
@@ -490,11 +516,12 @@ class Updates:
         return job
 
     def _add(self, text):
-        text = _clean_line(text)
-        if text:
-            with self._lock:
+        """One line of output, kept in pieces of UPDATES_LINE_MAX when longer."""
+        text = _clean_line(text, cap=False)
+        with self._lock:
+            for i in range(0, len(text), UPDATES_LINE_MAX):
                 self._seq += 1
-                self._lines.append({"seq": self._seq, "text": text})
+                self._lines.append({"seq": self._seq, "text": text[i:i + UPDATES_LINE_MAX]})
 
     def _finish(self, code, why=None):
         if why:
@@ -505,9 +532,9 @@ class Updates:
             job["state"] = "done" if code == 0 else "failed"
             job["ended"] = self._clock()
         if code == 0:
-            self._say("Updates from %s installed." % job["name"])
+            self._log("Updates from %s installed." % job["name"])
         else:
-            self._say("Error: installing updates from %s failed (%s)." % (
+            self._log("Error: installing updates from %s failed (%s)." % (
                 job["name"], "exit code %d" % code if code is not None else why or "not run"))
 
     def _run_job(self, argv, env):
@@ -516,6 +543,9 @@ class Updates:
             fd, path = tempfile.mkstemp(prefix="simpleadmin-updates-")
             try:
                 reader = os.open(path, os.O_RDONLY)
+            except BaseException:
+                os.close(fd)
+                raise
             finally:
                 os.unlink(path)  # gone from the folder; both ends stay open
             try:
@@ -540,6 +570,9 @@ class Updates:
                         pending = parts.pop()
                         for part in parts:
                             self._add(part)
+                        while len(pending) > UPDATES_LINE_MAX:  # a line with no end, in pieces
+                            self._add(pending[:UPDATES_LINE_MAX])
+                            pending = pending[UPDATES_LINE_MAX:]
                     if code is not None:
                         break
                     self._sleep(UPDATES_POLL_S)

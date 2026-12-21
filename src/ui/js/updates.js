@@ -11,6 +11,7 @@ import { createGuards } from "./rights.js";
 
 const POLL_MS = 3000;
 const JOB_POLL_MS = 1000;
+const JOB_LINES = 5000;  // the newest lines shown, as many as the server keeps
 const BUSY_INSTALLING = "Updates are being installed: wait for them to finish.";
 const BUSY_CHECKING = "A check for updates is running: wait for it to finish.";
 let counter = 0;
@@ -249,8 +250,13 @@ export function mountUpdates(page) {
     if (got.job.id !== job.id) return void followJob(got.job);
     const nearEnd = jobLog.scrollHeight - jobLog.scrollTop - jobLog.clientHeight < 40;
     for (const line of got.lines) jobLog.append(document.createTextNode(`${line.text}\n`));
+    let trimmed = 0;
+    while (jobLog.childNodes.length > JOB_LINES) {
+      jobLog.firstChild.remove();
+      trimmed += 1;
+    }
     if (nearEnd) jobLog.scrollTop = jobLog.scrollHeight;
-    job.dropped += got.dropped;
+    job.dropped += got.dropped + trimmed;
     job.next = got.next;
     const wasRunning = installing();
     job.current = got.job;
