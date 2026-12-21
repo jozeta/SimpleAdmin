@@ -96,3 +96,26 @@ test("the terminal's own answers to queries aren't activity, typing is", async (
     "\x1b]11;rgb:0d0d/1111/1717\x1b\\", "\x1b]10;rgb:e6/ed/f3\x07", "\x1bP1$r0m\x1b\\", "\x1b[12;40R\x1b[0n"])).toEqual(Array(10).fill(true));
   expect(await check(["x", "\x1b", "\x1b[A", "ls\r", "\x1b[12;40Rx", "", "\x03", "\x1b[<0;10;5M"])).toEqual(Array(8).fill(false));
 });
+
+test("a link printed in the terminal asks first and shows where it really goes", async ({ page, server }) => {
+  await openTerminal(page, server);
+  await page.evaluate(() => {
+    window.__opened = [];
+    window.open = (...args) => { window.__opened.push(args); return null; };
+  });
+  const call = (uri) => page.evaluate(async (u) => {
+    const { openLink } = await import("/assets/js/terminal.js");
+    return openLink(u) !== null;
+  }, uri);
+  expect(await call("javascript:alert(1)")).toBe(false);  // never anything but a web address
+  expect(await call("file:///etc/passwd")).toBe(false);
+  expect(await call("https://evil.example/login")).toBe(true);
+  const dialog = page.getByRole("dialog", { name: "Open this link?" });
+  await expect(dialog.locator(".sa-term-link-uri")).toHaveText("https://evil.example/login");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(() => window.__opened.length)).toBe(0);
+  await call("https://example.org/");
+  await dialog.getByRole("button", { name: "Open link" }).click();
+  expect(await page.evaluate(() => window.__opened)).toEqual([["https://example.org/", "_blank", "noopener,noreferrer"]]);
+});

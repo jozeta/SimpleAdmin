@@ -1053,6 +1053,17 @@ class TerminalTests(ContractCase):
             ws.recv_message(5)
         self.assertEqual(ws.close_code, 1000)
 
+    def test_a_burst_of_many_frames_is_all_read(self):
+        running, client = self.logged_in()
+        ws = self.open(running, client)
+        line = "echo " + "x" * 80 + " M$((6*7))M\n"
+        frames = b""
+        for ch in line.encode():  # one key per frame, more than the server reads in one turn
+            mask = os.urandom(4)
+            frames += bytes([0x82, 0x81]) + mask + bytes([ch ^ mask[0]])
+        ws.sock.sendall(frames)  # all at once, then nothing more
+        self.assertIn(b"M42M", self.output_until(ws, b"M42M", timeout=5))
+
     def test_closed_after_logout(self):
         running, client = self.logged_in()
         ws = self.open(running, client)

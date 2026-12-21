@@ -135,7 +135,8 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
   ends when you reload or close the page, log out or stop SimpleAdmin. Copy with the selection
   (Cmd+C, or Ctrl+Shift+C on Windows and Linux), paste as usual. On a phone, a row under the
   terminal has Esc, Tab, Ctrl (tap it, then a key: Ctrl, then C stops a program) and the arrows.
-  Typing counts as activity for the idle timeout; output doesn't.
+  Typing counts as activity for the idle timeout; output doesn't. A link a program prints opens
+  in a new tab after a dialog that shows where it really goes (web addresses only).
 - **See and end processes:** open **Processes**. The busiest processes come first; click a column
   heading to sort by it (again to reverse), and type in the search field to find a process by
   name, command line, user or PID. The list refreshes every 3 seconds; **Pause** holds it still.

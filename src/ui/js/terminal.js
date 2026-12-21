@@ -46,6 +46,33 @@ function ctrlOf(data) {
   return null;
 }
 
+// A link printed in the terminal (OSC 8) can show one address and point to another: ask first,
+// showing where it really goes. Only web addresses open, in a new tab without an opener.
+export function openLink(uri, trigger) {
+  if (!/^https?:\/\//i.test(uri)) return null;
+  const id = `sa-tlink-${Date.now()}`;
+  const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button" } });
+  const go = h("button", { class: "lg-btn lg-btn-primary", text: "Open link", attrs: { type: "button" } });
+  const dialog = h("dialog", { class: "lg-modal sa-term-link", attrs: { "aria-labelledby": id } }, [
+    h("h2", { class: "lg-modal-title", text: "Open this link?", attrs: { id } }),
+    h("div", { class: "lg-modal-body sa-modal-body" }, [
+      h("p", { class: "sa-modal-text", text: "A program in the terminal printed it. It goes to:" }),
+      h("p", { class: "sa-term-link-uri", text: uri }),
+    ]),
+    h("div", { class: "lg-modal-actions" }, [cancel, go]),
+  ]);
+  const close = () => LadaGlass.overlay.close(dialog, "");
+  cancel.addEventListener("click", close);
+  go.addEventListener("click", () => {
+    window.open(uri, "_blank", "noopener,noreferrer");
+    close();
+  });
+  document.body.append(dialog);
+  LadaGlass.overlay.open(dialog, { trigger: trigger || document.activeElement, modal: true, onClose: () => dialog.remove() });
+  cancel.focus();
+  return dialog;
+}
+
 export function isTerminalReport(data) {
   return REPORT.test(data);
 }
@@ -202,11 +229,9 @@ export function createTerminal() {
       scrollback: 5000,
       minimumContrastRatio: 4.5,   // ANSI colours stay readable on both themes
       screenReaderMode: true,
-      // Links printed in the terminal (OSC 8) open only web addresses, in a new tab.
+      // Links printed in the terminal (OSC 8): only web addresses, after asking (openLink).
       linkHandler: {
-        activate: (_event, uri) => {
-          if (/^https?:\/\//i.test(uri)) window.open(uri, "_blank", "noopener,noreferrer");
-        },
+        activate: (_event, uri) => openLink(uri, host),
         allowNonHttpProtocols: false,
       },
       theme: colours(view),

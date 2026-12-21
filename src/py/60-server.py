@@ -1122,6 +1122,7 @@ class Handler(BaseHTTPRequestHandler):
         stops."""
         reader = SocketReader(sock)
         last_data = None  # opcode of the last data frame, for continuation frames
+        backlog = False   # frames already received but not read yet (the per-turn limit)
         while True:
             if self.server.stopping.is_set():
                 self._ws_close(sock, 1001)
@@ -1131,9 +1132,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             waiting = [session.fd] if session.pending else []
             try:
-                readable, writable, _ = select.select([sock, session.fd], waiting, [], WS_POLL_S)
+                readable, writable, _ = select.select([sock, session.fd], waiting, [],
+                                                      0 if backlog else WS_POLL_S)
             except (OSError, ValueError):
                 return
+            if backlog and sock not in readable:
+                # Read already: in SocketReader's buffer or TLS's, which select can't see.
+                readable.append(sock)
             if writable:
                 session.flush()
             if session.fd in readable:
@@ -1151,6 +1156,7 @@ class Handler(BaseHTTPRequestHandler):
             # Every frame that has arrived (TLS may hold several already decrypted), up to a
             # limit, so a client that never pauses can't keep the checks above from running.
             sock.settimeout(0.02)
+            backlog = False
             for _ in range(TERMINAL_FRAMES_PER_TURN):
                 try:
                     opcode, payload = read_frame(reader)
@@ -1190,6 +1196,8 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 elif opcode == WS_PING:
                     self._ws_send(sock, payload, WS_PONG)
+            else:
+                backlog = True  # the limit, not a pause: the rest is read on the next turn
 
     def _terminal_exit(self, sock, session):
         """The shell has ended: say how, then close normally."""
@@ -1404,7 +1412,10 @@ class Server(ThreadingHTTPServer):
                     socks = list(self._terminal_socks.get(token, ()))
             for sock in socks:
                 try:
-                    sock.shutdown(socket.SHUT_RDWR)
+                    # The TCP socket only: SSLSocket.shutdown would drop its TLS state while the
+                    # handler thread may still be sending, and the next piece would go out
+                    # unencrypted. A plain shutdown makes that send fail instead.
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
                 except OSError:
                     pass
         timer = threading.Timer(after, cut)
