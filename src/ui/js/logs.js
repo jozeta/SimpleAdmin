@@ -2,7 +2,8 @@
 // SimpleAdmin's own record, newest first, with levels, a time range and more filters; matches and
 // up to five highlight terms are marked; a row opens every field with Copy, Filter to this source
 // and Show surrounding entries; the loaded rows export as CSV or JSON.
-//   mountLogs(page) -> {destroy()}
+//   mountLogs(page, {params}) -> {destroy()}   params: the search in the page address
+//   (#/logs?q=…&levels=…&last=…), applied before the first search; each new search writes it.
 // Log text comes from the computer: it is only ever set as text, and marks are built from text
 // nodes and <mark> elements.
 import { ApiError, logsApi } from "./api.js";
@@ -140,7 +141,10 @@ const PAGE_ID = (() => {
   return fresh;
 })();
 
-export function mountLogs(page) {
+// The parts of a search that go in the page address, so it can be shared or kept.
+const SHARED = ["source", "file", "q", "mode", "case", "levels", "last", "since", "until", "unit", "pid", "user", "exclude"];
+
+export function mountLogs(page, { params } = {}) {
   let destroyed = false;
   let seq = 0;
   let utc = false;
@@ -171,8 +175,15 @@ export function mountLogs(page) {
   const filePick = h("div", { class: "sa-log-pick", attrs: { hidden: true } }, [h("label", { class: "lg-sr-only", text: "File in /var/log", attrs: { for: fileId } }), fileSel]);
   let filesLoaded = false;
   const sizeText = (n) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${Math.round(n / (1024 * 1024))} MB`);
-  async function loadFiles() {
-    if (filesLoaded) return;
+  // true when the list is there (read now or before), false when it couldn't be read. A second
+  // caller while it is being read shares that read.
+  let filesLoading = null;
+  function loadFiles() {
+    if (filesLoaded) return Promise.resolve(true);
+    if (!filesLoading) filesLoading = readFiles().finally(() => { filesLoading = null; });
+    return filesLoading;
+  }
+  async function readFiles() {
     fileSel.replaceChildren(h("option", { text: "Reading the list…", attrs: { value: "" } }));
     let list;
     try {
@@ -180,14 +191,15 @@ export function mountLogs(page) {
     } catch (err) {
       fileSel.replaceChildren(h("option", { text: "The list couldn't be read", attrs: { value: "" } }));
       toast(describe(err), { type: "bad" });
-      return;
+      return false;
     }
     filesLoaded = true;
-    if (destroyed) return;
+    if (destroyed) return true;
     fileSel.replaceChildren(...(list.length
       ? [h("option", { text: "Choose a file…", attrs: { value: "" } }),
         ...list.map((f) => h("option", { text: `${f.path} (${sizeText(f.size)}${f.gz ? ", compressed" : ""})`, attrs: { value: f.path } }))]
       : [h("option", { text: "No readable files in /var/log", attrs: { value: "" } })]));
+    return true;
   }
   const rangeId = uid("sa-lrange");
   const rangeSel = h("select", { class: "lg-select", attrs: { id: rangeId } }, RANGES.map((r) => h("option", { text: r.label, attrs: { value: r.value } })));
@@ -261,6 +273,7 @@ export function mountLogs(page) {
   const utcBox = h("input", { class: "lg-check", attrs: { type: "checkbox", id: uid("sa-lutc") } });
   const utcField = h("label", { class: "sa-check", attrs: { for: utcBox.id } }, [utcBox, h("span", { text: "UTC" })]);
   const csvBtn = h("button", { class: "lg-btn", attrs: { type: "button", disabled: true } }, [icon("download"), h("span", { text: "CSV" })]);
+  const linkBtn = h("button", { class: "lg-btn", attrs: { type: "button", title: "Copy a link to this search" } }, [icon("link"), h("span", { text: "Copy link" })]);
   const jsonBtn = h("button", { class: "lg-btn", attrs: { type: "button", disabled: true } }, [icon("download"), h("span", { text: "JSON" })]);
   const summary = h("p", { class: "sa-log-summary lg-small", attrs: { "aria-live": "polite" } });
   const key = h("p", { class: "sa-log-key lg-small", attrs: { hidden: true } });
@@ -280,8 +293,7 @@ export function mountLogs(page) {
       }
       rangeSel.value = "custom";
       custom.hidden = false;
-      fromBox.value = stamp(since, utc);  // to the second, so the next search keeps this range
-      toBox.value = stamp(until, utc);
+      pin(since, until);  // kept exactly, so the next search keeps this range
       delete q.last;
       newSearch({ ...q, since: String(since), until: String(until) });
     },
@@ -308,6 +320,8 @@ export function mountLogs(page) {
 
   // A new search (not Load older, not the entries around one): the list and the counts.
   function newSearch(q) {
+    linked = null;
+    writeAddress(q);
     around = null;
     aroundBar.hidden = true;
     overview.reveal();
@@ -323,7 +337,7 @@ export function mountLogs(page) {
     notes,
     aroundBar,
     overview.el,
-    h("div", { class: "sa-log-bar" }, [summary, h("div", { class: "sa-log-bar-tools" }, [utcField, csvBtn, jsonBtn])]),
+    h("div", { class: "sa-log-bar" }, [summary, h("div", { class: "sa-log-bar-tools" }, [utcField, linkBtn, csvBtn, jsonBtn])]),
     key,
     listHost,
     olderBtn,
@@ -333,6 +347,15 @@ export function mountLogs(page) {
   const mode = () => (form.querySelector(`input[name="${modeId}"]:checked`) || { value: "text" }).value;
   const lines = (box) => box.value.split("\n").map((t) => t.trim()).filter(Boolean);
   const levels = () => LEVELS.filter((l) => levelBoxes.get(l.id).checked).map((l) => l.id);
+
+  // An exact range (from a link or a zoom) is kept as numbers while the boxes show it unchanged:
+  // the boxes hold whole seconds in local time, which can't say every moment exactly.
+  let pinned = null;
+  function pin(since, until) {
+    fromBox.value = stamp(since, utc);
+    toBox.value = until === null ? "" : stamp(until, utc);
+    pinned = { since, until, from: fromBox.value, to: toBox.value };
+  }
 
   // The query for the controls, or a message saying what is wrong with them.
   function fromControls() {
@@ -348,7 +371,11 @@ export function mountLogs(page) {
       case: caseBox.checked ? "1" : "", exclude: excl.join("\n"), unit: unitBox.value.trim(),
       pid, user: userBox.value.trim(),
     };
-    if (rangeSel.value === "custom") {
+    if (rangeSel.value === "custom" && pinned && fromBox.value === pinned.from && toBox.value === pinned.to) {
+      const until = pinned.until === null ? Date.now() / 1000 : pinned.until;
+      if (pinned.since > until) return { problem: "From must be before To." };
+      Object.assign(q, { since: String(pinned.since), until: String(until) });
+    } else if (rangeSel.value === "custom") {
       const since = parseStamp(fromBox.value, utc);
       if (since === null) return { problem: "Type From as YYYY-MM-DD HH:MM (24-hour)." };
       const until = toBox.value.trim() ? parseStamp(toBox.value, utc) : Date.now() / 1000;
@@ -426,6 +453,17 @@ export function mountLogs(page) {
   }
 
   function submit() {
+    if (sourceSel.value === "file" && !filesLoaded) {
+      // The list isn't there (still being read, or it failed): Search reads it (again).
+      if (linked) {
+        openLinkedFile();
+        return;
+      }
+      loadFiles().then((ok) => {
+        if (!destroyed && ok && sourceSel.value === "file") toast("Choose a file in /var/log.", { type: "ok" });
+      });
+      return;
+    }
     const { q, problem } = fromControls();
     if (problem) {
       toast(problem, { type: "bad" });
@@ -445,6 +483,7 @@ export function mountLogs(page) {
     }
   });
   sourceSel.addEventListener("change", () => {
+    linked = null;  // a link's file is for the link's own first search only
     // SimpleAdmin's record is mostly info lines: show every level there by default.
     if (sourceSel.value === "simpleadmin") for (const box of levelBoxes.values()) box.checked = box.value !== "debug";
     fillPresets();
@@ -484,6 +523,7 @@ export function mountLogs(page) {
     render();
   });
   highlightBox.addEventListener("change", () => {
+    if (shared) writeAddress(shared);
     showKey();
     render();
   });
@@ -685,8 +725,100 @@ export function mountLogs(page) {
     };
   }
 
+  // ---- the search in the page address
+  // Each value is checked as the controls would allow it: anything else is left out.
+  function applyParams(p) {
+    if (!p || ![...p.keys()].length) return "";
+    const get = (k) => (p.get(k) || "").slice(0, 2000);
+    if ([...sourceSel.options].some((o) => o.value === get("source"))) sourceSel.value = get("source");
+    if (sourceSel.value === "simpleadmin") for (const box of levelBoxes.values()) box.checked = box.value !== "debug";
+    fillPresets();
+    searchBox.value = get("q").slice(0, 300);
+    const radio = form.querySelector(`input[name="${modeId}"][value="${["text", "word", "regex"].includes(get("mode")) ? get("mode") : "text"}"]`);
+    if (radio) radio.checked = true;
+    caseBox.checked = get("case") === "1";
+    const wanted = get("levels").split(",").filter((l) => LEVEL[l]);
+    if (wanted.length) for (const [id, box] of levelBoxes) box.checked = wanted.includes(id);
+    if (RANGES.some((r) => r.value === get("last") && r.value !== "custom")) rangeSel.value = get("last");
+    const since = Number(get("since"));
+    const until = Number(get("until"));
+    if (get("since") && Number.isFinite(since) && !get("last")) {
+      rangeSel.value = "custom";
+      custom.hidden = false;
+      pin(since, get("until") && Number.isFinite(until) ? until : null);
+    }
+    unitBox.value = get("unit").slice(0, 200);
+    if (/^[1-9]\d{0,9}$/.test(get("pid"))) pidBox.value = get("pid");
+    userBox.value = get("user").slice(0, 64);
+    excludeBox.value = get("exclude");
+    highlightBox.value = get("hl");
+    if (unitBox.value || pidBox.value || userBox.value || excludeBox.value || highlightBox.value) more.open = true;
+    if (sourceSel.value === "file") {
+      filePick.hidden = false;
+      linked = { file: get("file"), regex: get("mode") === "regex" };
+      openLinkedFile();
+      return "waiting";
+    }
+    return get("mode") === "regex" ? "regex" : "";
+  }
+
+  // A link names a file: once the list is read, choose it and search (a regex link waits).
+  // Kept in `linked` until that happens, so Search after a failed read tries again.
+  let linked = null;
+  function openLinkedFile() {
+    const card = (s) => listHost.replaceChildren(h("section", { class: "lg-card" }, [state(s)]));
+    card({ kind: "loading", title: "Reading the list of files…" });
+    const before = seq;
+    loadFiles().then((ok) => {
+      // The person may have moved on (another source, a search) while the list was read.
+      if (destroyed || seq !== before || sourceSel.value !== "file" || !linked) return;
+      if (!ok) {
+        card({ kind: "error", title: "The list of files in /var/log couldn't be read", text: "Try again with Search, or choose another source." });
+        return;
+      }
+      const { file, regex } = linked;
+      linked = null;
+      if ([...fileSel.options].some((o) => o.value === file && o.value)) fileSel.value = file;
+      if (!fileSel.value) {
+        card({ kind: "empty", iconName: "file", title: `The file in this link, ${file || "(none)"}, isn't in /var/log any more`, text: "Logs are rotated and renamed: choose a file from the list above." });
+      } else if (regex) {
+        card({ kind: "empty", iconName: "search", title: "This link searches with a regular expression", text: "Check the search above, then press Search to run it." });
+      } else {
+        submit();
+      }
+    });
+  }
+
+  // The address for the search just asked: replaceState, so it adds no history step and doesn't
+  // start the page again.
+  let shared = null;  // the query as asked ("last" kept relative), for a later highlight change
+  function writeAddress(q) {
+    shared = q;
+    const p = new URLSearchParams();
+    for (const k of SHARED) if (q[k] !== undefined && q[k] !== null && q[k] !== "") p.set(k, String(q[k]));
+    const hl = lines(highlightBox).slice(0, MAX_HIGHLIGHTS).join("\n");
+    if (hl) p.set("hl", hl);
+    if (p.get("source") === "system") p.delete("source");
+    history.replaceState(null, "", `#/logs?${p}`);
+  }
+
+  linkBtn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      toast("Copied the link to this search", { type: "ok" });
+    } catch {
+      toast("The browser didn't allow copying. Copy the address from the address bar instead.", { type: "bad" });
+    }
+  });
+
+  const waiting = applyParams(params);
   showKey();
-  submit();
+  if (waiting === "regex") {
+    // A link can't start a regular-expression search by itself: it could be a heavy one.
+    listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "empty", iconName: "search", title: "This link searches with a regular expression", text: "Check the search above, then press Search to run it." })]));
+  } else if (waiting !== "waiting") {
+    submit();
+  }
   return {
     destroy() {
       destroyed = true;

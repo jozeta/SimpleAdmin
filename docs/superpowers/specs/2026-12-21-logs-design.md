@@ -209,3 +209,29 @@ Built in two parts: 2a (overview and ready-made searches), then 2b (files in `/v
   plain files have none; a binary file (macOS `DiagnosticMessages/*.asl`) is refused (415) rather
   than shown as garbage; "Show surrounding entries" is hidden for a file, which is already in
   order.
+
+## Step 3 in detail
+
+### 3a: Share (built)
+
+- The search lives in the page address, `#/logs?q=…&mode=…&case=1&levels=…&last=…` (or
+  `since`/`until` for a custom range), `source`, `file`, `unit`, `pid`, `user`, `exclude` and
+  `hl` (highlight terms). Each new search writes it with `history.replaceState` (no history step,
+  no reload); Load older and the surrounding entries don't change it. Opening an address fills
+  the controls and searches; a value the controls wouldn't allow is left out (my call: never
+  an error page for a hand-edited link). **Copy link** copies it. From review: a link with a
+  regular expression fills in the search but waits for Search (a crafted link can't start a heavy
+  search by itself); a link to a file no longer in /var/log says so; a custom range from a link
+  or a zoom is searched to the exact number while the boxes are unchanged; changing highlights
+  updates the address (a preset time stays relative).
+
+### 3b: Follow (next)
+
+- `WS /ws/logs?<query>` (the search's filters; no time range: from now on). The server reads
+  new entries (`journalctl -f`, `log stream`, a file followed by size and inode, SimpleAdmin's
+  record by sequence), filters them like a search, and sends `{type: "entries", entries,
+  dropped}` every 500 ms, at most 200 a batch (`dropped` counts the rest). At most 4 follows
+  at once. Following is a background stream: it doesn't count as activity for the idle timeout.
+- The page: **Follow** next to Search starts it with the current search; new entries go on top
+  (at most 2000 kept), **Pause** holds them back with a count ("12 new"), **Stop** ends it.
+  The overview is hidden while following. `.gz` files can't be followed.

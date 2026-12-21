@@ -165,6 +165,10 @@ terminals, log file) once it is merged.
   numbers. Very busy logs (Info on macOS can be millions of entries an hour) are counted from
   the newest back for at most 20 seconds or 200 000 entries; the rest of the range is marked
   **Not counted**.
+- **Share or keep a search:** the page address holds the whole search (text, mode, levels, time,
+  source or file, filters, leave-out and highlight terms) and changes with each search. **Copy
+  link** copies it; opening it (after logging in) fills in the same search and runs it. A preset
+  time ("Last hour") stays relative, a custom range stays fixed.
 - **Search a file in /var/log:** choose **File in /var/log…** under Source and pick a file
   (two folders deep, rotated `.gz` files too). Search, levels and filters work as usual. Plain
   files have no levels, so each line's is guessed from its words (error, failed, warning, …).

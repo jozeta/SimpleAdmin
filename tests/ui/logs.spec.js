@@ -498,3 +498,166 @@ test.describe("files in /var/log", () => {
     await expect(page.getByLabel("File in /var/log", { exact: true }).locator("option")).toHaveText(["No readable files in /var/log"]);
   });
 });
+
+test.describe("the search in the page address", () => {
+  test("a shared address fills the controls and searches with them", async ({ page, server }) => {
+    const calls = await fake(page);
+    await login(page, server);
+    const shared = new URLSearchParams({ q: "Failed (password|publickey)", mode: "word", case: "1", levels: "error,warning", last: "3600", unit: "sshd", user: "root", exclude: "CRON\nnoise", hl: "203.0.113.9\nadmin" });
+    await page.goto(`${server.base_url}/#/logs?${shared}`);
+    await expect.poll(() => calls.length).toBe(1);
+    expect(calls[0]).toMatchObject({ q: "Failed (password|publickey)", mode: "word", case: "1", levels: "error,warning", last: "3600", unit: "sshd", user: "root", exclude: "CRON\nnoise" });
+    await expect(page.getByPlaceholder("Search messages and sources")).toHaveValue("Failed (password|publickey)");
+    await expect(page.getByLabel("Time", { exact: true })).toHaveValue("3600");
+    await expect(page.locator("mark.sa-log-hl").first()).toBeVisible();
+  });
+
+  test("each search updates the address, and Copy link copies it", async ({ page, server }) => {
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await fake(page);
+    await openLogs(page, server);
+    await page.getByPlaceholder("Search messages and sources").fill("disk full");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect.poll(() => new URLSearchParams(page.url().split("#/logs?")[1] || "").get("q")).toBe("disk full");
+    const params = new URLSearchParams(page.url().split("#/logs?")[1]);
+    expect(params.get("last")).toBe("900");
+    expect(params.get("view")).toBeNull();
+    await page.getByRole("button", { name: "Copy link" }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(page.url());
+    // a custom range is kept as since and until
+    await page.getByLabel("Time", { exact: true }).selectOption("custom");
+    await page.getByLabel("From", { exact: true }).fill("2026-12-21 09:00");
+    await page.getByLabel("To", { exact: true }).fill("2026-12-21 10:00");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect.poll(() => new URLSearchParams(page.url().split("#/logs?")[1]).get("since")).not.toBeNull();
+    expect(new URLSearchParams(page.url().split("#/logs?")[1]).get("last")).toBeNull();
+  });
+
+  test("values the page doesn't know are left out", async ({ page, server }) => {
+    const calls = await fake(page);
+    await login(page, server);
+    await page.goto(`${server.base_url}/#/logs?mode=evil&levels=bogus,error&last=12345&source=nope&pid=abc`);
+    await expect.poll(() => calls.length).toBe(1);
+    expect(calls[0].mode).toBe("text");
+    expect(calls[0].levels).toBe("error");
+    expect(calls[0].last).toBe("900");
+    expect(calls[0].source).toBe("system");
+    expect(calls[0].pid).toBeUndefined();
+  });
+
+  test("a link to a file that's gone says so", async ({ page, server }) => {
+    await fake(page);
+    await page.route("**/api/logs/files", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ root: "/var/log", files: [{ path: "syslog.2.gz", size: 10, mtime: T0, gz: true }] }) }));
+    await login(page, server);
+    await page.goto(`${server.base_url}/#/logs?source=file&file=syslog.1`);
+    await expect(page.getByText("The file in this link, syslog.1, isn't in /var/log any more")).toBeVisible();
+  });
+
+  test("changing highlights updates the address", async ({ page, server }) => {
+    await fake(page, () => answer({ since: T0 - 900, until: T0 }));
+    await openLogs(page, server);
+    await page.getByText("More filters").click();
+    await page.getByLabel("Highlight").fill("203.0.113.9");
+    await page.getByLabel("Highlight").blur();
+    await expect.poll(() => new URLSearchParams(page.url().split("#/logs?")[1] || "").get("hl")).toBe("203.0.113.9");
+    // a preset time stays relative
+    const params = new URLSearchParams(page.url().split("#/logs?")[1]);
+    expect([params.get("last"), params.get("since")]).toEqual(["900", null]);
+  });
+
+  test("a shared custom range is searched exactly", async ({ page, server }) => {
+    const calls = await fake(page);
+    await login(page, server);
+    await page.goto(`${server.base_url}/#/logs?since=1766300000.25&until=1766311234.87`);
+    await expect.poll(() => calls.length).toBe(1);
+    expect([calls[0].since, calls[0].until]).toEqual(["1766300000.25", "1766311234.87"]);
+    // and so is the next search, while the boxes are as the link set them
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect.poll(() => calls.length).toBe(2);
+    expect([calls[1].since, calls[1].until]).toEqual(["1766300000.25", "1766311234.87"]);
+  });
+
+  test("a link with a regular expression waits for Search", async ({ page, server }) => {
+    const calls = await fake(page);
+    await login(page, server);
+    await page.goto(`${server.base_url}/#/logs?mode=regex&q=${encodeURIComponent("(a|aa)*$")}`);
+    await expect(page.getByText("This link searches with a regular expression")).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(calls.length).toBe(0);
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect.poll(() => calls.length).toBe(1);
+    expect(calls[0].mode).toBe("regex");
+  });
+
+  test("a file link whose list can't be read says that, and a reversed range is refused", async ({ page, server }) => {
+    const calls = await fake(page);
+    await page.route("**/api/logs/files", (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "x", message: "broken" }) }));
+    await login(page, server);
+    await page.goto(`${server.base_url}/#/logs?source=file&file=syslog`);
+    await expect(page.getByText("The list of files in /var/log couldn't be read")).toBeVisible();
+    await expect(page.getByText("isn't in /var/log any more")).toHaveCount(0);
+    // Search reads the list again
+    await page.unroute("**/api/logs/files");
+    await page.route("**/api/logs/files", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ root: "/var/log", files: [{ path: "syslog", size: 10, mtime: T0, gz: false }] }) }));
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    // the linked file is chosen and searched, and the error card goes
+    await expect(page.getByLabel("File in /var/log")).toHaveValue("syslog");
+    await expect.poll(() => calls.filter((c) => c.file === "syslog").length).toBe(1);
+    await expect(page.getByText("The list of files in /var/log couldn't be read")).toHaveCount(0);
+    calls.length = 0;
+    await page.goto(`${server.base_url}/#/logs?since=1766311234&until=1766300000`);
+    await expect(page.getByText("From must be before To.")).toBeVisible();
+    expect(calls.length).toBe(0);
+  });
+
+  test("moving to another source while a file link loads keeps that search", async ({ page, server }) => {
+    const calls = await fake(page);
+    let release;
+    const held = new Promise((r) => { release = r; });
+    await page.route("**/api/logs/files", async (route) => { await held; await route.fulfill({ contentType: "application/json", body: JSON.stringify({ root: "/var/log", files: [] }) }); });
+    await login(page, server);
+    await page.goto(`${server.base_url}/#/logs?source=file&file=syslog`);
+    await page.getByLabel("Source", { exact: true }).selectOption("system");
+    await expect.poll(() => calls.length).toBeGreaterThan(0);
+    await expect(page.locator(".sa-log-row").first()).toBeVisible();
+    release();
+    await page.waitForTimeout(300);
+    await expect(page.locator(".sa-log-row").first()).toBeVisible();
+    await page.waitForTimeout(300);
+    await expect(page.getByText("isn't in /var/log any more")).toHaveCount(0);
+  });
+
+  test("Search while the file list is read doesn't read it twice", async ({ page, server }) => {
+    await fake(page);
+    let reads = 0;
+    let release;
+    const held = new Promise((r) => { release = r; });
+    await page.route("**/api/logs/files", async (route) => { reads += 1; await held; await route.fulfill({ contentType: "application/json", body: JSON.stringify({ root: "/var/log", files: [{ path: "syslog", size: 10, mtime: T0, gz: false }] }) }); });
+    await openLogs(page, server);
+    await page.getByLabel("Source", { exact: true }).selectOption("file");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    release();
+    await expect(page.getByLabel("File in /var/log").locator("option[value=syslog]")).toHaveCount(1);
+    expect(reads).toBe(1);
+  });
+
+  test("an old link's file isn't searched after moving on", async ({ page, server }) => {
+    const calls = await fake(page);
+    let ok = false;
+    await page.route("**/api/logs/files", (route) => ok
+      ? route.fulfill({ contentType: "application/json", body: JSON.stringify({ root: "/var/log", files: [{ path: "auth.log", size: 10, mtime: T0, gz: false }] }) })
+      : route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "x", message: "broken" }) }));
+    await login(page, server);
+    await page.goto(`${server.base_url}/#/logs?source=file&file=auth.log`);
+    await expect(page.getByText("The list of files in /var/log couldn't be read")).toBeVisible();
+    await page.getByLabel("Source", { exact: true }).selectOption("system");
+    await page.getByLabel("Source", { exact: true }).selectOption("file");
+    await expect(page.getByLabel("File in /var/log").locator("option")).toHaveText(["The list couldn't be read"]);
+    ok = true;
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect(page.getByLabel("File in /var/log").locator("option[value='auth.log']")).toHaveCount(1);
+    await page.waitForTimeout(300);
+    expect(calls.filter((c) => c.file === "auth.log").length).toBe(0);
+    await expect(page.getByLabel("File in /var/log")).toHaveValue("");
+  });
+});
