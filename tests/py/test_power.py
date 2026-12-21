@@ -148,7 +148,22 @@ class PowerTests(unittest.TestCase):
         self.timer.fire()
         self.assertIsNotNone(p.status()["busy"])  # the job may be queued: still pending
         self.assertEqual(len(self.timer.started), 1)
+        # ...but only briefly: the command was killed, so most likely nothing was queued
+        self.assertLessEqual(self.timer.started[0][0], 120)
         self.assertTrue(any("didn't answer" in line for line in self.said))
+        self.timer.fire()
+        self.assertIsNone(p.status()["busy"])
+
+    def test_a_failure_after_the_command_said_yes_keeps_the_request(self):
+        def no_threads(delay, fn):
+            raise RuntimeError("can't start new thread")
+        p = self.power()
+        self.timer = FakeTimer()
+        p._timer = lambda d, fn: (self.timer if d < 60 else no_threads)(d, fn)
+        p.request("restart")
+        self.timer.fire()  # systemctl said yes; the grace timer can't start
+        self.assertIsNotNone(p.status()["busy"])
+        self.assertFalse(any("couldn't be started" in line for line in self.said))
 
     def test_an_unexpected_error_clears_the_request(self):
         def broken(argv, **kw):

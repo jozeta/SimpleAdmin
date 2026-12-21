@@ -7,6 +7,7 @@ POWER_TIMEOUT_S = 30
 # shutdown can take minutes (systemd gives each stuck service 90 s) and a second action
 # mustn't be accepted while the first is still under way.
 POWER_GRACE_S = 600
+POWER_TIMEOUT_GRACE_S = 90  # after a command that didn't answer (and was killed)
 
 
 class PowerError(Exception):
@@ -112,37 +113,41 @@ class Power:
 
     def _go(self, action, argv):
         try:
-            self._go_now(action, argv)
-        except Exception as exc:  # never leave the request pending for ever
-            self._clear(action)
-            self._log("Error: the %s couldn't be started (%s): %s: %s" % (
-                action, " ".join(argv), type(exc).__name__, _printable(exc, 200)))
-
-    def _go_now(self, action, argv):
-        try:
             done = self._run(argv, capture_output=True, text=True, timeout=POWER_TIMEOUT_S,
                              env=_TOOL_ENV, errors="replace")
-            failed = done.returncode != 0
+        except subprocess.TimeoutExpired:
+            # Killed after POWER_TIMEOUT_S, so most likely nothing was queued, but it may have
+            # been: pending for a short while, then it can be asked again.
+            self._under_way(action, POWER_TIMEOUT_GRACE_S, "Warning: the %s command (%s) "
+                            "didn't answer within %d s; this computer may still go down."
+                            % (action, " ".join(argv), POWER_TIMEOUT_S))
+            return
+        except Exception as exc:  # OSError and anything else: it didn't run
+            done, why = None, "%s: %s" % (type(exc).__name__, exc)
+        if done is not None:
+            if done.returncode == 0:
+                # Said yes. Still running after the grace time (a cancelled or blocked job):
+                # it can be asked again.
+                self._under_way(action, POWER_GRACE_S, None)
+                return
             why = (done.stderr or done.stdout or "").strip().splitlines()[:1]
             why = why[0] if why else "it ended with code %d" % done.returncode
-        except subprocess.TimeoutExpired:
-            # The job may be queued all the same: treated as under way, not as failed.
-            self._log("Warning: the %s command (%s) didn't answer within %d s; this computer "
-                      "may still go down." % (action, " ".join(argv), POWER_TIMEOUT_S))
-            self._after(POWER_GRACE_S, lambda: self._not_down(action), daemon=True)
-            return
-        except OSError as exc:
-            failed, why = True, str(exc)
-        if failed:
-            self._clear(action)  # it didn't happen: it may be asked again
-            self._log("Error: the %s couldn't be started (%s): %s" % (
-                action, " ".join(argv), _printable(why, 200)))
-            return
-        # Said yes. Still running after the grace time (a cancelled or blocked job): say so,
-        # and let it be asked again. A daemon: it must not keep SimpleAdmin from stopping.
-        self._after(POWER_GRACE_S, lambda: self._not_down(action), daemon=True)
+        self._clear(action)  # it didn't happen: it may be asked again
+        self._log("Error: the %s couldn't be started (%s): %s" % (
+            action, " ".join(argv), _printable(why, 200)))
 
-    def _not_down(self, action):
+    def _under_way(self, action, grace, warning):
+        """The command may have worked: the request stays pending for grace seconds. Nothing
+        here may clear it early (a second action mustn't overtake the first)."""
+        try:
+            if warning:
+                self._log(warning)
+            # A daemon: it must not keep SimpleAdmin from stopping.
+            self._after(grace, lambda: self._not_down(action, grace), daemon=True)
+        except Exception:  # noqa: BLE001 (no thread or no log: it stays pending)
+            pass
+
+    def _not_down(self, action, grace):
         self._clear(action)
         self._log("Warning: the %s was started %d s ago but this computer didn't go down. "
-                  "It can be asked for again." % (action, POWER_GRACE_S))
+                  "It can be asked for again." % (action, grace))
