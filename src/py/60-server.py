@@ -91,6 +91,8 @@ def feature_for(path):
         return "files"
     if path == "/api/processes" or path.startswith("/api/processes/"):
         return "processes"
+    if path == "/api/services" or path.startswith("/api/services/"):
+        return "services"
     return FEATURE_PATHS.get(path)
 
 
@@ -624,6 +626,9 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", "/api/processes"): self._api_processes,
             ("POST", "/api/processes/end"): self._api_processes_end,
             ("POST", "/api/processes/start"): self._api_processes_start,
+            ("GET", "/api/services"): self._api_services,
+            ("GET", "/api/services/info"): self._api_services_info,
+            ("POST", "/api/services/action"): self._api_services_action,
             ("POST", "/api/keepalive"): self._api_keepalive,
             ("POST", "/api/stop"): self._api_stop,
             ("GET", "/ws/stats"): self._ws_stats,
@@ -871,6 +876,44 @@ class Handler(BaseHTTPRequestHandler):
             say("Process %d %s (from %s)" % (body["pid"], "force-ended" if body["force"]
                                               else "asked to end", _printable(self._client_ip())))
             self._respond(204)
+
+    def _service_call(self, fn, *args):
+        try:
+            return fn(*args)
+        except ServiceError as exc:
+            self._error(exc.status, exc.code, exc.message)
+        return _FAILED
+
+    def _api_services(self, token):
+        result = self._service_call(self.server.services.listing)
+        if result is not _FAILED:
+            self._json(200, result)
+
+    def _api_services_info(self, token):
+        result = self._service_call(self.server.services.info, self._query().get("id", ""))
+        if result is not _FAILED:
+            self._json(200, result)
+
+    def _api_services_action(self, token):
+        body = self._read_json()
+        if not isinstance(body, dict):
+            raise _BadRequest(400, "bad_request", "Send id and action.")
+        service_id, action = body.get("id"), body.get("action")
+        try:
+            result = self.server.services.action(service_id, action)
+        except ServiceError as exc:
+            if exc.code == "failed":  # it ran: who asked is logged either way
+                say("Service %s couldn't be %s: %s (from %s)" % (
+                    _printable(service_id, 120), {"start": "started", "stop": "stopped",
+                                                  "restart": "restarted"}[action],
+                    _printable(exc.message, 200), _printable(self._client_ip())))
+            self._error(exc.status, exc.code, exc.message)
+            result = _FAILED
+        if result is not _FAILED:
+            done = {"start": "started", "stop": "stopped", "restart": "restarted"}[action]
+            say("Service %s %s (from %s)" % (_printable(service_id, 120), done,
+                                              _printable(self._client_ip())))
+            self._json(200, {"service": result})
 
     def _api_processes_start(self, token):
         body = self._read_json()
@@ -1262,6 +1305,7 @@ class Server(ThreadingHTTPServer):
         self.security = ChecksCache(self._security_checks)
         self.files = FileArea(settings.file_root)
         self.processes = Processes(elevated=self.is_elevated)
+        self.services = Services(elevated=self.is_elevated)
         self.address_family = socket.AF_INET6 if ":" in settings.bind else socket.AF_INET
         super().__init__((settings.bind, settings.port), Handler)
 

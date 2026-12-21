@@ -1176,3 +1176,48 @@ class TerminalTests(ContractCase):
         self.assertEqual(client.post("/api/stop").status, 202)
         self.assertIsNotNone(running.wait_exit(8), "server still running after /api/stop")
         self.assertTrue(self.gone_within(f"sleep {marker}", 1), "the shell outlived SimpleAdmin")
+
+
+@unittest.skipIf(KIND == "ps", "Windows services backend follows the Windows server (CLAUDE.md)")
+class ServicesTests(ContractCase):
+    def test_list_and_details(self):
+        _, client = self.logged_in()
+        resp = client.get("/api/services")
+        self.assertEqual(resp.status, 200)
+        body = resp.json()
+        self.assertEqual(set(body), {"supported", "manager", "elevated", "services"})
+        if not body["supported"]:
+            self.skipTest("no service manager here")
+        self.assertIn(body["manager"], ("systemd", "launchd"))
+        self.assertGreater(len(body["services"]), 0)
+        first = body["services"][0]
+        self.assertEqual(set(first), {"id", "name", "description", "state", "detail", "pid",
+                                      "boot", "scope", "needs_admin"})
+        info = client.get("/api/services/info?id=" + urllib.parse.quote(first["id"]))
+        self.assertEqual(info.status, 200)
+        self.assertTrue({"id", "name", "path", "program", "pid", "last_exit", "boot",
+                         "keepalive"} <= set(info.json()))
+        self.assertEqual(client.get("/api/services/info?id=no-such-thing").status, 404)
+
+    def test_action_refusals(self):
+        _, client = self.logged_in()
+        body = client.get("/api/services").json()
+        if not body["supported"]:
+            self.skipTest("no service manager here")
+        some = body["services"][0]["id"]
+        resp = client.post("/api/services/action", {"id": some, "action": "enable"})
+        self.assertEqual((resp.status, resp.json()["error"]), (400, "bad_request"))
+        resp = client.post("/api/services/action", {"id": "no/such/service", "action": "stop"})
+        self.assertEqual((resp.status, resp.json()["error"]), (404, "not_found"))
+        resp = client.post("/api/services/action", {"id": 7, "action": "stop"})
+        self.assertEqual(resp.status, 400)
+        if not body["elevated"]:
+            locked = next(s for s in body["services"] if s["needs_admin"])
+            resp = client.post("/api/services/action", {"id": locked["id"], "action": "stop"})
+            self.assertEqual((resp.status, resp.json()["error"]), (403, "not_elevated"))
+
+    def test_feature_off(self):
+        _, client = self.logged_in(FEATURES={"services": False})
+        self.assertEqual(client.get("/api/services").status, 403)
+        resp = client.post("/api/services/action", {"id": "x", "action": "stop"})
+        self.assertEqual((resp.status, resp.json()["error"]), (403, "feature_off"))

@@ -21,6 +21,9 @@ will be in version 1.0. The [milestones](#roadmap) show what exists so far.
   won't overwrite changes made elsewhere. Icons by
   file type, hidden files only when you ask for them, and a right-click menu with new file, cut,
   copy, paste, move to, copy to and properties. See [How to](#how-to).
+- **Services** (macOS and Linux): every systemd service or launchd job with whether it is running,
+  stopped or failed; start, stop and restart (each after a confirmation), and details of each. See
+  [How to](#how-to).
 - **Security section** (macOS and Linux): a read-only list of this computer's basic protections
   (firewall, disk encryption, automatic updates, Gatekeeper and SIP on macOS, SSH and
   AppArmor/SELinux on Linux) and of SimpleAdmin's own settings, each with what to change. See
@@ -57,7 +60,7 @@ Linux, and runs only while you need it.
 | Editor | Open and save text files (UTF-8, up to 1 MB) in the browser, with line numbers, syntax colours, "Line X of N, column C" and a check for changes made elsewhere |
 | Processes | Every process with name, PID, user, CPU and memory, sortable and searchable and refreshed every 3 s; end or force-end a process after a confirmation; start a command (macOS and Linux; Windows follows) |
 | Terminal | A real terminal (bash/zsh, or PowerShell on Windows) with colours and full-screen programs |
-| Services | List services and start, stop or restart them (systemd, launchd, Windows services) |
+| Services | Every service with its state; start, stop or restart one (systemd and launchd built; Windows services follow) |
 | Logs | Read system logs with a filter, a time range and live follow |
 | Updates | See pending OS and package updates and apply all or some of them |
 | Power | Restart or shut down the machine |
@@ -146,6 +149,14 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
   `rsync -a /src /dst`, in your home folder: it is split into words like a shell would, but runs
   without one, so pipes, `;` and `$variables` don't work, and its output isn't shown (use the
   Terminal for that).
+- **Start, stop or restart a service:** open **Services**. Each service shows whether it is
+  running (with its PID), stopped or failed; **Show** narrows the list to one state, and the search
+  field finds a service by name or description. On macOS Apple's own services are hidden unless
+  **Show Apple's services** is ticked, and the list has the computer's system services and your
+  own (LaunchAgents). **Start**, **Stop** and **Restart** each ask first. Click
+  a name for where the service is defined, its program and its last exit status. On Linux every
+  change, and on macOS a system service, needs SimpleAdmin to run as administrator or root
+  (greyed with a lock otherwise). Whether a service starts at boot is shown but not changed here.
 - **Work with files:** open **Files**. It shows `FILE_ROOT` (the whole disk, `/` on macOS and Linux and `C:` on Windows, unless set) and
   can't go above it; links that point outside it are shown but can't be opened. Hidden files (names
   starting with a dot) appear only when **Show hidden files** is ticked; the browser remembers it. Click a folder to

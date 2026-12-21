@@ -16,8 +16,8 @@ power. The full design, with goals, non-goals and every decision, is in
 `docs/superpowers/specs/2026-12-17-simpleadmin-design.md`. Read it before changing behaviour.
 
 Status: on the Python server (macOS and Linux), the dashboard (0.2), Files with the editor and
-Processes (0.3) and the Terminal (0.4) are built, and Users and Security ahead of schedule (0.7);
-Services and Logs (0.5) are next. The Windows server is built separately (unmerged branch) and
+Processes (0.3), the Terminal (0.4) and Services (0.5) are built, and Users and Security ahead of
+schedule (0.7); Logs (0.5) is next. The Windows server is built separately (unmerged branch) and
 gets each section's Windows backend in turn. Milestones: 0.2 foundation and
 dashboard → 0.3 files and processes → 0.4 terminal → 0.5 services and logs → 0.6 updates and power →
 1.0 polish.
@@ -61,7 +61,8 @@ src/py/NN-*.py     macOS/Linux backend, in numbered parts joined in order by bui
                    48-checks: the Security section's read-only checks; 52-files: Files and the
                    editor, every change through a checked folder descriptor; 54-processes: the
                    process list, ending and starting, never through a shell; 56-terminal: the
-                   shell in a pseudo-terminal for WS /ws/terminal)
+                   shell in a pseudo-terminal for WS /ws/terminal; 58-services: systemd units
+                   and launchd jobs, ids checked against the listing before any tool runs)
 src/ps/NN-*.ps1    Windows backend: system actions in PowerShell
 src/cs/NN-*.cs     Windows network core (TLS, HTTP, WebSockets, ConPTY), compiled at start via Add-Type
 vendor/            lada-glass/2.6.0/, xterm-6.0.0/ (patched for the CSP: see its PATCHES.md)
