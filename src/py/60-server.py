@@ -86,7 +86,9 @@ def say(line):
         # through a link (a planted /tmp link can't send root's log into a system file), only into
         # a regular file of our own, which is kept readable by its owner only.
         try:
-            fd = os.open(str(_log_file), os.O_WRONLY | os.O_APPEND | os.O_CREAT
+            # O_NONBLOCK: a FIFO planted at the path fails at once instead of waiting for a
+            # reader while this lock is held (regular files ignore the flag).
+            fd = os.open(str(_log_file), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK
                          | getattr(os, "O_NOFOLLOW", 0), 0o600)
             try:
                 st = os.fstat(fd)

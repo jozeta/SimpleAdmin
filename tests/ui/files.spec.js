@@ -659,3 +659,23 @@ test("typing in the editor counts as activity, at most once a minute", async ({ 
   await page.waitForTimeout(500);
   expect(keepalives).toBe(1);
 });
+
+test("when the session ends with unsaved changes the editor keeps them until Log in again", async ({ page, server }) => {
+  await openFiles(page, server);
+  await rowOf(page, "docs").getByRole("button", { name: "Open folder docs" }).click();
+  await rowOf(page, "notes.txt").locator(".sa-file-name").click();
+  const editor = page.locator("dialog.sa-editor");
+  const text = editor.getByLabel("Contents of notes.txt");
+  await expect(text).toHaveValue("line one\nline two\n");
+  await text.press("End");
+  await text.type(" precious");
+  // The session ends: from now on every request is answered "not logged in".
+  await page.route("**/api/**", (route) => route.fulfill({ status: 401, contentType: "application/json", body: '{"error":"not_logged_in","message":"Log in first."}' }));
+  await editor.getByRole("button", { name: "Save" }).click();
+  await expect(editor.getByText("Your session ended. Copy your changes now")).toBeVisible();
+  await expect(text).toHaveValue(/precious/);
+  await expect(page.getByLabel("Password")).toHaveCount(0);
+  await page.unroute("**/api/**");
+  await editor.getByRole("button", { name: "Log in again" }).click();
+  await expect(page.getByLabel("Password")).toBeVisible();
+});

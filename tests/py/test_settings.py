@@ -265,3 +265,33 @@ class LogFileHardlinkTests(unittest.TestCase):
             self.assertEqual(precious.read_text(), "keep\n")
             self.assertEqual(os.stat(precious).st_mode & 0o777, 0o644)  # mode untouched
             self.assertIn("can't be written", out.getvalue())
+
+
+class LogFileFifoTests(unittest.TestCase):
+    def test_a_named_pipe_is_refused_without_waiting_for_a_reader(self):
+        import contextlib
+        import io
+        import os
+        import tempfile
+        import threading
+        with tempfile.TemporaryDirectory() as d:
+            fifo = sa.Path(d) / "sa.log"
+            os.mkfifo(fifo)
+            sa.set_log_file(fifo)
+            out = io.StringIO()
+            done = threading.Event()
+
+            def write():
+                with contextlib.redirect_stdout(out):
+                    sa.say("x")
+                done.set()
+
+            threading.Thread(target=write, daemon=True).start()
+            finished = done.wait(3)
+            if not finished:  # unblock the stuck open (it holds the log lock) so the run can end
+                reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+                done.wait(3)
+                os.close(reader)
+            sa.set_log_file(None)
+            self.assertTrue(finished, "say() blocked on a FIFO")
+            self.assertIn("can't be written", out.getvalue())

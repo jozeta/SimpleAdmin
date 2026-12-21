@@ -9,6 +9,7 @@ import { request, openStats, onActivity, onSessionEnded, ApiError } from "./api.
 import { h, icon, state } from "./dom.js";
 import { mark } from "./graphics.js";
 import { startIdleWatch } from "./idle.js";
+import { holdForUnsaved } from "./editor.js";
 import { mountDashboard } from "./dashboard.js";
 import { mountUsers } from "./users.js";
 import { mountSecurity } from "./security.js";
@@ -88,7 +89,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       await request("POST", "/api/keepalive");
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        end(() => onLoggedOut("Your session ended. Log in again to continue."));
+        sessionGone();
         return;
       }
       throw err;
@@ -109,10 +110,23 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     if (system && system.idle_timeout_s > 0) idleEstimate = { value: system.idle_timeout_s, at: performance.now() };
     if (system && system.session_timeout_s > 0) sessionEstimate = { value: system.session_timeout_s, at: performance.now() };
   });
+  // The login has ended: to the login form, unless an editor holds unsaved changes, which then
+  // stays open with "Log in again" so they can be copied first.
+  let holding = false;
+  function sessionGone() {
+    if (ended || holding) return undefined;
+    const go = () => end(() => onLoggedOut("Your session ended. Log in again to continue."));
+    if (holdForUnsaved(go)) {
+      holding = true;
+      if (stream) stream.close();
+      return undefined;
+    }
+    return go();
+  }
   // Any request answered "not logged in" (the session timed out) goes back to the login form.
   onSessionEnded(() => {
     // Before the shell is built (system not loaded yet), load() itself shows the login form.
-    if (!ended && system) end(() => onLoggedOut("Your session ended. Log in again to continue."));
+    if (!ended && system) sessionGone();
   });
 
   // ---- the stats stream ---------------------------------------------------------------------
@@ -146,7 +160,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       return end(onStopped);           // nobody answers: the server has stopped
     }
     if (ended) return undefined;
-    if (!session || !session.authenticated) return end(() => onLoggedOut("Your session ended. Log in again to continue."));
+    if (!session || !session.authenticated) return sessionGone();
     tries += 1;
     if (tries <= RECONNECT_TRIES) {
       reconnectTimer = setTimeout(connect, 1000 * tries);

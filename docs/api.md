@@ -515,7 +515,9 @@ minute while you type, since typing there sends nothing else. `session_timeout_s
 is the setting in seconds (0 = never), and `session_remaining_s` in each `/api/stats` and
 `WS /ws/stats` frame is the time this browser's session has left (`null` when sessions don't time
 out), so the page shows a 2-minute countdown with "Stay logged in" when the session runs out
-before the server does. Afterwards every `/api/` request gives `401 not_logged_in`, `GET /api/session`
+before the server does. If the session ends while the editor has unsaved changes, the editor stays
+open with the changes, says the session ended and offers "Log in again", so the text can be copied
+first. Afterwards every `/api/` request gives `401 not_logged_in`, `GET /api/session`
 says `authenticated: false`, and its open WebSockets close with `1008`, so the page shows the login
 form with "Your session ended. Log in again to continue." An ended session never comes back.
 
@@ -525,6 +527,6 @@ With `LOG_FILE` set, every console line (start, connections refused by the netwo
 actions and who asked for them) is also appended to that file with the local date and time in 24-hour form (`2026-12-21 09:41:07
 Service nginx.service stopped (from 192.168.0.12)`). The file is created readable by its owner
 only, and an existing one is made so. It is never opened through a symbolic link and must be a
-regular file with a single name (no hard links) owned by the account SimpleAdmin runs as, so a link planted in a shared folder such as
+regular file (a FIFO or device fails at once) with a single name (no hard links) owned by the account SimpleAdmin runs as, so a link planted in a shared folder such as
 `/tmp` can't send the log elsewhere. If it can't be written, the console says so once and writing
 to it stops.
