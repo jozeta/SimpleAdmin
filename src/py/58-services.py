@@ -11,15 +11,16 @@ SERVICE_TIMEOUT_S = 30.0
 SERVICE_ACTION_TIMEOUT_S = 100.0
 # Unit-file states that can't be started as they are.
 _NOT_STARTABLE = ("masked", "masked-runtime", "alias")
-# An unloaded unit in one of these states has no [Install] section: others pull it in (reboot,
-# power off, rescue, ...), so it isn't offered with a one-click Start.
-_PULLED_IN = ("static", "generated", "transient", "indirect")
+# An unloaded static unit has no [Install] section: others pull it in (reboot, power off, ...), so
+# it isn't listed. Generated (SysV scripts) and indirect (socket-activated) units are services.
+_PULLED_IN = ("static", "transient")
 # Starting these powers off, reboots, sleeps or drops to a rescue shell: never listed, loaded or
 # not (power is the Power section's, with its own confirmation).
 _POWER_UNITS = frozenset("%s.service" % n for n in (
     "systemd-poweroff", "systemd-reboot", "systemd-halt", "systemd-kexec", "systemd-soft-reboot",
     "systemd-suspend", "systemd-hibernate", "systemd-hybrid-sleep",
-    "systemd-suspend-then-hibernate", "emergency", "rescue"))
+    "systemd-suspend-then-hibernate", "systemd-sysupdate-reboot", "emergency", "rescue",
+    "debug-shell"))
 SERVICE_ACTIONS = ("start", "stop", "restart")
 _UNIT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9:_.@\\-]*\.service")
 _TOOL_ENV = {"LC_ALL": "C", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "SYSTEMD_COLORS": "0",
@@ -46,7 +47,8 @@ def parse_systemd_units(text):
         parts = line.lstrip("\u25cf* ").split(None, 4)
         if len(parts) < 4 or not parts[0].endswith(".service"):
             continue
-        if (parts[1] == "not-found" and parts[2] == "inactive") or parts[0] in _POWER_UNITS:
+        if ((parts[1] == "not-found" and parts[2] == "inactive") or parts[1] in _NOT_STARTABLE
+                or parts[0] in _POWER_UNITS):
             continue
         units.append({"name": parts[0], "load": parts[1], "active": parts[2], "sub": parts[3],
                       "description": parts[4].strip() if len(parts) > 4 else ""})

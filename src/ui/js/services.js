@@ -146,8 +146,7 @@ export function mountServices(page) {
     if (locked) btn.setAttribute("aria-disabled", "true");
     btn.addEventListener("click", () => {
       if (locked) toast(NEEDS_ADMIN, { type: "bad" });
-      else if (action === "start") run(s, action, btn);
-      else confirmAction(s, action, btn);
+      else confirmAction(s, action, btn);  // Start too: a unit can do anything when it starts
     });
     return btn;
   }
@@ -183,12 +182,14 @@ export function mountServices(page) {
 
   function confirmAction(s, action, trigger) {
     const id = uid("sa-sconf");
-    const verb = action === "stop" ? "Stop" : "Restart";
+    const verb = { start: "Start", stop: "Stop", restart: "Restart" }[action];
     const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button" } });
     const ok = h("button", { class: `lg-btn ${action === "stop" ? "lg-btn-danger" : "lg-btn-primary"}`, text: verb, attrs: { type: "button" } });
-    const text = action === "stop"
-      ? `Programs that use ${s.name} stop working until it is started again.`
-      : `${s.name} stops and starts again; programs that use it may lose their connection for a moment.`;
+    const text = {
+      start: `${s.name} starts and runs its program as the account it is set up for.`,
+      stop: `Programs that use ${s.name} stop working until it is started again.`,
+      restart: `${s.name} stops and starts again; programs that use it may lose their connection for a moment.`,
+    }[action];
     const keepNote = h("p", { class: "sa-modal-text lg-muted", attrs: { hidden: true }, text: "launchd keeps this service alive: it may start again by itself right away." });
     const dialog = h("dialog", { class: "lg-modal sa-proc-modal", attrs: { "aria-labelledby": id } }, [
       h("h2", { class: "lg-modal-title", text: `${verb} ${s.name}?`, attrs: { id } }),

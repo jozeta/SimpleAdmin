@@ -35,8 +35,9 @@ choice below not in the main design is marked (my call).
 
 ### Actions
 
-- **Start** for a stopped or failed service, **Stop** and **Restart** for a running one; Stop and
-  Restart after a confirmation that names the service.
+- **Start** for a stopped or failed service, **Stop** and **Restart** for a running one, each
+  after a confirmation that names the service (my call, after review: Start too, because starting
+  a unit can do anything, such as reboot).
   - systemd: `systemctl --no-ask-password start|stop|restart -- <unit>`.
   - launchd: start = `launchctl kickstart <domain>/<label>`; stop = `launchctl kill SIGTERM
     <domain>/<label>`; restart = `launchctl kickstart -k <domain>/<label>`.

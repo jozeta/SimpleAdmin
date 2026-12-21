@@ -381,8 +381,9 @@ empty.
 - systemd: every loaded `.service` unit (`systemctl list-units --type=service --all`), and every
   installed one systemd has unloaded (from `list-unit-files`, `stopped` with `detail` `not loaded`;
   masked units, aliases, templates and units others pull in (`static` and the like) left out).
-  Units that power off, reboot, suspend or switch to rescue or emergency mode are never listed,
-  so they can't be started from here. `id` is the unit name, `name` the same without `.service`, `boot` its unit-file state (`enabled`,
+  Units that power off, reboot, suspend, switch to rescue or emergency mode or open the debug
+  shell are never listed, so they can't be started from here (the page also asks before every
+  start, stop and restart). `id` is the unit name, `name` the same without `.service`, `boot` its unit-file state (`enabled`,
   `disabled`, `static`, …, or `null`), `scope` `system`, and `needs_admin` is always `true`.
 - launchd: the jobs of the `system` domain and of `gui/<uid>` for SimpleAdmin's own account, apart
   from running apps (`application.*` labels). `id` is `<domain>/<label>`, `name` the label,

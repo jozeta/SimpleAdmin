@@ -62,10 +62,11 @@ test("lists services with their state; filter, search and Apple's services", asy
   expect(cspErrors).toEqual([]);
 });
 
-test("Start runs at once; Stop and Restart ask first", async ({ page, server }) => {
+test("Start, Stop and Restart each ask first", async ({ page, server }) => {
   const calls = await fake(page);
   await openServices(page, server);
   await rowOf(page, "com.example.idle").getByRole("button", { name: "Start com.example.idle" }).click();
+  await page.getByRole("dialog", { name: "Start com.example.idle?" }).getByRole("button", { name: "Start" }).click();
   await expect(page.locator(".lg-toast").filter({ hasText: "com.example.idle was started" })).toBeVisible();
   await expect(rowOf(page, "com.example.idle").locator(".sa-svc-state")).toHaveText("Running · PID 600");
   await rowOf(page, "com.example.agent").getByRole("button", { name: "Stop com.example.agent" }).click();
@@ -91,6 +92,7 @@ test("a system service needs administrator rights; a failure is shown", async ({
   await expect(page.locator(".lg-toast").filter({ hasText: /administrator/ }).first()).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await rowOf(page, "com.example.idle").getByRole("button", { name: "Start com.example.idle" }).click();
+  await page.getByRole("dialog", { name: "Start com.example.idle?" }).getByRole("button", { name: "Start" }).click();
   await expect(page.locator(".lg-toast").filter({ hasText: "Boot-out failed: 5: Input/output error" })).toBeVisible();
   expect(calls).toEqual([{ id: "gui/501/com.example.idle", action: "start" }]);
 });

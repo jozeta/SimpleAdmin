@@ -18,6 +18,8 @@ ssh.service                          loaded    activating start OpenBSD Secure S
 getty@tty1.service                   loaded    active   running Getty on tty1
 broken.service                       bad-setting active running Broken but running
 rescue.service                       loaded    inactive dead    Rescue Shell
+timesyncd.service                    masked    inactive dead    timesyncd.service
+debug-shell.service                  loaded    inactive dead    Early root shell
 """
 UNIT_FILES = """\
 accounts-daemon.service                    enabled         enabled
@@ -32,6 +34,8 @@ broken.service                             enabled         enabled
 systemd-reboot.service                     static          -
 systemd-poweroff.service                   static          -
 emergency.service                          static          -
+legacy-init.service                        generated       -
+uuidd.service                              indirect        enabled
 """
 LAUNCHD = """\
 gui/501 = {
@@ -174,8 +178,12 @@ class SystemdTests(unittest.TestCase):
         for gone in ("masked-thing.service", "container-getty@.service", "autovt@.service",
                      # unloaded static units: pulled in by others, such as reboot and power off
                      "systemd-reboot.service", "systemd-poweroff.service", "emergency.service",
-                     "rescue.service"):  # loaded, but a power unit
+                     "rescue.service", "debug-shell.service",  # loaded, but power or a root shell
+                     "timesyncd.service"):  # masked
+
             self.assertNotIn(gone, by)
+        for real in ("legacy-init.service", "uuidd.service"):  # SysV scripts, socket-activated
+            self.assertEqual(by[real]["state"], "stopped")
         # A unit with a broken file keeps its real state, not "stopped, not loaded".
         self.assertEqual((by["broken.service"]["state"], by["broken.service"]["detail"]),
                          ("running", "bad-setting"))

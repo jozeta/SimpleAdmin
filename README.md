@@ -22,7 +22,7 @@ will be in version 1.0. The [milestones](#roadmap) show what exists so far.
   file type, hidden files only when you ask for them, and a right-click menu with new file, cut,
   copy, paste, move to, copy to and properties. See [How to](#how-to).
 - **Services** (macOS and Linux): every systemd service or launchd job with whether it is running,
-  stopped or failed; start, stop and restart (after a confirmation), and details of each. See
+  stopped or failed; start, stop and restart (each after a confirmation), and details of each. See
   [How to](#how-to).
 - **Security section** (macOS and Linux): a read-only list of this computer's basic protections
   (firewall, disk encryption, automatic updates, Gatekeeper and SIP on macOS, SSH and
@@ -153,7 +153,7 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
   running (with its PID), stopped or failed; **Show** narrows the list to one state, and the search
   field finds a service by name or description. On macOS Apple's own services are hidden unless
   **Show Apple's services** is ticked, and the list has the computer's system services and your
-  own (LaunchAgents). **Start** starts a service at once; **Stop** and **Restart** ask first. Click
+  own (LaunchAgents). **Start**, **Stop** and **Restart** each ask first. Click
   a name for where the service is defined, its program and its last exit status. On Linux every
   change, and on macOS a system service, needs SimpleAdmin to run as administrator or root
   (greyed with a lock otherwise). Whether a service starts at boot is shown but not changed here.
