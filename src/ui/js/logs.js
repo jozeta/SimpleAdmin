@@ -2,7 +2,8 @@
 // SimpleAdmin's own record, newest first, with levels, a time range and more filters; matches and
 // up to five highlight terms are marked; a row opens every field with Copy, Filter to this source
 // and Show surrounding entries; the loaded rows export as CSV or JSON.
-//   mountLogs(page) -> {destroy()}
+//   mountLogs(page, {params}) -> {destroy()}   params: the search in the page address
+//   (#/logs?q=…&levels=…&last=…), applied before the first search; each new search writes it.
 // Log text comes from the computer: it is only ever set as text, and marks are built from text
 // nodes and <mark> elements.
 import { ApiError, logsApi } from "./api.js";
@@ -140,7 +141,10 @@ const PAGE_ID = (() => {
   return fresh;
 })();
 
-export function mountLogs(page) {
+// The parts of a search that go in the page address, so it can be shared or kept.
+const SHARED = ["source", "file", "q", "mode", "case", "levels", "last", "since", "until", "unit", "pid", "user", "exclude"];
+
+export function mountLogs(page, { params } = {}) {
   let destroyed = false;
   let seq = 0;
   let utc = false;
@@ -261,6 +265,7 @@ export function mountLogs(page) {
   const utcBox = h("input", { class: "lg-check", attrs: { type: "checkbox", id: uid("sa-lutc") } });
   const utcField = h("label", { class: "sa-check", attrs: { for: utcBox.id } }, [utcBox, h("span", { text: "UTC" })]);
   const csvBtn = h("button", { class: "lg-btn", attrs: { type: "button", disabled: true } }, [icon("download"), h("span", { text: "CSV" })]);
+  const linkBtn = h("button", { class: "lg-btn", attrs: { type: "button", title: "Copy a link to this search" } }, [icon("link"), h("span", { text: "Copy link" })]);
   const jsonBtn = h("button", { class: "lg-btn", attrs: { type: "button", disabled: true } }, [icon("download"), h("span", { text: "JSON" })]);
   const summary = h("p", { class: "sa-log-summary lg-small", attrs: { "aria-live": "polite" } });
   const key = h("p", { class: "sa-log-key lg-small", attrs: { hidden: true } });
@@ -308,6 +313,7 @@ export function mountLogs(page) {
 
   // A new search (not Load older, not the entries around one): the list and the counts.
   function newSearch(q) {
+    writeAddress(q);
     around = null;
     aroundBar.hidden = true;
     overview.reveal();
@@ -323,7 +329,7 @@ export function mountLogs(page) {
     notes,
     aroundBar,
     overview.el,
-    h("div", { class: "sa-log-bar" }, [summary, h("div", { class: "sa-log-bar-tools" }, [utcField, csvBtn, jsonBtn])]),
+    h("div", { class: "sa-log-bar" }, [summary, h("div", { class: "sa-log-bar-tools" }, [utcField, linkBtn, csvBtn, jsonBtn])]),
     key,
     listHost,
     olderBtn,
@@ -685,8 +691,70 @@ export function mountLogs(page) {
     };
   }
 
+  // ---- the search in the page address
+  // Each value is checked as the controls would allow it: anything else is left out.
+  function applyParams(p) {
+    if (!p || ![...p.keys()].length) return "";
+    const get = (k) => (p.get(k) || "").slice(0, 2000);
+    if ([...sourceSel.options].some((o) => o.value === get("source"))) sourceSel.value = get("source");
+    if (sourceSel.value === "simpleadmin") for (const box of levelBoxes.values()) box.checked = box.value !== "debug";
+    fillPresets();
+    searchBox.value = get("q").slice(0, 300);
+    const radio = form.querySelector(`input[name="${modeId}"][value="${["text", "word", "regex"].includes(get("mode")) ? get("mode") : "text"}"]`);
+    if (radio) radio.checked = true;
+    caseBox.checked = get("case") === "1";
+    const wanted = get("levels").split(",").filter((l) => LEVEL[l]);
+    if (wanted.length) for (const [id, box] of levelBoxes) box.checked = wanted.includes(id);
+    if (RANGES.some((r) => r.value === get("last") && r.value !== "custom")) rangeSel.value = get("last");
+    const since = Number(get("since"));
+    const until = Number(get("until"));
+    if (get("since") && Number.isFinite(since) && !get("last")) {
+      rangeSel.value = "custom";
+      custom.hidden = false;
+      fromBox.value = stamp(since, utc);
+      toBox.value = get("until") && Number.isFinite(until) ? stamp(until, utc) : "";
+    }
+    unitBox.value = get("unit").slice(0, 200);
+    if (/^[1-9]\d{0,9}$/.test(get("pid"))) pidBox.value = get("pid");
+    userBox.value = get("user").slice(0, 64);
+    excludeBox.value = get("exclude");
+    highlightBox.value = get("hl");
+    if (unitBox.value || pidBox.value || userBox.value || excludeBox.value || highlightBox.value) more.open = true;
+    if (sourceSel.value === "file") {
+      filePick.hidden = false;
+      loadFiles().then(() => {
+        if (destroyed) return;
+        if ([...fileSel.options].some((o) => o.value === get("file"))) fileSel.value = get("file");
+        if (fileSel.value) submit();
+      });
+      return "waiting";
+    }
+    return "";
+  }
+
+  // The address for the search just asked: replaceState, so it adds no history step and doesn't
+  // start the page again.
+  function writeAddress(q) {
+    const p = new URLSearchParams();
+    for (const k of SHARED) if (q[k] !== undefined && q[k] !== null && q[k] !== "") p.set(k, String(q[k]));
+    const hl = lines(highlightBox).slice(0, MAX_HIGHLIGHTS).join("\n");
+    if (hl) p.set("hl", hl);
+    if (p.get("source") === "system") p.delete("source");
+    history.replaceState(null, "", `#/logs?${p}`);
+  }
+
+  linkBtn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      toast("Copied the link to this search", { type: "ok" });
+    } catch {
+      toast("The browser didn't allow copying. Copy the address from the address bar instead.", { type: "bad" });
+    }
+  });
+
+  const waiting = applyParams(params);
   showKey();
-  submit();
+  if (waiting !== "waiting") submit();
   return {
     destroy() {
       destroyed = true;

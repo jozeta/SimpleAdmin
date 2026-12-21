@@ -498,3 +498,50 @@ test.describe("files in /var/log", () => {
     await expect(page.getByLabel("File in /var/log", { exact: true }).locator("option")).toHaveText(["No readable files in /var/log"]);
   });
 });
+
+test.describe("the search in the page address", () => {
+  test("a shared address fills the controls and searches with them", async ({ page, server }) => {
+    const calls = await fake(page);
+    await login(page, server);
+    const shared = new URLSearchParams({ q: "Failed (password|publickey)", mode: "regex", case: "1", levels: "error,warning", last: "3600", unit: "sshd", user: "root", exclude: "CRON\nnoise", hl: "203.0.113.9\nadmin" });
+    await page.goto(`${server.base_url}/#/logs?${shared}`);
+    await expect.poll(() => calls.length).toBe(1);
+    expect(calls[0]).toMatchObject({ q: "Failed (password|publickey)", mode: "regex", case: "1", levels: "error,warning", last: "3600", unit: "sshd", user: "root", exclude: "CRON\nnoise" });
+    await expect(page.getByPlaceholder("Search messages and sources")).toHaveValue("Failed (password|publickey)");
+    await expect(page.getByLabel("Time", { exact: true })).toHaveValue("3600");
+    await expect(page.locator("mark.sa-log-hl").first()).toBeVisible();
+  });
+
+  test("each search updates the address, and Copy link copies it", async ({ page, server }) => {
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await fake(page);
+    await openLogs(page, server);
+    await page.getByPlaceholder("Search messages and sources").fill("disk full");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect.poll(() => new URLSearchParams(page.url().split("#/logs?")[1] || "").get("q")).toBe("disk full");
+    const params = new URLSearchParams(page.url().split("#/logs?")[1]);
+    expect(params.get("last")).toBe("900");
+    expect(params.get("view")).toBeNull();
+    await page.getByRole("button", { name: "Copy link" }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(page.url());
+    // a custom range is kept as since and until
+    await page.getByLabel("Time", { exact: true }).selectOption("custom");
+    await page.getByLabel("From", { exact: true }).fill("2026-12-21 09:00");
+    await page.getByLabel("To", { exact: true }).fill("2026-12-21 10:00");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect.poll(() => new URLSearchParams(page.url().split("#/logs?")[1]).get("since")).not.toBeNull();
+    expect(new URLSearchParams(page.url().split("#/logs?")[1]).get("last")).toBeNull();
+  });
+
+  test("values the page doesn't know are left out", async ({ page, server }) => {
+    const calls = await fake(page);
+    await login(page, server);
+    await page.goto(`${server.base_url}/#/logs?mode=evil&levels=bogus,error&last=12345&source=nope&pid=abc`);
+    await expect.poll(() => calls.length).toBe(1);
+    expect(calls[0].mode).toBe("text");
+    expect(calls[0].levels).toBe("error");
+    expect(calls[0].last).toBe("900");
+    expect(calls[0].source).toBe("system");
+    expect(calls[0].pid).toBeUndefined();
+  });
+});

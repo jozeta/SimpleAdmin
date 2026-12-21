@@ -325,7 +325,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   }
 
   function current() {
-    const id = (location.hash.match(/^#\/([a-z]+)$/) || [])[1];
+    const id = (location.hash.match(/^#\/([a-z]+)(?:\?.*)?$/) || [])[1];
     const sections = visibleSections();
     return sections.find((sec) => sec.id === id) || sections[0] || null;
   }
@@ -373,7 +373,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     } else if (sec.id === "services") {
       view = mountServices(page);
     } else if (sec.id === "logs") {
-      view = mountLogs(page);
+      view = mountLogs(page, { params: new URLSearchParams(location.hash.split("?").slice(1).join("?")) });
     } else if (sec.id === "processes") {
       view = mountProcesses(page, {
         canStart: !(system && system.features && system.features.terminal === false),
