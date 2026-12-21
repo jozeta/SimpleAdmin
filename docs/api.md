@@ -543,7 +543,10 @@ errors as `/api/logs`.
   then the socket closes with code 4000 + the status `/api/logs` would give (`4400 bad_request`,
   `4404 not_found` or `no_log`, `4503 busy` when 4 logs are followed already, `4502 failed`).
   When the tool stops (`journalctl` or `log` ends), `{type: "error", error: "failed", message}`
-  with what it said, and code 1011. Logging out closes it with 1008 within 1 s; stopping the
+  with what it said, and code 1011. A stream line over 64 KB is skipped and counted in
+  `dropped`. With only `warning` asked for on macOS (which has no such level) nothing comes.
+  Logging out closes it with 1008 within about a second (a few with a regular expression,
+  which may take up to 2 s on a batch); stopping the
   server with 1001. The page's messages are ignored (Pause is the page's). It isn't activity.
 
 ## Terminal

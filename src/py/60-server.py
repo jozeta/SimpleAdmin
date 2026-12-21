@@ -1352,7 +1352,10 @@ class Handler(BaseHTTPRequestHandler):
                 now = time.monotonic()
                 if now >= next_push:
                     next_push = now + LOG_FOLLOW_EVERY_S
-                    batch = follow.take()
+                    batch = follow.take()  # a regular expression can take up to 2 s here
+                    if not self.server.sessions.valid(token):
+                        self._ws_close(sock, 1008)
+                        return
                     if batch["entries"] or batch["dropped"]:
                         self._ws_send(sock, json.dumps(dict(batch, type="entries"))
                                       .encode("utf-8"), WS_TEXT)

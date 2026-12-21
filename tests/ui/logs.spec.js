@@ -733,6 +733,21 @@ test.describe("following new entries", () => {
     await expect(page.locator(".sa-log-follow")).toBeHidden();
   });
 
+  test("while paused, at most 2000 wait and the rest are counted", async ({ page, server }) => {
+    await fake(page);
+    const sockets = await fakeFollow(page);
+    await openLogs(page, server);
+    await page.getByRole("button", { name: "Follow" }).click();
+    await expect.poll(() => sockets.length).toBe(1);
+    await page.getByRole("button", { name: "Pause" }).click();
+    const many = Array.from({ length: 2005 }, (_, i) => e({ id: `p${i}`, message: `m${i}` }));
+    send(sockets[0], { type: "entries", dropped: 0, entries: many });
+    await expect(page.getByText(/Paused · 2000 new entries waiting · 5 left out/)).toBeVisible();
+    await page.getByRole("button", { name: "Resume" }).click();
+    await expect(rows(page).first()).toContainText("m2004");
+    await expect(rows(page)).toHaveCount(2000);
+  });
+
   test("leaving the page ends following", async ({ page, server }) => {
     await fake(page);
     const sockets = await fakeFollow(page);

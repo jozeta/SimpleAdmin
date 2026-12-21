@@ -589,7 +589,11 @@ export function mountLogs(page, { params } = {}) {
       render();
     } else if (frame.type === "entries" && Array.isArray(frame.entries)) {
       mine.dropped += Number(frame.dropped) || 0;
-      if (mine.paused) mine.held.push(...frame.entries);
+      if (mine.paused) {
+        // held back up to what the page would show; older ones count as left out
+        mine.held.push(...frame.entries);
+        if (mine.held.length > FOLLOW_KEEP) mine.dropped += mine.held.splice(0, mine.held.length - FOLLOW_KEEP).length;
+      }
       else addFollowed(frame.entries);
       showFollow();
     } else if (frame.type === "error") {

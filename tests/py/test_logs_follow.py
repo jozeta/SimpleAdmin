@@ -289,3 +289,24 @@ class FollowReviewTests(unittest.TestCase):
             got += f.take(10 ** 6)["entries"]
         self.assertEqual([e["message"] for e in got],
                          [f"old{i} failed" for i in range(4500)] + ["new failed"])
+
+    def test_macos_with_only_warning_waits_quietly(self):
+        logs = sa.Logs(platform="darwin", elevated=True)
+        with mock.patch.object(sa, "follow_argv", side_effect=AssertionError("no tool")):
+            f = logs.follow(query(levels="warning"))
+        self.addCleanup(f.close)
+        self.assertEqual(f.take(), {"entries": [], "dropped": 0})
+        self.assertIsNone(f.failed)
+
+    def test_a_stream_line_too_long_to_read_is_counted_as_left_out(self):
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True)
+        long = journal("big failed " + "x" * 70_000)
+        with mock.patch.object(sa, "follow_argv",
+                               lambda kind, q: script([long, journal("after failed")])):
+            f = logs.follow(query())
+        self.addCleanup(f.close)
+        got, dropped = wait_for(f, 1)
+        time.sleep(0.3)
+        batch = f.take()
+        self.assertEqual([e["message"] for e in got + batch["entries"]], ["after failed"])
+        self.assertEqual(dropped + batch["dropped"], 1)

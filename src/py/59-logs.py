@@ -1117,6 +1117,9 @@ class Logs:
             feed = _FileFeed(lambda: open_log_file(folder, name),
                              lambda line, at: syslog_entry(line, at, time.time()))
             return LogFollow(q, feed, info, release, self._follow_queue)
+        if kind == "unified" and not unified_types(q):
+            # only "warning" asked for, which macOS doesn't have: nothing will ever match
+            return LogFollow(q, _NoFeed(), info, release, self._follow_queue)
         users = self._users
         if kind == "journald":
             parse = lambda obj: journald_entry(obj, users)  # noqa: E731
@@ -1543,7 +1546,8 @@ class _StreamFeed:
         self._thread = None
         self.failed = None
 
-    def start(self, sink):
+    def start(self, sink, lost=None):
+        self._lost = lost or (lambda: None)
         self._errors = tempfile.TemporaryFile()
         self._proc = subprocess.Popen(self._argv, stdin=subprocess.DEVNULL,
                                       stdout=subprocess.PIPE, stderr=self._errors,
@@ -1555,6 +1559,14 @@ class _StreamFeed:
         proc = self._proc
         try:
             for raw in iter(lambda: proc.stdout.readline(LOG_LINE_MAX), b""):
+                if not raw.endswith(b"\n") and len(raw) == LOG_LINE_MAX:
+                    # longer than can be read: the rest skipped, and the entry counted as lost
+                    while True:
+                        more = proc.stdout.readline(LOG_LINE_MAX)
+                        if not more or more.endswith(b"\n"):
+                            break
+                    self._lost()
+                    continue
                 line = raw.decode("utf-8", "replace").strip()
                 if not line.startswith("{"):
                     continue  # "Filtering the log data using …" and the like
@@ -1612,7 +1624,7 @@ class _FileFeed:
         self._rest = b""
         self.failed = None
 
-    def start(self, _sink):
+    def start(self, _sink, _lost=None):
         self._f = self._opener()
         self._at = self._line_at = os.fstat(self._f.fileno()).st_size
 
@@ -1683,6 +1695,20 @@ class _FileFeed:
             f.close()
 
 
+class _NoFeed:
+    """A log in which nothing can match."""
+    failed = None
+
+    def start(self, _sink, _lost=None):
+        pass
+
+    def pull(self):
+        return []
+
+    def close(self):
+        pass
+
+
 class _RecordFeed:
     """SimpleAdmin's own record, by line number."""
 
@@ -1691,7 +1717,7 @@ class _RecordFeed:
         self._seq = 0
         self.failed = None
 
-    def start(self, _sink):
+    def start(self, _sink, _lost=None):
         self._seq = self._record.last_seq()
 
     def pull(self):
@@ -1726,7 +1752,7 @@ class LogFollow:
         try:
             if regex:
                 self._regex = RegexHelper(q["pattern"])
-            feed.start(self._add)
+            feed.start(self._add, self._lose)
         except BaseException:
             # Logs.follow frees the place when this fails: only this one's own parts end here.
             self._release = lambda: None
@@ -1745,6 +1771,10 @@ class LogFollow:
             if len(self._waiting) > self._queue:
                 self._waiting.popleft()
                 self._dropped += 1
+
+    def _lose(self):
+        with self._lock:
+            self._dropped += 1
 
     def take(self, n=LOG_FOLLOW_BATCH):
         """{entries: up to n, oldest first, dropped: how many were left out since the last}."""
