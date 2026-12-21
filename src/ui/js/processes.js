@@ -237,17 +237,59 @@ export function mountProcesses(page, { canStart = true } = {}) {
 
   function details(p, trigger) {
     const id = uid("sa-pdet");
-    const closeBtn = h("button", { class: "lg-btn", text: "Close", attrs: { type: "button" } });
-    const facts = [["PID", String(p.pid)], ["Parent PID", String(p.ppid)], ["User", p.user], ["CPU", `${p.cpu_pct.toFixed(1)} %`], ["Memory", bytes(p.mem)]];
-    const dialog = h("dialog", { class: "lg-modal sa-proc-modal", attrs: { "aria-labelledby": id } }, [
-      h("h2", { class: "lg-modal-title", text: p.name, attrs: { id } }),
-      h("div", { class: "lg-modal-body sa-modal-body" }, [
-        h("dl", { class: "sa-props" }, facts.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })])),
-        h("p", { class: "lg-label", text: "Command" }),
-        h("p", { class: "sa-proc-cmd-full lg-small", text: p.command }),
+    const closeBtn = h("button", {
+      class: "lg-btn lg-btn-icon sa-modal-x",
+      attrs: { type: "button", "aria-label": "Close", title: "Close" },
+    }, [icon("x")]);
+    const memShare = data.total_mem > 0 ? (p.mem / data.total_mem) * 100 : null;
+    const tile = (label, value, note, pct) => h("div", { class: "sa-proc-tile" }, [
+      h("p", { class: "sa-proc-tile-label", text: label }),
+      h("p", { class: "sa-proc-tile-value", text: value }),
+      note ? h("p", { class: "sa-proc-tile-note", text: note }) : null,
+      pct === null ? null : h("span", { class: "sa-proc-meter", attrs: { "aria-hidden": "true" } }, [
+        h("span", { class: "sa-proc-meter-fill", attrs: { "data-pct": String(Math.round(Math.min(100, Math.max(0, pct)))) } }),
       ]),
-      h("div", { class: "lg-modal-actions" }, [closeBtn, endButton(p, `dend-${p.pid}`)]),
     ]);
+    const parent = data.processes.find((q) => q.pid === p.ppid);
+    const facts = [
+      ["PID", String(p.pid)],
+      ["Parent", parent ? `${parent.name} (PID ${p.ppid})` : `PID ${p.ppid}`],
+      ["User", p.user],
+    ];
+    const copyBtn = h("button", {
+      class: "lg-btn lg-btn-icon sa-proc-copy",
+      attrs: { type: "button", "aria-label": "Copy the command line", title: "Copy" },
+    }, [icon("copy")]);
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(p.command);
+        toast("Command line copied", { type: "ok" });
+      } catch {
+        toast("The command line couldn't be copied. Select it and copy it instead.", { type: "bad" });
+      }
+    });
+    const dialog = h("dialog", { class: "lg-modal sa-proc-modal sa-proc-details", attrs: { "aria-labelledby": id } }, [
+      h("header", { class: "sa-modal-head" }, [
+        h("div", { class: "sa-modal-heading" }, [
+          h("h2", { class: "lg-modal-title", text: p.name, attrs: { id } }),
+          h("p", { class: "sa-proc-sub", text: `PID ${p.pid} · ${p.user}` }),
+        ]),
+        closeBtn,
+      ]),
+      h("div", { class: "lg-modal-body sa-modal-body" }, [
+        h("div", { class: "sa-proc-tiles" }, [
+          tile("CPU", `${p.cpu_pct.toFixed(1)} %`, "of one core", Math.min(100, p.cpu_pct)),
+          tile("Memory", bytes(p.mem), memShare === null ? null : `${memShare < 0.1 && memShare > 0 ? "< 0.1" : memShare.toFixed(1)} % of RAM`, memShare),
+        ]),
+        h("dl", { class: "sa-props sa-proc-facts" }, facts.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })])),
+        h("div", { class: "sa-proc-cmd-block" }, [
+          h("div", { class: "sa-proc-cmd-head" }, [h("p", { class: "lg-label", text: "Command line" }), copyBtn]),
+          h("p", { class: "sa-proc-cmd-full lg-small", text: p.command }),
+        ]),
+      ]),
+      h("div", { class: "lg-modal-actions" }, [endButton(p, `dend-${p.pid}`)]),
+    ]);
+    for (const fill of dialog.querySelectorAll(".sa-proc-meter-fill")) fill.style.width = `${fill.dataset.pct}%`;
     closeBtn.addEventListener("click", () => close(dialog));
     dialog.querySelector(".sa-proc-end").addEventListener("click", () => close(dialog), { capture: true });
     open(dialog, trigger);
