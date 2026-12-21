@@ -4426,62 +4426,67 @@ ASSETS = {
             "KCJidXR0b24iLCB7IGNsYXNzOiBgbGctYnRuICR7YWN0aW9uID09PSAic2h1dGRvd24iID8gImxn"
             "LWJ0bi1kYW5nZXIiIDogImxnLWJ0bi1wcmltYXJ5In1gLCBhdHRyczogeyB0eXBlOiAiYnV0dG9u"
             "IiB9IH0sIFtpY29uKGEuaWNvbk5hbWUpLCBoKCJzcGFuIiwgeyB0ZXh0OiBgJHthLmxhYmVsfeKA"
-            "pmAgfSldKTsKICAgICAgZ3VhcmRzLmd1YXJkKGJ0biwgKCkgPT4gY29uZmlybShhY3Rpb24sIGJ0"
-            "biksIHN0YXR1cy5idXN5IHx8IHVuZGVmaW5lZCk7CiAgICAgIHJldHVybiBoKCJzZWN0aW9uIiwg"
-            "eyBjbGFzczogImxnLWNhcmQgc2EtcG93ZXItY2FyZCIgfSwgWwogICAgICAgIGgoImgyIiwgeyBj"
-            "bGFzczogInNhLXBvd2VyLXRpdGxlIiwgdGV4dDogYS5sYWJlbCB9KSwKICAgICAgICBoKCJwIiwg"
-            "eyB0ZXh0OiBhLnRleHQgfSksCiAgICAgICAgaCgicCIsIHsgY2xhc3M6ICJsZy1zbWFsbCBsZy1t"
-            "dXRlZCIgfSwgW2goInNwYW4iLCB7IHRleHQ6ICJSdW5zICIgfSksIGgoImNvZGUiLCB7IHRleHQ6"
-            "IHN0YXR1cy5ob3dbYWN0aW9uXSB9KV0pLAogICAgICAgIGgoImRpdiIsIHsgY2xhc3M6ICJzYS1w"
-            "b3dlci1hY3Rpb25zIiB9LCBbYnRuXSksCiAgICAgIF0pOwogICAgfSk7CiAgICBjb25zdCBub3Rl"
-            "ID0gaCgiZGl2IiwgeyBjbGFzczogImxnLWFsZXJ0IGxnLWFsZXJ0LWluZm8gc2EtcG93ZXItbm90"
-            "ZSIsIGF0dHJzOiB7IHJvbGU6ICJub3RlIiB9IH0sIFsKICAgICAgaWNvbigiaW5mbyIpLAogICAg"
-            "ICBoKCJwIiwgeyB0ZXh0OiAiU2ltcGxlQWRtaW4gaXNuJ3QgYSBzZXJ2aWNlOiBhZnRlciBhIHJl"
-            "c3RhcnQgaXQgZG9lc24ndCBzdGFydCBhZ2FpbiBieSBpdHNlbGYuIFRvIHVzZSBpdCBhZ2Fpbiwg"
-            "c3RhcnQgaXQgb24gdGhlIGNvbXB1dGVyLiIgfSksCiAgICBdKTsKICAgIGNvbnN0IGJ1c3kgPSBz"
-            "dGF0dXMuYnVzeQogICAgICA/IFtoKCJkaXYiLCB7IGNsYXNzOiAibGctYWxlcnQgbGctYWxlcnQt"
-            "d2FybiIsIGF0dHJzOiB7IHJvbGU6ICJub3RlIiB9IH0sIFtpY29uKCJsb2NrIiksIGgoInAiLCB7"
-            "IHRleHQ6IHN0YXR1cy5idXN5IH0pXSldCiAgICAgIDogW107CiAgICBob3N0LnJlcGxhY2VDaGls"
-            "ZHJlbiguLi5idXN5LCBub3RlLCBoKCJkaXYiLCB7IGNsYXNzOiAic2EtcG93ZXItY2FyZHMiIH0s"
-            "IGNhcmRzKSk7CiAgfQoKICBmdW5jdGlvbiBjb25maXJtKGFjdGlvbiwgdHJpZ2dlcikgewogICAg"
-            "Y29uc3QgYSA9IEFDVElPTlNbYWN0aW9uXTsKICAgIGNvbnN0IGlkID0gdWlkKCJzYS1wY29uZiIp"
-            "OwogICAgY29uc3QgY2FuY2VsID0gaCgiYnV0dG9uIiwgeyBjbGFzczogImxnLWJ0biIsIHRleHQ6"
-            "ICJDYW5jZWwiLCBhdHRyczogeyB0eXBlOiAiYnV0dG9uIiB9IH0pOwogICAgY29uc3Qgb2sgPSBo"
-            "KCJidXR0b24iLCB7IGNsYXNzOiBgbGctYnRuICR7YWN0aW9uID09PSAic2h1dGRvd24iID8gImxn"
-            "LWJ0bi1kYW5nZXIiIDogImxnLWJ0bi1wcmltYXJ5In1gLCB0ZXh0OiBgJHthLmxhYmVsfSAke25h"
-            "bWV9YCwgYXR0cnM6IHsgdHlwZTogImJ1dHRvbiIgfSB9KTsKICAgIGNvbnN0IGRpYWxvZyA9IGgo"
-            "ImRpYWxvZyIsIHsgY2xhc3M6ICJsZy1tb2RhbCBzYS1wcm9jLW1vZGFsIiwgYXR0cnM6IHsgImFy"
-            "aWEtbGFiZWxsZWRieSI6IGlkIH0gfSwgWwogICAgICBoKCJoMiIsIHsgY2xhc3M6ICJsZy1tb2Rh"
-            "bC10aXRsZSIsIHRleHQ6IGAke2EubGFiZWx9ICR7bmFtZX0/YCwgYXR0cnM6IHsgaWQgfSB9KSwK"
-            "ICAgICAgaCgiZGl2IiwgeyBjbGFzczogImxnLW1vZGFsLWJvZHkgc2EtbW9kYWwtYm9keSIgfSwg"
-            "WwogICAgICAgIGgoInAiLCB7IGNsYXNzOiAic2EtbW9kYWwtdGV4dCIsIHRleHQ6IGEudGV4dCB9"
-            "KSwKICAgICAgICBoKCJwIiwgeyBjbGFzczogInNhLW1vZGFsLXRleHQgbGctbXV0ZWQiLCB0ZXh0"
-            "OiAiU2ltcGxlQWRtaW4gc3RvcHMgdG9vLCBhbmQgZG9lc24ndCBzdGFydCBhZ2FpbiBieSBpdHNl"
-            "bGYuIiB9KSwKICAgICAgXSksCiAgICAgIGgoImRpdiIsIHsgY2xhc3M6ICJsZy1tb2RhbC1hY3Rp"
-            "b25zIiB9LCBbY2FuY2VsLCBva10pLAogICAgXSk7CiAgICBjYW5jZWwuYWRkRXZlbnRMaXN0ZW5l"
-            "cigiY2xpY2siLCAoKSA9PiBjbG9zZShkaWFsb2cpKTsKICAgIG9rLmFkZEV2ZW50TGlzdGVuZXIo"
-            "ImNsaWNrIiwgKCkgPT4gewogICAgICBjbG9zZShkaWFsb2cpOwogICAgICBydW4oYWN0aW9uKTsK"
-            "ICAgIH0pOwogICAgb3BlbihkaWFsb2csIHRyaWdnZXIpOwogICAgY2FuY2VsLmZvY3VzKCk7CiAg"
-            "fQoKICBhc3luYyBmdW5jdGlvbiBydW4oYWN0aW9uKSB7CiAgICBjb25zdCBhID0gQUNUSU9OU1th"
-            "Y3Rpb25dOwogICAgdHJ5IHsKICAgICAgYXdhaXQgcG93ZXJBcGkucmVxdWVzdChhY3Rpb24pOwog"
-            "ICAgfSBjYXRjaCAoZXJyKSB7CiAgICAgIGlmICghZGVzdHJveWVkKSB0b2FzdChkZXNjcmliZShl"
-            "cnIpLCB7IHR5cGU6ICJiYWQiIH0pOwogICAgICBpZiAoZXJyIGluc3RhbmNlb2YgQXBpRXJyb3Ig"
-            "JiYgZXJyLmNvZGUgPT09ICJidXN5IikgbG9hZCgpOwogICAgICByZXR1cm47CiAgICB9CiAgICBp"
-            "ZiAoZGVzdHJveWVkKSByZXR1cm47CiAgICBob3N0LnJlcGxhY2VDaGlsZHJlbihoKCJzZWN0aW9u"
-            "IiwgeyBjbGFzczogImxnLWNhcmQiIH0sIFtzdGF0ZSh7CiAgICAgIGtpbmQ6ICJzdWNjZXNzIiwK"
-            "ICAgICAgaWNvbk5hbWU6ICJwb3dlciIsCiAgICAgIHRpdGxlOiBgJHtuYW1lfSAke2EuZ29pbmd9"
-            "YCwKICAgICAgdGV4dDogIlRoaXMgcGFnZSBsb3NlcyBpdHMgY29ubmVjdGlvbiBpbiBhIG1vbWVu"
-            "dC4gU2ltcGxlQWRtaW4gZG9lc24ndCBzdGFydCBhZ2FpbiBieSBpdHNlbGY6IHN0YXJ0IGl0IG9u"
-            "IHRoZSBjb21wdXRlciB0byB1c2UgaXQgYWdhaW4uIiwKICAgIH0pXSkpOwogIH0KCiAgZnVuY3Rp"
-            "b24gb3BlbihkaWFsb2csIHRyaWdnZXIpIHsKICAgIGRvY3VtZW50LmJvZHkuYXBwZW5kKGRpYWxv"
-            "Zyk7CiAgICBvdmVybGF5cy5hZGQoZGlhbG9nKTsKICAgIExhZGFHbGFzcy5vdmVybGF5Lm9wZW4o"
-            "ZGlhbG9nLCB7CiAgICAgIHRyaWdnZXI6IHRyaWdnZXIgfHwgZG9jdW1lbnQuYWN0aXZlRWxlbWVu"
-            "dCwKICAgICAgbW9kYWw6IHRydWUsCiAgICAgIG9uQ2xvc2U6ICgpID0+IHsKICAgICAgICBvdmVy"
-            "bGF5cy5kZWxldGUoZGlhbG9nKTsKICAgICAgICBkaWFsb2cucmVtb3ZlKCk7CiAgICAgIH0sCiAg"
-            "ICB9KTsKICB9CiAgY29uc3QgY2xvc2UgPSAoZGlhbG9nKSA9PiBMYWRhR2xhc3Mub3ZlcmxheS5j"
-            "bG9zZShkaWFsb2csICIiKTsKCiAgbG9hZCgpOwogIHJldHVybiB7CiAgICBkZXN0cm95KCkgewog"
-            "ICAgICBkZXN0cm95ZWQgPSB0cnVlOwogICAgICBmb3IgKGNvbnN0IGQgb2Ygb3ZlcmxheXMpIGQu"
-            "cmVtb3ZlKCk7CiAgICAgIG92ZXJsYXlzLmNsZWFyKCk7CiAgICB9LAogIH07Cn0K"
+            "pmAgfSldKTsKICAgICAgY29uc3QgaG93ID0gc3RhdHVzLmhvd1thY3Rpb25dOwogICAgICBjb25z"
+            "dCBibG9jayA9IHN0YXR1cy5idXN5IHx8IChob3cgPyB1bmRlZmluZWQgOiAiVGhpcyBjb21wdXRl"
+            "ciBoYXMgbm8gc2h1dGRvd24sIHJlYm9vdCBvciBwb3dlcm9mZiBjb21tYW5kIHRoYXQgU2ltcGxl"
+            "QWRtaW4ga25vd3MuIik7CiAgICAgIGd1YXJkcy5ndWFyZChidG4sICgpID0+IGNvbmZpcm0oYWN0"
+            "aW9uLCBidG4pLCBibG9jayk7CiAgICAgIHJldHVybiBoKCJzZWN0aW9uIiwgeyBjbGFzczogImxn"
+            "LWNhcmQgc2EtcG93ZXItY2FyZCIgfSwgWwogICAgICAgIGgoImgyIiwgeyBjbGFzczogInNhLXBv"
+            "d2VyLXRpdGxlIiwgdGV4dDogYS5sYWJlbCB9KSwKICAgICAgICBoKCJwIiwgeyB0ZXh0OiBhLnRl"
+            "eHQgfSksCiAgICAgICAgaG93CiAgICAgICAgICA/IGgoInAiLCB7IGNsYXNzOiAibGctc21hbGwg"
+            "bGctbXV0ZWQiIH0sIFtoKCJzcGFuIiwgeyB0ZXh0OiAiUnVucyAiIH0pLCBoKCJjb2RlIiwgeyB0"
+            "ZXh0OiBob3cgfSldKQogICAgICAgICAgOiBoKCJwIiwgeyBjbGFzczogImxnLXNtYWxsIGxnLW11"
+            "dGVkIiwgdGV4dDogIk5vIGNvbW1hbmQgZm9yIHRoaXMgd2FzIGZvdW5kIG9uIHRoaXMgY29tcHV0"
+            "ZXIuIiB9KSwKICAgICAgICBoKCJkaXYiLCB7IGNsYXNzOiAic2EtcG93ZXItYWN0aW9ucyIgfSwg"
+            "W2J0bl0pLAogICAgICBdKTsKICAgIH0pOwogICAgY29uc3Qgbm90ZSA9IGgoImRpdiIsIHsgY2xh"
+            "c3M6ICJsZy1hbGVydCBsZy1hbGVydC1pbmZvIHNhLXBvd2VyLW5vdGUiLCBhdHRyczogeyByb2xl"
+            "OiAibm90ZSIgfSB9LCBbCiAgICAgIGljb24oImluZm8iKSwKICAgICAgaCgicCIsIHsgdGV4dDog"
+            "IlNpbXBsZUFkbWluIGlzbid0IGEgc2VydmljZTogYWZ0ZXIgYSByZXN0YXJ0IGl0IGRvZXNuJ3Qg"
+            "c3RhcnQgYWdhaW4gYnkgaXRzZWxmLiBUbyB1c2UgaXQgYWdhaW4sIHN0YXJ0IGl0IG9uIHRoZSBj"
+            "b21wdXRlci4iIH0pLAogICAgXSk7CiAgICBjb25zdCBidXN5ID0gc3RhdHVzLmJ1c3kKICAgICAg"
+            "PyBbaCgiZGl2IiwgeyBjbGFzczogImxnLWFsZXJ0IGxnLWFsZXJ0LXdhcm4iLCBhdHRyczogeyBy"
+            "b2xlOiAibm90ZSIgfSB9LCBbaWNvbigibG9jayIpLCBoKCJwIiwgeyB0ZXh0OiBzdGF0dXMuYnVz"
+            "eSB9KV0pXQogICAgICA6IFtdOwogICAgaG9zdC5yZXBsYWNlQ2hpbGRyZW4oLi4uYnVzeSwgbm90"
+            "ZSwgaCgiZGl2IiwgeyBjbGFzczogInNhLXBvd2VyLWNhcmRzIiB9LCBjYXJkcykpOwogIH0KCiAg"
+            "ZnVuY3Rpb24gY29uZmlybShhY3Rpb24sIHRyaWdnZXIpIHsKICAgIGNvbnN0IGEgPSBBQ1RJT05T"
+            "W2FjdGlvbl07CiAgICBjb25zdCBpZCA9IHVpZCgic2EtcGNvbmYiKTsKICAgIGNvbnN0IGNhbmNl"
+            "bCA9IGgoImJ1dHRvbiIsIHsgY2xhc3M6ICJsZy1idG4iLCB0ZXh0OiAiQ2FuY2VsIiwgYXR0cnM6"
+            "IHsgdHlwZTogImJ1dHRvbiIgfSB9KTsKICAgIGNvbnN0IG9rID0gaCgiYnV0dG9uIiwgeyBjbGFz"
+            "czogYGxnLWJ0biAke2FjdGlvbiA9PT0gInNodXRkb3duIiA/ICJsZy1idG4tZGFuZ2VyIiA6ICJs"
+            "Zy1idG4tcHJpbWFyeSJ9YCwgdGV4dDogYCR7YS5sYWJlbH0gJHtuYW1lfWAsIGF0dHJzOiB7IHR5"
+            "cGU6ICJidXR0b24iIH0gfSk7CiAgICBjb25zdCBkaWFsb2cgPSBoKCJkaWFsb2ciLCB7IGNsYXNz"
+            "OiAibGctbW9kYWwgc2EtcHJvYy1tb2RhbCIsIGF0dHJzOiB7ICJhcmlhLWxhYmVsbGVkYnkiOiBp"
+            "ZCB9IH0sIFsKICAgICAgaCgiaDIiLCB7IGNsYXNzOiAibGctbW9kYWwtdGl0bGUiLCB0ZXh0OiBg"
+            "JHthLmxhYmVsfSAke25hbWV9P2AsIGF0dHJzOiB7IGlkIH0gfSksCiAgICAgIGgoImRpdiIsIHsg"
+            "Y2xhc3M6ICJsZy1tb2RhbC1ib2R5IHNhLW1vZGFsLWJvZHkiIH0sIFsKICAgICAgICBoKCJwIiwg"
+            "eyBjbGFzczogInNhLW1vZGFsLXRleHQiLCB0ZXh0OiBhLnRleHQgfSksCiAgICAgICAgaCgicCIs"
+            "IHsgY2xhc3M6ICJzYS1tb2RhbC10ZXh0IGxnLW11dGVkIiwgdGV4dDogIlNpbXBsZUFkbWluIHN0"
+            "b3BzIHRvbywgYW5kIGRvZXNuJ3Qgc3RhcnQgYWdhaW4gYnkgaXRzZWxmLiIgfSksCiAgICAgIF0p"
+            "LAogICAgICBoKCJkaXYiLCB7IGNsYXNzOiAibGctbW9kYWwtYWN0aW9ucyIgfSwgW2NhbmNlbCwg"
+            "b2tdKSwKICAgIF0pOwogICAgY2FuY2VsLmFkZEV2ZW50TGlzdGVuZXIoImNsaWNrIiwgKCkgPT4g"
+            "Y2xvc2UoZGlhbG9nKSk7CiAgICBvay5hZGRFdmVudExpc3RlbmVyKCJjbGljayIsICgpID0+IHsK"
+            "ICAgICAgY2xvc2UoZGlhbG9nKTsKICAgICAgcnVuKGFjdGlvbik7CiAgICB9KTsKICAgIG9wZW4o"
+            "ZGlhbG9nLCB0cmlnZ2VyKTsKICAgIGNhbmNlbC5mb2N1cygpOwogIH0KCiAgYXN5bmMgZnVuY3Rp"
+            "b24gcnVuKGFjdGlvbikgewogICAgY29uc3QgYSA9IEFDVElPTlNbYWN0aW9uXTsKICAgIHRyeSB7"
+            "CiAgICAgIGF3YWl0IHBvd2VyQXBpLnJlcXVlc3QoYWN0aW9uKTsKICAgIH0gY2F0Y2ggKGVycikg"
+            "ewogICAgICBpZiAoIWRlc3Ryb3llZCkgdG9hc3QoZGVzY3JpYmUoZXJyKSwgeyB0eXBlOiAiYmFk"
+            "IiB9KTsKICAgICAgaWYgKGVyciBpbnN0YW5jZW9mIEFwaUVycm9yICYmIGVyci5jb2RlID09PSAi"
+            "YnVzeSIpIGxvYWQoKTsKICAgICAgcmV0dXJuOwogICAgfQogICAgaWYgKGRlc3Ryb3llZCkgcmV0"
+            "dXJuOwogICAgaG9zdC5yZXBsYWNlQ2hpbGRyZW4oaCgic2VjdGlvbiIsIHsgY2xhc3M6ICJsZy1j"
+            "YXJkIiB9LCBbc3RhdGUoewogICAgICBraW5kOiAic3VjY2VzcyIsCiAgICAgIGljb25OYW1lOiAi"
+            "cG93ZXIiLAogICAgICB0aXRsZTogYCR7bmFtZX0gJHthLmdvaW5nfWAsCiAgICAgIHRleHQ6ICJU"
+            "aGlzIHBhZ2UgbG9zZXMgaXRzIGNvbm5lY3Rpb24gaW4gYSBtb21lbnQuIFNpbXBsZUFkbWluIGRv"
+            "ZXNuJ3Qgc3RhcnQgYWdhaW4gYnkgaXRzZWxmOiBzdGFydCBpdCBvbiB0aGUgY29tcHV0ZXIgdG8g"
+            "dXNlIGl0IGFnYWluLiIsCiAgICB9KV0pKTsKICB9CgogIGZ1bmN0aW9uIG9wZW4oZGlhbG9nLCB0"
+            "cmlnZ2VyKSB7CiAgICBkb2N1bWVudC5ib2R5LmFwcGVuZChkaWFsb2cpOwogICAgb3ZlcmxheXMu"
+            "YWRkKGRpYWxvZyk7CiAgICBMYWRhR2xhc3Mub3ZlcmxheS5vcGVuKGRpYWxvZywgewogICAgICB0"
+            "cmlnZ2VyOiB0cmlnZ2VyIHx8IGRvY3VtZW50LmFjdGl2ZUVsZW1lbnQsCiAgICAgIG1vZGFsOiB0"
+            "cnVlLAogICAgICBvbkNsb3NlOiAoKSA9PiB7CiAgICAgICAgb3ZlcmxheXMuZGVsZXRlKGRpYWxv"
+            "Zyk7CiAgICAgICAgZGlhbG9nLnJlbW92ZSgpOwogICAgICB9LAogICAgfSk7CiAgfQogIGNvbnN0"
+            "IGNsb3NlID0gKGRpYWxvZykgPT4gTGFkYUdsYXNzLm92ZXJsYXkuY2xvc2UoZGlhbG9nLCAiIik7"
+            "CgogIGxvYWQoKTsKICByZXR1cm4gewogICAgZGVzdHJveSgpIHsKICAgICAgZGVzdHJveWVkID0g"
+            "dHJ1ZTsKICAgICAgZm9yIChjb25zdCBkIG9mIG92ZXJsYXlzKSBkLnJlbW92ZSgpOwogICAgICBv"
+            "dmVybGF5cy5jbGVhcigpOwogICAgfSwKICB9Owp9Cg=="
         ),
     ),
     '/assets/js/processes.js': (
@@ -22290,6 +22295,7 @@ class PtySession:
 POWER_ACTIONS = ("restart", "shutdown")
 POWER_DELAY_S = 1.0  # the command runs this long after the answer, so the page gets it
 POWER_TIMEOUT_S = 30
+POWER_GRACE_S = 120  # still running this long after the command said yes: it didn't go down
 
 
 class PowerError(Exception):
@@ -22300,58 +22306,98 @@ class PowerError(Exception):
         self.message = message
 
 
-def power_argv(action, platform, has_systemd):
-    """The command for a power action, as an argument list."""
-    if platform.startswith("linux") and has_systemd:
+def _tool_which(name):
+    return shutil.which(name, path=_TOOL_ENV["PATH"])
+
+
+def power_argv(action, platform, has_systemd, which=_tool_which):
+    """The command for a power action, as an argument list; None when this system has none of
+    the tools (systemctl with systemd; else shutdown; else BusyBox's reboot / poweroff)."""
+    if platform.startswith("linux") and has_systemd and which("systemctl"):
         return ["systemctl", "reboot" if action == "restart" else "poweroff"]
-    return ["shutdown", "-r" if action == "restart" else "-h", "now"]
+    if which("shutdown"):
+        return ["shutdown", "-r" if action == "restart" else "-h", "now"]
+    if platform.startswith("linux"):
+        alone = "reboot" if action == "restart" else "poweroff"
+        if which(alone):
+            return [alone]
+    return None
 
 
 class Power:
     """elevated() -> bool; busy() -> why it can't now (an update is being installed), or None.
-    run, timer, platform, has_systemd and say can be replaced in tests."""
+    run, timer, platform, has_systemd, which and say can be replaced in tests."""
 
     def __init__(self, elevated, busy=lambda: None, run=subprocess.run, timer=threading.Timer,
-                 platform=None, has_systemd=None, say=None):
+                 platform=None, has_systemd=None, say=None, which=_tool_which):
         self._elevated = elevated
         self._busy = busy
         self._run = run
         self._timer = timer
         self._platform = platform or sys.platform
         self._has_systemd = has_systemd or (lambda: os.path.isdir("/run/systemd/system"))
+        self._which = which
         self._say = say
         self._lock = threading.Lock()
         self._pending = None
 
     def _argv(self, action):
-        return power_argv(action, self._platform, self._has_systemd())
+        return power_argv(action, self._platform, self._has_systemd(), self._which)
+
+    def _why_busy(self):
+        with self._lock:
+            pending = self._pending
+        if pending is not None:
+            return "This computer is already going to %s." % (
+                "restart" if pending == "restart" else "shut down")
+        return self._busy()
 
     def status(self):
-        return {"elevated": bool(self._elevated()), "actions": list(POWER_ACTIONS),
-                "how": {a: " ".join(self._argv(a)) for a in POWER_ACTIONS},
-                "busy": self._busy()}
+        how = {}
+        for action in POWER_ACTIONS:
+            argv = self._argv(action)
+            how[action] = " ".join(argv) if argv else None
+        return {"elevated": bool(self._elevated()), "actions": list(POWER_ACTIONS), "how": how,
+                "busy": self._why_busy()}
 
     def request(self, action):
         """Checks, then runs the command POWER_DELAY_S later (after the answer). PowerError
-        400 for another action, 403 when not root, 409 while busy or one is pending."""
+        400 for another action, 403 when not root, 501 with no tool, 409 while busy or one is
+        pending."""
         if not isinstance(action, str) or action not in POWER_ACTIONS:
             raise PowerError(400, "bad_request", "The action is restart or shutdown.")
         if not self._elevated():
             raise PowerError(403, "not_elevated", "Run SimpleAdmin as administrator / root to "
                              "restart or shut down this computer.")
+        argv = self._argv(action)
+        if argv is None:
+            raise PowerError(501, "not_supported", "This computer has no shutdown, reboot or "
+                             "poweroff command that SimpleAdmin knows.")
         busy = self._busy()
         if busy:
             raise PowerError(409, "busy", busy)
-        argv = self._argv(action)
         with self._lock:
             if self._pending is not None:
                 raise PowerError(409, "busy", "This computer is already going to %s." % (
                     "restart" if self._pending == "restart" else "shut down"))
             self._pending = action
-        timer = self._timer(POWER_DELAY_S, lambda: self._go(action, argv))
-        timer.daemon = True
-        timer.start()
+        # Not a daemon: SimpleAdmin stopping in this second (Stop, the idle timeout) waits for
+        # it, so an accepted request always runs.
+        self._after(POWER_DELAY_S, lambda: self._go(action, argv), daemon=False)
         return {"action": action}
+
+    def _after(self, delay, fn, daemon):
+        timer = self._timer(delay, fn)
+        timer.daemon = daemon
+        timer.start()
+
+    def _log(self, line):
+        (self._say or say)(line)
+
+    def _clear(self, action):
+        with self._lock:
+            if self._pending == action:
+                self._pending = None
 
     def _go(self, action, argv):
         try:
@@ -22363,10 +22409,18 @@ class Power:
         except (OSError, subprocess.TimeoutExpired) as exc:
             failed, why = True, str(exc)
         if failed:
-            with self._lock:
-                self._pending = None  # it didn't happen: it may be asked again
-            (self._say or say)("Error: the %s couldn't be started (%s): %s" % (
+            self._clear(action)  # it didn't happen: it may be asked again
+            self._log("Error: the %s couldn't be started (%s): %s" % (
                 action, " ".join(argv), _printable(why, 200)))
+            return
+        # Said yes. Still running after the grace time (a cancelled or blocked job): say so,
+        # and let it be asked again. A daemon: it must not keep SimpleAdmin from stopping.
+        self._after(POWER_GRACE_S, lambda: self._not_down(action), daemon=True)
+
+    def _not_down(self, action):
+        self._clear(action)
+        self._log("Warning: the %s was started %d s ago but this computer didn't go down. "
+                  "It can be asked for again." % (action, POWER_GRACE_S))
 
 # Services: systemd units (Linux) and launchd jobs (macOS); list, details, start, stop, restart.
 # Every tool runs as an argument list with a timeout; ids from the page must be in the listing.

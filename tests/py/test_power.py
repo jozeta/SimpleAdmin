@@ -11,19 +11,24 @@ class FakeTimer:
 
     def __init__(self):
         self.started = []
+        self.made = []
 
     def __call__(self, delay, fn):
         timer = self
 
         class _T:
-            daemon = False
+            daemon = None
 
             def start(self):
                 timer.started.append((delay, fn))
-        return _T()
+        t = _T()
+        self.made.append(t)
+        return t
 
     def fire(self):
-        for _, fn in self.started:
+        """Runs the timers started so far (not the ones they start)."""
+        started, self.started = self.started, []
+        for _, fn in started:
             fn()
 
 
@@ -39,21 +44,62 @@ class Runs:
 
 
 class PowerTests(unittest.TestCase):
-    def power(self, elevated=True, platform="linux", systemd=True, busy=None, run=None):
+    def power(self, elevated=True, platform="linux", systemd=True, busy=None, run=None,
+              tools=("systemctl", "shutdown", "reboot", "poweroff")):
         self.timer = FakeTimer()
         self.run = run or Runs()
         self.said = []
         return sa.Power(elevated=lambda: elevated, platform=platform,
                         has_systemd=lambda: systemd, busy=busy or (lambda: None),
-                        run=self.run, timer=self.timer, say=self.said.append)
+                        run=self.run, timer=self.timer, say=self.said.append,
+                        which=lambda name: name if name in tools else None)
 
     def test_commands(self):
-        self.assertEqual(sa.power_argv("restart", "linux", True), ["systemctl", "reboot"])
-        self.assertEqual(sa.power_argv("shutdown", "linux", True), ["systemctl", "poweroff"])
-        self.assertEqual(sa.power_argv("restart", "linux", False), ["shutdown", "-r", "now"])
-        self.assertEqual(sa.power_argv("shutdown", "linux", False), ["shutdown", "-h", "now"])
-        self.assertEqual(sa.power_argv("restart", "darwin", False), ["shutdown", "-r", "now"])
-        self.assertEqual(sa.power_argv("shutdown", "darwin", False), ["shutdown", "-h", "now"])
+        every = lambda name: "/sbin/" + name  # noqa: E731
+        self.assertEqual(sa.power_argv("restart", "linux", True, every), ["systemctl", "reboot"])
+        self.assertEqual(sa.power_argv("shutdown", "linux", True, every),
+                         ["systemctl", "poweroff"])
+        self.assertEqual(sa.power_argv("restart", "linux", False, every),
+                         ["shutdown", "-r", "now"])
+        self.assertEqual(sa.power_argv("shutdown", "linux", False, every),
+                         ["shutdown", "-h", "now"])
+        self.assertEqual(sa.power_argv("restart", "darwin", False, every),
+                         ["shutdown", "-r", "now"])
+        self.assertEqual(sa.power_argv("shutdown", "darwin", False, every),
+                         ["shutdown", "-h", "now"])
+        # BusyBox / OpenRC (Alpine): no shutdown, but reboot and poweroff
+        busybox = lambda name: name if name in ("reboot", "poweroff") else None  # noqa: E731
+        self.assertEqual(sa.power_argv("restart", "linux", False, busybox), ["reboot"])
+        self.assertEqual(sa.power_argv("shutdown", "linux", False, busybox), ["poweroff"])
+        self.assertIsNone(sa.power_argv("restart", "linux", False, lambda name: None))
+
+    def test_no_tool_is_said_up_front(self):
+        p = self.power(systemd=False, tools=())
+        self.assertEqual(p.status()["how"], {"restart": None, "shutdown": None})
+        with self.assertRaises(sa.PowerError) as cm:
+            p.request("restart")
+        self.assertEqual((cm.exception.status, cm.exception.code), (501, "not_supported"))
+        self.assertEqual(self.timer.started, [])
+
+    def test_the_command_waits_for_its_second_even_when_simpleadmin_stops(self):
+        self.power().request("restart")
+        self.assertIs(self.timer.made[0].daemon, False)
+
+    def test_a_pending_request_shows_as_busy(self):
+        p = self.power()
+        p.request("restart")
+        self.assertEqual(p.status()["busy"], "This computer is already going to restart.")
+
+    def test_a_computer_that_didnt_go_down_can_be_asked_again(self):
+        p = self.power()
+        p.request("shutdown")
+        self.timer.fire()  # the command ran and said it worked
+        self.assertEqual(len(self.timer.started), 1)  # a check after the grace time
+        self.assertGreaterEqual(self.timer.started[0][0], 60)
+        self.timer.fire()
+        self.assertIsNone(p.status()["busy"])
+        self.assertTrue(any("didn't" in line for line in self.said))
+        p.request("restart")
 
     def test_status(self):
         self.assertEqual(self.power().status(), {

@@ -61,11 +61,15 @@ export function mountPower(page, { system } = {}) {
   function render() {
     const cards = Object.entries(ACTIONS).map(([action, a]) => {
       const btn = h("button", { class: `lg-btn ${action === "shutdown" ? "lg-btn-danger" : "lg-btn-primary"}`, attrs: { type: "button" } }, [icon(a.iconName), h("span", { text: `${a.label}…` })]);
-      guards.guard(btn, () => confirm(action, btn), status.busy || undefined);
+      const how = status.how[action];
+      const block = status.busy || (how ? undefined : "This computer has no shutdown, reboot or poweroff command that SimpleAdmin knows.");
+      guards.guard(btn, () => confirm(action, btn), block);
       return h("section", { class: "lg-card sa-power-card" }, [
         h("h2", { class: "sa-power-title", text: a.label }),
         h("p", { text: a.text }),
-        h("p", { class: "lg-small lg-muted" }, [h("span", { text: "Runs " }), h("code", { text: status.how[action] })]),
+        how
+          ? h("p", { class: "lg-small lg-muted" }, [h("span", { text: "Runs " }), h("code", { text: how })])
+          : h("p", { class: "lg-small lg-muted", text: "No command for this was found on this computer." }),
         h("div", { class: "sa-power-actions" }, [btn]),
       ]);
     });

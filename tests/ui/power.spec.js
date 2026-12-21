@@ -81,3 +81,16 @@ test("fits a phone", async ({ page, server }) => {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(0);
 });
+
+test("no command on this computer: the action says so and sends nothing", async ({ page, server }) => {
+  const calls = await fake(page, { ...STATUS, how: { restart: null, shutdown: "shutdown -h now" } });
+  await openPower(page, server);
+  await expect(page.getByText("No command for this was found on this computer.")).toBeVisible();
+  const restart = page.getByRole("button", { name: "Restart…" });
+  await expect(restart).toHaveAttribute("aria-disabled", "true");
+  await restart.click({ force: true });
+  await expect(page.getByText(/no shutdown, reboot or poweroff command/)).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Shut down…" })).not.toHaveAttribute("aria-disabled", "true");
+  expect(calls).toEqual([]);
+});
