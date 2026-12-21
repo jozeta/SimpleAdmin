@@ -899,7 +899,16 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             raise _BadRequest(400, "bad_request", "Send id and action.")
         service_id, action = body.get("id"), body.get("action")
-        result = self._service_call(self.server.services.action, service_id, action)
+        try:
+            result = self.server.services.action(service_id, action)
+        except ServiceError as exc:
+            if exc.code == "failed":  # it ran: who asked is logged either way
+                say("Service %s couldn't be %s: %s (from %s)" % (
+                    _printable(service_id, 120), {"start": "started", "stop": "stopped",
+                                                  "restart": "restarted"}[action],
+                    _printable(exc.message, 200), _printable(self._client_ip())))
+            self._error(exc.status, exc.code, exc.message)
+            result = _FAILED
         if result is not _FAILED:
             done = {"start": "started", "stop": "stopped", "restart": "restarted"}[action]
             say("Service %s %s (from %s)" % (_printable(service_id, 120), done,

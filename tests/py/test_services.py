@@ -23,6 +23,9 @@ apparmor.service                           enabled         enabled
 autovt@.service                            alias           -
 nginx.service                              disabled        enabled
 ssh.service                                enabled
+postfix.service                            disabled        enabled
+masked-thing.service                       masked          enabled
+container-getty@.service                   static          -
 """
 LAUNCHD = """\
 gui/501 = {
@@ -159,6 +162,47 @@ class SystemdTests(unittest.TestCase):
                           nginx["needs_admin"]), ("nginx", "stopped", "disabled", "system", True))
         self.assertEqual(by["cloud-init.service"]["state"], "failed")
         self.assertEqual(by["getty@tty1.service"]["name"], "getty@tty1")
+        # A unit systemd has unloaded (a disabled service after it stops) is still listed.
+        self.assertEqual((by["postfix.service"]["state"], by["postfix.service"]["boot"]),
+                         ("stopped", "disabled"))
+        for gone in ("masked-thing.service", "container-getty@.service", "autovt@.service"):
+            self.assertNotIn(gone, by)
+
+    def test_an_unloaded_unit_can_be_started(self):
+        svc, run = self.make(True, {"systemctl --no-ask-password start": (0, "", "")})
+        svc.action("postfix.service", "start")
+        self.assertIn(["systemctl", "--no-ask-password", "start", "--", "postfix.service"],
+                      run.calls)
+
+    def test_actions_wait_longer_than_systemds_stop_timeout(self):
+        seen = {}
+
+        def run(args, **kw):
+            seen[args[2] if len(args) > 2 else args[1]] = kw.get("timeout")
+            return FakeRun({"systemctl list-units": (0, UNITS, ""),
+                            "systemctl list-unit-files": (0, UNIT_FILES, ""),
+                            "systemctl --no-ask-password": (0, "", "")})(args, **kw)
+
+        svc = sa.Services(elevated=lambda: True, run=run, platform="linux",
+                          has_systemd=lambda: True)
+        svc.action("nginx.service", "stop")
+        self.assertGreater(seen["stop"], 90)  # systemd's default TimeoutStopSec
+
+    def test_a_listing_that_fails_after_the_action_still_reports_success(self):
+        svc, run = self.make(True, {"systemctl --no-ask-password stop": (0, "", "")})
+        calls = {"n": 0}
+        real = svc._run
+
+        def flaky(args, **kw):
+            if args[1] == "list-units":
+                calls["n"] += 1
+                if calls["n"] > 1:
+                    raise subprocess.TimeoutExpired(args, 30)
+            return real(args, **kw)
+
+        svc._run = flaky
+        entry = svc.action("nginx.service", "stop")
+        self.assertEqual(entry["id"], "nginx.service")
 
     def test_actions_need_rights_and_a_listed_unit(self):
         svc, run = self.make(False)

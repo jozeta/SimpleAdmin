@@ -13,7 +13,7 @@ choice below not in the main design is marked (my call).
 ### What the list shows
 
 - Linux (systemd only; otherwise the section says "Services need systemd, which this computer
-  doesn't use"): every loaded `.service` unit from `systemctl list-units --type=service --all`, with
+  doesn't use"): every installed `.service` unit (`list-units --all` plus unloaded ones from `list-unit-files`), with
   its description, its state and whether it starts at boot (from `list-unit-files`; shown, never
   changed). System services only (my call: `systemctl --user` services are left for later).
 - macOS (launchd): the system domain (`system`, LaunchDaemons) and the domain of the account
@@ -46,7 +46,8 @@ choice below not in the main design is marked (my call).
   account's own agents don't. Without them the buttons are greyed with the lock by the rights rule
   and the server answers `403 not_elevated` without running anything.
 - Each action counts as activity, is logged on the console, and runs as an argument list with a
-  30 s timeout, never through a shell. A tool that fails gives `502 failed` with its first error
+  timeout (30 s to read, 100 s for an action: systemd waits up to 90 s for a stop), never through
+  a shell. A failed action is logged too. A tool that fails gives `502 failed` with its first error
   line.
 ## Logs
 

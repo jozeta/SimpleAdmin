@@ -6,6 +6,11 @@ import subprocess
 import sys
 
 SERVICE_TIMEOUT_S = 30.0
+# systemctl start/stop/restart waits for the job, and systemd's default TimeoutStopSec (and
+# TimeoutStartSec) is 90 s: wait longer than that rather than report a stop still under way.
+SERVICE_ACTION_TIMEOUT_S = 100.0
+# Unit-file states that can't be started as they are.
+_NOT_STARTABLE = ("masked", "masked-runtime", "alias")
 SERVICE_ACTIONS = ("start", "stop", "restart")
 _UNIT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9:_.@\\-]*\.service")
 _TOOL_ENV = {"LC_ALL": "C", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "SYSTEMD_COLORS": "0",
@@ -153,13 +158,13 @@ class Services:
             return "systemd"
         return None
 
-    def _tool(self, args):
+    def _tool(self, args, timeout=SERVICE_TIMEOUT_S):
         try:
-            done = self._run(args, capture_output=True, text=True, timeout=SERVICE_TIMEOUT_S,
+            done = self._run(args, capture_output=True, text=True, timeout=timeout,
                              env=_TOOL_ENV, errors="replace")
         except subprocess.TimeoutExpired:
             raise ServiceError(502, "failed", "%s didn't answer within %d s."
-                               % (args[0], SERVICE_TIMEOUT_S)) from None
+                               % (args[0], timeout)) from None
         except OSError as exc:
             raise ServiceError(502, "failed", "%s couldn't be run: %s"
                                % (args[0], exc.strerror or exc)) from None
@@ -205,6 +210,17 @@ class Services:
                         "description": u["description"], "state": state, "detail": detail,
                         "pid": None, "boot": files.get(u["name"]), "scope": "system",
                         "needs_admin": True})
+        # systemd unloads a unit nothing refers to (a disabled service once it has stopped):
+        # it is still installed and can be started, so its unit file is listed as stopped.
+        loaded = {u["name"] for u in units}
+        for name, boot in files.items():
+            if name in loaded or name.endswith("@.service") or boot in _NOT_STARTABLE:
+                continue
+            if not _UNIT_RE.fullmatch(name):
+                continue
+            out.append({"id": name, "name": name[:-len(".service")], "description": "",
+                        "state": "stopped", "detail": "not loaded", "pid": None, "boot": boot,
+                        "scope": "system", "needs_admin": True})
         return out
 
     def _launchd_domains(self):
@@ -283,10 +299,12 @@ class Services:
             args = ["launchctl", "kill", "SIGTERM", entry["id"]]
         else:
             args = ["launchctl", "kickstart", "-k", entry["id"]]
-        done = self._tool(args)
+        done = self._tool(args, SERVICE_ACTION_TIMEOUT_S)
         if done.returncode != 0:
             raise ServiceError(502, "failed", self._first_line(done, args))
-        for fresh in self._entries():
-            if fresh["id"] == entry["id"]:
-                return fresh
-        return entry
+        # The action worked: a listing that fails now mustn't turn that into an error.
+        try:
+            fresh = self._entries()
+        except ServiceError:
+            return entry
+        return next((e for e in fresh if e["id"] == entry["id"]), entry)

@@ -378,8 +378,9 @@ services backend (contract tests skip for `ps` until then). `manager` is `system
 `/run/systemd/system`), `launchd` (macOS) or `null`, and then `supported` is `false` and the list is
 empty.
 
-- systemd: every loaded `.service` unit (`systemctl list-units --type=service --all`). `id` is the
-  unit name, `name` the same without `.service`, `boot` its unit-file state (`enabled`,
+- systemd: every loaded `.service` unit (`systemctl list-units --type=service --all`), and every
+  installed one systemd has unloaded (from `list-unit-files`, `stopped` with `detail` `not loaded`;
+  masked units, aliases and templates left out). `id` is the unit name, `name` the same without `.service`, `boot` its unit-file state (`enabled`,
   `disabled`, `static`, …, or `null`), `scope` `system`, and `needs_admin` is always `true`.
 - launchd: the jobs of the `system` domain and of `gui/<uid>` for SimpleAdmin's own account, apart
   from running apps (`application.*` labels). `id` is `<domain>/<label>`, `name` the label,
@@ -392,11 +393,13 @@ empty.
 An `id` sent to `info` or `action` must be one the current listing has: anything else is `404
 not_found`, so no other text reaches a tool. `action` is `start`, `stop` or `restart`: systemd
 `systemctl --no-ask-password <action> -- <unit>`; launchd `launchctl kickstart`, `launchctl kill
-SIGTERM` and `launchctl kickstart -k`. Every tool runs as an argument list with a 30 s timeout; a
-tool that fails gives `502 failed` with its first line of output. A service with `needs_admin`
+SIGTERM` and `launchctl kickstart -k`. Every tool runs as an argument list, never through a shell,
+with a 30 s timeout for reading and 100 s for an action (longer than systemd's default 90 s stop
+timeout); a tool that fails gives `502 failed` with its first line of output. An action that worked
+is reported as done even if reading the listing again afterwards fails. A service with `needs_admin`
 without administrator rights gives `403 not_elevated` and runs nothing. `info`'s `keepalive` is
 launchd's KeepAlive (`null` on systemd), which starts a stopped job again by itself. Each action
-is logged on the console: `Service <id> stopped (from <ip>)`.
+is logged on the console, `Service <id> stopped (from <ip>)`, and so is one that failed, with why.
 
 ## Terminal
 
