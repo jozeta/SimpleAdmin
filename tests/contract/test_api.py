@@ -1374,6 +1374,24 @@ class ServicesTests(ContractCase):
             resp = client.post("/api/services/action", {"id": locked["id"], "action": "stop"})
             self.assertEqual((resp.status, resp.json()["error"]), (403, "not_elevated"))
 
+    def test_scheduled_tasks(self):
+        _, client = self.logged_in()
+        resp = client.get("/api/services/scheduled")
+        self.assertEqual(resp.status, 200)
+        body = resp.json()
+        self.assertEqual(set(body), {"tasks", "notes"})
+        self.assertTrue(all(isinstance(n, str) for n in body["notes"]))
+        for task in body["tasks"]:
+            self.assertEqual(set(task), {"id", "source", "name", "schedule", "schedule_text",
+                                         "next", "last", "last_result", "command", "user",
+                                         "file", "files_path", "enabled"})
+            self.assertIn(task["source"], ("systemd-timer", "cron", "launchd"))
+            if task["last_result"] is not None:
+                self.assertEqual(set(task["last_result"]), {"ok", "text"})
+        self.assertEqual(len({t["id"] for t in body["tasks"]}), len(body["tasks"]))
+        _, off = self.logged_in(FEATURES={"services": False})
+        self.assertEqual(off.get("/api/services/scheduled").status, 403)
+
     def test_feature_off(self):
         _, client = self.logged_in(FEATURES={"services": False})
         self.assertEqual(client.get("/api/services").status, 403)
