@@ -109,7 +109,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/processes/start` `{command}` | session + origin + header; `processes` and `terminal` on | `201 {pid}`; `400 bad_command`; `404 not_found`; `403 permission_denied` |
 | `GET /api/services` | session; `services` on | `{supported, manager, elevated, services:[{id, name, description, state, detail, pid, boot, scope, needs_admin}]}` (see "Services") |
 | `GET /api/services/info?id=` | as above | `{id, name, path, program, pid, last_exit, boot, keepalive}`; `404 not_found` |
-| `POST /api/services/action` `{id, action}` | session + origin + header; `services` on | `200 {service}`; `400 bad_request`; `404 not_found`; `403 not_elevated`; `502 failed {message}`; `501 not_supported` |
+| `POST /api/services/action` `{id, action}` | session + origin + header; `services` on | `200 {service}`; `400 bad_request`; `404 not_found`; `403 not_elevated`; `409 masked` (start or restart of a masked unit); `502 failed {message}`; `501 not_supported` |
 | `GET /api/security` | session; `security` on | `{checks:[{id, title, state, detail, how}], checked_at}` (see "Security checks") |
 | `WS /ws/terminal?cols=C&rows=R` | session + `Origin` at the handshake; `terminal` on | The account's shell in a pseudo-terminal (see "Terminal"); `400 bad_request` for a size outside 1–1000, `503 busy` when 8 are open, `500 no_shell` if the shell can't start |
 | `WS /ws/stats` | session + `Origin` at the handshake; `dashboard` on | A stats object (as `/api/stats`) every 2 s; closed with code 1008 within 1 s of the session ending (logout) |
@@ -381,7 +381,7 @@ empty.
 - systemd: every loaded `.service` unit (`systemctl list-units --type=service --all`), and every
   installed one systemd has unloaded (from `list-unit-files`, `stopped` with `detail` `not loaded`;
   masked units, aliases, templates, instances (`name@x`) and units others pull in (`static` and the
-  like) left out, and so are system instances such as `systemd-cryptsetup@…` even when loaded; a
+  like) left out, and so are systemd's per-device instances (`systemd-cryptsetup@…`, `fsck@…`, …) even when loaded; a
   masked unit stays listed only while it runs, with `detail` `masked`, so it can be stopped: it
   can't be started or restarted, and the page offers Stop only).
   Units that power off, reboot, suspend, switch to rescue or emergency mode or open the debug

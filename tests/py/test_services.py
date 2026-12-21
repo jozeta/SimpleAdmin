@@ -22,6 +22,7 @@ timesyncd.service                    masked    inactive dead    timesyncd.servic
 masked-running.service               masked    active   running Masked while running
 masked-failed.service                masked    failed   failed  Masked after it failed
 systemd-cryptsetup@home.service      loaded    active   exited  Cryptography Setup for home
+systemd-nspawn@web.service           loaded    active   running Container web
 debug-shell.service                  loaded    inactive dead    Early root shell
 """
 UNIT_FILES = """\
@@ -195,12 +196,22 @@ class SystemdTests(unittest.TestCase):
         # Masking doesn't stop a service: a running masked one can still be stopped.
         self.assertEqual((by["masked-running.service"]["state"],
                           by["masked-running.service"]["detail"]), ("running", "masked"))
+        self.assertEqual(by["systemd-nspawn@web.service"]["state"], "running")  # a container
         for real in ("legacy-init.service", "uuidd.service"):  # SysV scripts, socket-activated
             self.assertEqual(by[real]["state"], "stopped")
         # A unit with a broken file keeps its real state, not "stopped, not loaded".
         self.assertEqual((by["broken.service"]["state"], by["broken.service"]["detail"]),
                          ("running", "bad-setting"))
         self.assertEqual(sum(1 for s in body["services"] if s["id"] == "broken.service"), 1)
+
+    def test_a_masked_unit_can_only_be_stopped(self):
+        svc, run = self.make(True, {"systemctl --no-ask-password": (0, "", "")})
+        for action in ("start", "restart"):
+            with self.assertRaises(sa.ServiceError) as cm:
+                svc.action("masked-running.service", action)
+            self.assertEqual((cm.exception.status, cm.exception.code), (409, "masked"))
+        self.assertFalse(any(c[1] == "--no-ask-password" for c in run.calls))
+        svc.action("masked-running.service", "stop")
 
     def test_an_unloaded_unit_can_be_started(self):
         svc, run = self.make(True, {"systemctl --no-ask-password start": (0, "", "")})

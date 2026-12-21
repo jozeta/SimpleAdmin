@@ -12,7 +12,7 @@ const LISTING = {
     svc({ id: "gui/501/com.apple.hidden", name: "com.apple.hidden", state: "running", pid: 9 }),
     svc({ id: "system/com.example.daemon", name: "com.example.daemon", state: "running", pid: 77, scope: "system", needs_admin: true }),
     svc({ id: "gui/501/<img src=x onerror=alert(1)>", name: "<img src=x onerror=alert(1)>" }),
-    svc({ id: "gui/501/com.example.masked", name: "com.example.masked", state: "running", pid: 5, detail: "masked" }),
+    svc({ id: "gui/501/com.example.masked", name: "com.example.masked", state: "done", detail: "masked" }),
   ],
 };
 
