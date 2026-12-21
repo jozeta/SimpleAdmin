@@ -119,15 +119,27 @@ class PageTests(unittest.TestCase):
         self.assertEqual([e["message"] for e in second["entries"]], ["c", "d"])
         self.assertEqual(second["next"], {"until": NOW - 1, "skip": 3})
 
-    def test_running_out_of_time_says_so(self):
+    def test_running_out_of_time_says_how_far_back_it_got(self):
         def slow():
             yield entry(NOW)
-            raise sa.LogsTimeUp()
+            yield entry(NOW - 50, "no match here", level="debug")
+            raise sa.LogsTimeUp(reached=NOW - 50)
         page = sa.log_page(slow(), query(since=0))
         self.assertEqual(len(page["entries"]), 1)
         self.assertTrue(page["partial"])
         self.assertEqual(page["partial_reason"], "time")
         self.assertTrue(page["more"])
+        self.assertEqual(page["next"], {"until": NOW - 50, "skip": 0})
+
+    def test_running_out_of_time_with_nothing_found_can_still_go_on(self):
+        def slow():
+            raise sa.LogsTimeUp(reached=NOW - 600)
+            yield  # a generator
+        page = sa.log_page(slow(), query(since=NOW - 3600))
+        self.assertEqual(page["next"], {"until": NOW - 600, "skip": 0})
+        done = sa.log_page(slow(), query(since=NOW - 300))  # reached is past the start
+        self.assertFalse(done["more"])
+        self.assertFalse(done["partial"])
 
 
 JOURNAL = [
@@ -263,6 +275,35 @@ class LogsSearchTests(unittest.TestCase):
         spans = [int(c[c.index("--end") + 1][1:]) - int(c[c.index("--start") + 1][1:])
                  for c in fake.calls]
         self.assertEqual(spans[0], 60)
+
+    def test_unified_windows_grow_while_reading_is_quick(self):
+        fake = FakeLines(lambda argv: ['{"count":0,"finished":1}'])  # log show's last line
+        logs = sa.Logs(platform="darwin", elevated=True, lines=fake, has_journald=False,
+                       clock=lambda: 0.0)
+        page = logs.search(query(since=NOW - 7 * 86400))
+        self.assertEqual(page["entries"], [])
+        spans = [int(c[c.index("--end") + 1][1:]) - int(c[c.index("--start") + 1][1:])
+                 for c in fake.calls]
+        self.assertEqual(spans[:5], [60, 120, 240, 480, 960])
+        self.assertEqual(max(spans), 6 * 3600)
+        self.assertLess(len(spans), 40)
+
+    def test_unified_windows_stop_growing_when_a_read_is_slow(self):
+        clock = [0.0]
+
+        def lines(argv):
+            clock[0] += 3.0  # each read takes 3 s
+            return []
+        fake = FakeLines(lines)
+        logs = sa.Logs(platform="darwin", elevated=True, lines=fake, has_journald=False,
+                       clock=lambda: clock[0])
+        page = logs.search(query(since=NOW - 3600))
+        self.assertTrue(page["partial"])
+        last = fake.calls[-1]  # read in full: the search went back to its start
+        self.assertEqual(page["next"]["until"], int(last[last.index("--start") + 1][1:]))
+        spans = {int(c[c.index("--end") + 1][1:]) - int(c[c.index("--start") + 1][1:])
+                 for c in fake.calls}
+        self.assertEqual(spans, {60})
 
     def test_unified_window_edges_give_no_duplicates(self):
         def lines(argv):

@@ -187,6 +187,16 @@ export const servicesApi = {
   action: (id, action) => request("POST", "/api/services/action", { id, action }),
 };
 
+export const logsApi = {
+  // q: {source, since, until, levels, q, mode, case, exclude, unit, pid, user, limit, skip}; empty
+  // values are left out.
+  search: (q) => {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== null && v !== "") params.set(k, String(v));
+    return request("GET", `/api/logs?${params}`);
+  },
+};
+
 export const securityApi = {
   checks: () => request("GET", "/api/security"),
 };

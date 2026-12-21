@@ -42,7 +42,8 @@ _UNIFIED_FIELDS = ("subsystem", "category", "processImagePath", "senderImagePath
                    "threadID", "activityIdentifier", "bootUUID", "formatString", "eventType",
                    "traceID")
 _WINDOW_FIRST_S = 60
-_WINDOW_MAX_S = 3600
+_WINDOW_MAX_S = 6 * 3600
+_WINDOW_QUICK_S = 2.0  # a window read faster than this doubles the next one
 _SYSLOG_BSD = re.compile(r"^([A-Z][a-z]{2}) +(\d{1,2}) (\d\d):(\d\d):(\d\d) (\S+) (.*)$")
 _SYSLOG_ISO = re.compile(r"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.\d+)?"
                          r"(Z|[+-]\d\d:?\d\d)? (\S+) (.*)$")
@@ -59,7 +60,12 @@ class LogsError(Exception):
 
 
 class LogsTimeUp(Exception):
-    """Reading ran into LOG_READ_LIMIT_S."""
+    """Reading ran into LOG_READ_LIMIT_S; `reached` is how far back the log was read in full
+    (None when the reader doesn't know)."""
+
+    def __init__(self, reached=None):
+        super().__init__("time is up")
+        self.reached = reached
 
 
 def _log_bad(message):
@@ -184,7 +190,7 @@ def log_page(entries, q):
     stamped exactly q['until']; with `more` and the `next` page's {until, skip}."""
     match = log_matcher(q)
     limit, skip = q["limit"], q["skip"]
-    out, more, partial = [], False, None
+    out, more, partial, reached = [], False, None, None
     try:
         for e in entries:
             if not match(e):
@@ -196,15 +202,23 @@ def log_page(entries, q):
                 more = True
                 break
             out.append(e)
-    except LogsTimeUp:
-        partial, more = "time", True
+    except LogsTimeUp as exc:
+        reached = exc.reached
+        if reached is None or reached > q["since"]:
+            partial, more = "time", True
     finally:
         close = getattr(entries, "close", None)
         if close:
             close()
     nxt = None
-    if more and out:
+    if partial and reached is not None:
+        # Go on from where reading stopped: everything newer was read, matched or not.
+        last = min(reached, out[-1]["time"]) if out else reached
+    elif more and out:
         last = out[-1]["time"]
+    else:
+        last = None
+    if last is not None:
         same = sum(1 for e in out if e["time"] == last)
         if last == q["until"]:
             same += q["skip"]
@@ -478,6 +492,7 @@ class Logs:
 
     def _journald_entries(self, q, deadline, _path):
         lines = self._lines(journalctl_argv(q), deadline)
+        reached = q["until"]
         try:
             for line in lines:
                 try:
@@ -485,7 +500,11 @@ class Logs:
                 except ValueError:
                     continue
                 if isinstance(obj, dict):
-                    yield journald_entry(obj, self._users)
+                    e = journald_entry(obj, self._users)
+                    reached = min(reached, e["time"])
+                    yield e
+        except LogsTimeUp:
+            raise LogsTimeUp(reached=reached) from None
         finally:
             close = getattr(lines, "close", None)
             if close:
@@ -500,15 +519,22 @@ class Logs:
         upper = None  # entries at or after this time came in the previous window
         while end >= floor:
             start = max(floor, end - span)
+            began = self._clock()
             found = []
-            for line in self._lines(unified_argv(q, start, end), deadline):
+            try:
+                window = list(self._lines(unified_argv(q, start, end), deadline))
+            except LogsTimeUp:
+                raise LogsTimeUp(reached=min(end, q["until"])) from None  # this window unread
+            for line in window:
                 if not line.startswith("{"):
                     continue
                 try:
                     obj = json.loads(line)
                 except ValueError:
                     continue
-                if not isinstance(obj, dict) or obj.get("eventType", "logEvent") != "logEvent":
+                # log show ends with {"count": n, "finished": 1}, which is no entry
+                if not isinstance(obj, dict) or "timestamp" not in obj \
+                        or obj.get("eventType", "logEvent") != "logEvent":
                     continue
                 e = unified_entry(obj, self._users)
                 if upper is not None and e["time"] >= upper:
@@ -517,8 +543,10 @@ class Logs:
             found.sort(key=lambda e: e["time"], reverse=True)  # stable: same-time order kept
             yield from found
             if self._clock() > deadline:
-                raise LogsTimeUp()
-            if not found and span < _WINDOW_MAX_S:
+                raise LogsTimeUp(reached=start)
+            # Each run of log show costs about 0.7 s however short its window, so windows grow
+            # while they read quickly; a window that took long keeps its size.
+            if self._clock() - began < _WINDOW_QUICK_S:
                 span = min(span * 2, _WINDOW_MAX_S)
             upper = start
             end = start
@@ -527,12 +555,14 @@ class Logs:
 
     def _file_entries(self, q, deadline, path):
         now = time.time()
+        reached = q["until"]
         for offset, line in _lines_backwards(path):
             if self._clock() > deadline:
-                raise LogsTimeUp()
+                raise LogsTimeUp(reached=reached)
             e = syslog_entry(line, offset, now)
             if e is None:
                 continue
+            reached = min(reached, e["time"])
             if e["time"] < q["since"] - 60:  # files are in order, give or take a little
                 return
             yield e
