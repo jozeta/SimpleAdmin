@@ -22061,8 +22061,12 @@ def log_page(entries, q, regex_entry_s=LOG_REGEX_ENTRY_S, deadline=None):
     except LogsTimeUp as exc:
         reached, before = exc.reached, exc.before
         # A file's lines can be up to a minute out of order (_file_entries reads that far).
-        floor = q["since"] - 60 if before is not None else q["since"]
-        if reached is None or reached > floor:
+        # The same cut-off as the reader's: it reads on while a line isn't older than this.
+        if before is not None:
+            unfinished = reached is None or reached >= q["since"] - 60
+        else:
+            unfinished = reached is None or reached > q["since"]
+        if unfinished:
             partial, more = "time", True
     finally:
         if matches is not None:

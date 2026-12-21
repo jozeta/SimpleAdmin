@@ -433,6 +433,11 @@ class PagingEdgeTests(unittest.TestCase):
         self.assertTrue(page["partial"])
         self.assertEqual(page["next"]["before"], 801)
 
+    def test_a_file_time_up_exactly_a_minute_before_since_is_partial(self):
+        q = query(since=NOW - 100, levels="error")
+        page = sa.log_page(iter([entry(NOW - 160) | {"id": "f:5"}]), q, deadline=-1)
+        self.assertTrue(page["partial"])  # the reader still reads lines stamped since - 60
+
     def test_reached_says_how_far_back_reading_got(self):
         q = query(since=0)
         entries = [entry(NOW - 1) | {"id": "f:900"}, entry(NOW - 9) | {"id": "f:800"}]
