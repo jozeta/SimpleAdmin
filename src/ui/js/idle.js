@@ -17,6 +17,10 @@ export function startIdleWatch(getRemaining, onKeepRunning) {
   let button = null;
   let lastSpoken = null;
   let session = false;   // what the shown toast is about
+  let before = null;      // where the keyboard focus was before the toast took it
+
+  // Someone typing in a field keeps the focus (a key press there shouldn't land on the button).
+  const typing = (el) => Boolean(el && el.matches("input, textarea, select, [contenteditable], .xterm-helper-textarea"));
 
   function show(remaining) {
     timeEl = h("span", { class: "sa-idle-time", text: clock(remaining) });
@@ -40,12 +44,21 @@ export function startIdleWatch(getRemaining, onKeepRunning) {
     ]);
     document.body.append(toast);
     lastSpoken = null;
+    before = null;
+    if (!typing(document.activeElement)) {
+      before = document.activeElement;
+      button.focus();
+    }
   }
 
   function hide() {
     if (!toast) return;
+    // (a button disabled while Keep running waits has dropped the focus to the page)
+    const hadFocus = toast.contains(document.activeElement) || document.activeElement === document.body;
     toast.remove();
     toast = timeEl = live = button = null;
+    if (hadFocus && before && before.isConnected && before !== document.body) before.focus();
+    before = null;
   }
 
   function speak(remaining) {

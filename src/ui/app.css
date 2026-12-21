@@ -571,6 +571,8 @@ body { min-height: 100dvh; }
   .sa-term-page { --sa-term-bg: #fbfcfe; --sa-term-fg: #1b2230; --sa-term-selection: rgba(40, 95, 210, .25); }
 }
 .sa-term-status { margin: 0; color: var(--lg-muted); }
+.sa-term-hint { margin: 0; }
+@media (pointer: coarse) { .sa-term-hint { display: none; } }
 .sa-term-again[hidden] { display: none; }
 .sa-term-link-uri { margin: 0; padding: var(--lg-space-s) var(--lg-space-m); font-family: var(--lg-mono); font-size: var(--lg-fs-mono);
                     overflow-wrap: anywhere; border: 1px solid var(--lg-line); border-radius: var(--lg-radius-small); background: var(--lg-field); }
@@ -751,18 +753,21 @@ body { min-height: 100dvh; }
 /* Level colours, checked for colour-blind separation (critical, error and warning a step apart
    in lightness as well as hue); info and debug are greys, context. */
 .sa-log-page { --sa-lv-critical: #8f1d21; --sa-lv-error: #e0603a; --sa-lv-warning: #f5c23c;
-               --sa-lv-info: #6b7280; --sa-lv-debug: #b8bcc4; }
-:root:not([data-theme="light"]) .sa-log-page { --sa-lv-critical: #f0484e; --sa-lv-error: #f7964a;
+               --sa-lv-info: #6b7280; --sa-lv-debug: #b8bcc4;
+               --sa-lv-warning-edge: #a16207; --sa-lv-debug-edge: #6b7280; }
+:root:not([data-theme="light"]) .sa-log-page { --sa-lv-warning-edge: none; --sa-lv-debug-edge: none; --sa-lv-critical: #f0484e; --sa-lv-error: #f7964a;
                --sa-lv-warning: #fbe08a; --sa-lv-info: #9aa0a8; --sa-lv-debug: #5c626b; }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) .sa-log-page { --sa-lv-critical: #8f1d21; --sa-lv-error: #e0603a; --sa-lv-warning: #f5c23c;
-               --sa-lv-info: #6b7280; --sa-lv-debug: #b8bcc4; }
+               --sa-lv-info: #6b7280; --sa-lv-debug: #b8bcc4; --sa-lv-warning-edge: #a16207; --sa-lv-debug-edge: #6b7280; }
 }
 .sa-lv-critical { --sa-lv: var(--sa-lv-critical); }
 .sa-lv-error { --sa-lv: var(--sa-lv-error); }
-.sa-lv-warning { --sa-lv: var(--sa-lv-warning); }
+/* The light theme's warning yellow and debug grey are too faint on white (under 3:1), so their
+   marks get an edge in a darker step of the same colour; the fills stay as they are. */
+.sa-lv-warning { --sa-lv: var(--sa-lv-warning); --sa-lv-edge: var(--sa-lv-warning-edge); }
 .sa-lv-info { --sa-lv: var(--sa-lv-info); }
-.sa-lv-debug { --sa-lv: var(--sa-lv-debug); }
+.sa-lv-debug { --sa-lv: var(--sa-lv-debug); --sa-lv-edge: var(--sa-lv-debug-edge); }
 .sa-log-overview { margin-top: var(--lg-space-m); padding: var(--lg-space-m); display: grid; gap: var(--lg-space-s); }
 .sa-log-pick[hidden], .sa-log-overview[hidden], .sa-log-ov-body[hidden], .sa-log-ov-tablebox[hidden] { display: none; }
 .sa-log-overview[aria-busy="true"] .sa-log-ov-body { opacity: 0.5; }
@@ -778,7 +783,7 @@ body { min-height: 100dvh; }
 .sa-log-grid { stroke: var(--lg-line); stroke-width: 1; }
 .sa-log-base { stroke: color-mix(in srgb, var(--lg-text) 30%, transparent); stroke-width: 1; }
 .sa-log-axis { fill: var(--lg-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.sa-log-seg { fill: var(--sa-lv); }
+.sa-log-seg { fill: var(--sa-lv); stroke: var(--sa-lv-edge, none); stroke-width: 1px; }
 .sa-log-hit { fill: transparent; cursor: zoom-in; }
 .sa-log-uncounted { stroke: none; }
 .sa-log-hatch { stroke: color-mix(in srgb, var(--lg-text) 14%, transparent); stroke-width: 1.5; }
@@ -790,7 +795,8 @@ body { min-height: 100dvh; }
 .sa-log-tip[hidden] { display: none; }
 .sa-log-tip p { margin: 0; display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
 .sa-log-tip-when { color: var(--lg-muted); margin-bottom: 4px !important; }
-.sa-log-key-line { display: inline-block; width: 14px; height: 3px; border-radius: 2px; background: var(--sa-lv); flex: none; }
+.sa-log-key-line { display: inline-block; width: 14px; height: 3px; border-radius: 2px; background: var(--sa-lv); flex: none;
+                    outline: 1px solid var(--sa-lv-edge, transparent); outline-offset: 0; }
 .sa-log-ov-levels, .sa-log-ov-sources { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .sa-log-ov-level { display: flex; align-items: center; gap: 8px; min-height: 28px; font-variant-numeric: tabular-nums; }
 .sa-log-ov-level .sa-log-ov-n { margin-left: auto; }

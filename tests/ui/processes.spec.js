@@ -260,3 +260,18 @@ test.describe("Go to file outside FILE_ROOT", () => {
     await expect(details.getByRole("button", { name: "Go to file" })).toHaveCount(0);
   });
 });
+
+test("when the focused process ends, the focus goes to the search box, not the page", async ({ page, server }) => {
+  let round = 0;
+  const proc = (pid, name) => ({ pid, ppid: 1, name, user: ME, cpu_pct: 1, mem: 1e6, command: name, start: String(pid) });
+  await page.route("**/api/processes*", (route) => {
+    round += 1;
+    const processes = round <= 1 ? [proc(4242, "goneapp"), proc(4343, "stayapp")] : [proc(4343, "stayapp")];
+    return route.fulfill({ json: { me: ME, elevated: false, total_mem: 8e9, processes } });
+  });
+  await login(page, server);
+  await page.getByRole("link", { name: "Processes" }).first().click();
+  await page.getByRole("button", { name: "Details of goneapp, PID 4242" }).focus();
+  await expect(page.getByRole("button", { name: "Details of goneapp, PID 4242" })).toHaveCount(0, { timeout: 6000 });
+  await expect(search(page)).toBeFocused();
+});

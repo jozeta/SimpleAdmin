@@ -131,7 +131,18 @@ export function createTerminal() {
     status,
     h("div", { class: "sa-term-frame lg-card" }, [host]),
     keys,
+    h("p", { class: "sa-term-hint lg-small lg-muted",
+      text: "Tab and other keys go to the shell. Ctrl+Shift+L leaves the terminal for the next control; Ctrl+Shift+C copies the selection." }),
   ]);
+
+  // The next control after the terminal in the page's tab order (the terminal keeps Tab itself;
+  // 4 is DOCUMENT_POSITION_FOLLOWING).
+  function leave() {
+    const all = [...document.querySelectorAll("a[href], button, input, select, textarea, summary, [tabindex]")]
+      .filter((el) => el.tabIndex >= 0 && !el.disabled && !el.closest("[hidden], [inert]") && el.getClientRects().length);
+    const next = all.find((el) => !host.contains(el) && (host.compareDocumentPosition(el) & 4));
+    (next || all.find((el) => !host.contains(el)))?.focus();
+  }
 
   function setState(next, text) {
     state = next;
@@ -256,8 +267,14 @@ export function createTerminal() {
       }
     });
     term.onResize(() => sendSize());
-    // Ctrl+Shift+C copies the selection (Ctrl+C itself is the shell's interrupt).
+    // Ctrl+Shift+C copies the selection (Ctrl+C itself is the shell's interrupt); Ctrl+Shift+L
+    // leaves the terminal, which otherwise keeps Tab for the shell.
     term.attachCustomKeyEventHandler((e) => {
+      if (e.type === "keydown" && e.ctrlKey && e.shiftKey && e.code === "KeyL") {
+        e.preventDefault();
+        leave();
+        return false;
+      }
       if (e.type === "keydown" && e.ctrlKey && e.shiftKey && e.code === "KeyC") {
         const text = term.getSelection();
         if (text && navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});

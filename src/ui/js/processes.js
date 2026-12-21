@@ -149,12 +149,14 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     sortMenu.value = match ? match.value : sort.key;
     const rows = shown();
     count.textContent = query ? `${data.processes.length} processes, ${rows.length} shown` : `${data.processes.length} processes`;
+    // Keep focus on the same control of the same process across a refresh; when that process has
+    // gone, the search box takes it, so the keyboard isn't sent back to the top of the page.
+    const focused = document.activeElement && listHost.contains(document.activeElement) ? document.activeElement.dataset.focusKey || "" : null;
     if (!rows.length) {
       listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "empty", iconName: "search", title: `No process matches “${search.value.trim()}”.` })]));
+      if (focused !== null) search.focus({ preventScroll: true });
       return;
     }
-    // Keep focus on the same control of the same process across a refresh.
-    const focused = document.activeElement && listHost.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
     const head = h("tr", {}, [
       ...COLUMNS.map((c) => {
         const active = sort.key === c.key;
@@ -173,9 +175,9 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
       h("tbody", {}, rows.map(row)),
     ]);
     listHost.replaceChildren(h("section", { class: "lg-card sa-proc-card" }, [h("div", { class: "lg-table-wrap" }, [table])]));
-    if (focused) {
-      const again = listHost.querySelector(`[data-focus-key="${CSS.escape(focused)}"]`);
-      if (again) again.focus({ preventScroll: true });
+    if (focused !== null) {
+      const again = focused && listHost.querySelector(`[data-focus-key="${CSS.escape(focused)}"]`);
+      (again || search).focus({ preventScroll: true });
     }
   }
 

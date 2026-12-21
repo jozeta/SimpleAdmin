@@ -89,6 +89,19 @@ test("on a phone: fits, and the extra keys work", async ({ page, server }) => {
   await expect(screen(page)).toContainText("after5");
 });
 
+test("Ctrl+Shift+L leaves the terminal for the next control, and the page says so", async ({ page, server }) => {
+  await openTerminal(page, server);
+  await expect(page.locator(".sa-term-hint")).toContainText("Ctrl+Shift+L");
+  await page.locator(".sa-term-host").click();
+  await page.keyboard.press("Control+Shift+KeyL");
+  const focused = await page.evaluate(() => {
+    const el = document.activeElement;
+    return { inTerminal: Boolean(el.closest(".sa-term-host")), body: el === document.body,
+      after: Boolean(document.querySelector(".sa-term-host").compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) };
+  });
+  expect(focused).toEqual({ inTerminal: false, body: false, after: true });
+});
+
 test("the terminal's own answers to queries aren't activity, typing is", async ({ page, server }) => {
   await openTerminal(page, server);
   const check = (samples) => page.evaluate(async (list) => {

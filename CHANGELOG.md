@@ -6,6 +6,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 - README: screenshots of every section (Files and the editor, Processes, Terminal, Services, Logs, Security, Updates, Power), taken with made-up data.
 - Security policy: the threat model now covers the terminal, services, logs, the security checks, updates and power, with two new risks (what an update brings, an install that hangs).
+- Accessibility: **Ctrl+Shift+L** leaves the Terminal for the next control (Tab goes to the shell), and the page says so; the idle countdown takes the keyboard focus (unless you are typing in a field) and gives it back after **Keep running**; in Processes, when the focused process ends the focus goes to the search box instead of the top of the page; the Logs overview's light-theme warning and debug colours get a darker edge, so they stand out from white.
 - Touch screens: text fields are 16 px, so iPhones no longer zoom the page in when one is tapped, and the menu links in the sidebar (an iPad in landscape) are full 44 px touch targets.
 - Fixed: in the editor the file's name lines up with "Saved" under it, and in Updates each checkbox sits level with its update's name.
 - Logs: **Follow** says "Starting to follow…" until the server has started following, and "since" counts from then, so the page no longer claims to follow entries written in that moment.

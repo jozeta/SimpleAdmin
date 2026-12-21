@@ -31,3 +31,23 @@ test("a 401 on Keep running goes back to login", async ({ page, server }) => {
   await expect(page.getByText("Your session ended")).toBeVisible();
   await expect(toast).toHaveCount(0);
 });
+
+test("the countdown takes the keyboard focus, and gives it back after Keep running", async ({ page, server }) => {
+  await login(page, server);
+  const files = page.locator(".sa-sidebar").getByRole("link", { name: "Files" });
+  await files.focus();
+  const button = page.locator(".sa-idle-toast").getByRole("button", { name: "Keep running" });
+  await expect(button).toBeFocused({ timeout: 15_000 });
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".sa-idle-toast")).toBeHidden({ timeout: 3000 });
+  await expect(files).toBeFocused();
+});
+
+test("the countdown leaves the focus in a text field someone is typing in", async ({ page, server }) => {
+  await login(page, server);
+  await page.locator(".sa-sidebar").getByRole("link", { name: "Processes" }).click();
+  const search = page.getByRole("searchbox", { name: "Search processes" });
+  await search.focus();
+  await expect(page.locator(".sa-idle-toast")).toBeVisible({ timeout: 15_000 });
+  await expect(search).toBeFocused();
+});
