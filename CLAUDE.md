@@ -63,7 +63,8 @@ src/py/NN-*.py     macOS/Linux backend, in numbered parts joined in order by bui
                    48-checks: the Security section's read-only checks; 52-files: Files and the
                    editor, every change through a checked folder descriptor; 54-processes: the
                    process list, ending and starting, never through a shell; 56-terminal: the
-                   shell in a pseudo-terminal for WS /ws/terminal; 58-services: systemd units
+                   shell in a pseudo-terminal for WS /ws/terminal; 57-power: restart and shut
+                   down, run a second after the answer; 58-services: systemd units
                    and launchd jobs, ids checked against the listing before any tool runs;
                    59-logs: journald, the macOS unified log, syslog files and SimpleAdmin's own
                    record, searched newest first with a 20 s cap, and counted for the overview)

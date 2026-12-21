@@ -39,7 +39,7 @@ export const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)"
 
 // state({kind, title, text, action, icon}) -> a Låda Glass .lg-state block (empty, loading, error).
 export function state({ kind, title, text, actions, iconName }) {
-  const roles = { loading: "status", error: "alert" };
+  const roles = { loading: "status", error: "alert", success: "status" };
   const iconNode = kind === "loading"
     ? h("span", { class: "lg-spinner", attrs: { "aria-hidden": "true" } })
     : icon(iconName || (kind === "error" ? "alert" : "box"), "sa-i-l");

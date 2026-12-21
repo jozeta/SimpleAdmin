@@ -16,6 +16,7 @@ import { mountSecurity } from "./security.js";
 import { mountFiles } from "./files.js";
 import { mountProcesses } from "./processes.js";
 import { mountServices } from "./services.js";
+import { mountPower } from "./power.js";
 import { mountLogs } from "./logs.js";
 import { createTerminal } from "./terminal.js";
 
@@ -372,6 +373,8 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       view = mountSecurity(page);
     } else if (sec.id === "services") {
       view = mountServices(page);
+    } else if (sec.id === "power") {
+      view = mountPower(page, { system });
     } else if (sec.id === "logs") {
       view = mountLogs(page, { params: new URLSearchParams(location.hash.split("?").slice(1).join("?")) });
     } else if (sec.id === "processes") {
