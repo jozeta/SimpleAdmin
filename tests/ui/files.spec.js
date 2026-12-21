@@ -262,6 +262,9 @@ test("the colouring returns the text exactly, for every language", async ({ page
     const t0 = performance.now();
     tokens("**a `b [c ".repeat(20000), "markdown");
     tokens("'a \"b /*c ".repeat(20000), "js");
+    tokens("a=1,".repeat(50000), "ini");
+    tokens("k: [" + "x, ".repeat(60000) + "]", "yaml");
+    tokens("k = [" + "1, ".repeat(60000) + "]", "toml");
     out.slow = performance.now() - t0;
     out.lookbehind = /\(\?<[=!]/.test(await (await fetch("/assets/js/highlight.js")).text());
     out.none = languageFor("a.bin", "x");

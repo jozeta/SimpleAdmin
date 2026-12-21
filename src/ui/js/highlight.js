@@ -21,7 +21,8 @@ const C_COMMENTS = [
 ];
 // No lookbehind anywhere (Safari before 16.4 can't compile it and would fail to load the app):
 // a rule's `prev` must match the character before (or it is the text's start), and its `bol`
-// must match what stands before it on its line.
+// must match what stands before it on its line (never more than 64 characters: a longer
+// prefix is not indentation).
 const INDENT = /^[ \t]*$/;
 // A # that starts a comment in a shell or YAML: at a line's start or after a space.
 const SPACED_HASH_COMMENT = { re: re("#.*"), prev: /[\s;|&(]/, kind: "comment" };
@@ -232,20 +233,23 @@ export function tokens(text, lang) {
   const spec = LANGS[lang];
   if (!spec || !text) return text ? [[null, text]] : [];
   const out = [];
+  let pos = 0;
+  let lineStart = 0;  // where the line being scanned starts, kept as the scan moves on
   const add = (kind, piece) => {
+    const nl = piece.lastIndexOf("\n");
+    if (nl !== -1) lineStart = pos + nl + 1;
     const last = out[out.length - 1];
     if (last && last[0] === kind) last[1] += piece;
     else out.push([kind, piece]);
   };
   const word = spec.fold ? PS_WORD : WORD;
   const stack = ["main"];
-  let pos = 0;
   while (pos < text.length) {
     const mode = stack[stack.length - 1];
     let done = false;
     for (const rule of spec[mode]) {
       if (rule.prev && pos > 0 && !rule.prev.test(text[pos - 1])) continue;
-      if (rule.bol && !rule.bol.test(linePrefix(text, pos))) continue;
+      if (rule.bol && (pos - lineStart > 64 || !rule.bol.test(text.slice(lineStart, pos)))) continue;
       rule.re.lastIndex = pos;
       const m = rule.re.exec(text);
       if (!m || !m[0]) continue;
@@ -270,12 +274,6 @@ export function tokens(text, lang) {
     pos += 1;
   }
   return out;
-}
-
-// What stands before pos on its line (at most 64 characters: a longer prefix is never indentation).
-function linePrefix(text, pos) {
-  const start = pos === 0 ? 0 : text.lastIndexOf("\n", pos - 1) + 1;
-  return pos - start > 64 ? "x" : text.slice(start, pos);
 }
 
 function classify(spec, w) {
