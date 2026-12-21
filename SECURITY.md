@@ -124,3 +124,8 @@ The design limits who can reach the login, protects the session, and keeps each 
    down and Stop SimpleAdmin wait; the idle timeout waits for 4 hours at most, so a hung tool
    can't keep SimpleAdmin reachable for ever. Ctrl+C at the console stops SimpleAdmin at any time,
    and the install goes on without it.
+9. **A tampered download.** SimpleAdmin runs as whoever starts it, often root, so a changed copy
+   of the file owns the computer. `dist/SHA256SUMS` (also attached to each release) holds the
+   SHA-256 checksum of both files; check a downloaded copy against it before editing its
+   settings (README, "Verify your download"). A checksum from the same place as the file only
+   catches damage and a swapped mirror, not a compromised repository.

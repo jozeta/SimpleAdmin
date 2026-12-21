@@ -85,9 +85,32 @@ There is nothing to install. Copy the one file for your system to the machine:
 - macOS / Linux: `dist/simpleadmin.py`
 - Windows: `dist/simpleadmin.ps1`
 
-The same files will also be attached to each GitHub release. On a fresh Mac, the first run of
-`python3` asks to install Apple's Command Line Tools; that is the only exception to "nothing to
-install".
+The same files will also be attached to each GitHub release, with `SHA256SUMS`. On a fresh Mac,
+the first run of `python3` asks to install Apple's Command Line Tools; that is the only exception
+to "nothing to install".
+
+### Verify your download
+
+`dist/SHA256SUMS` holds the SHA-256 checksum of both files. Check your copy **before** you edit
+its settings: setting the password changes the file, so an edited copy never matches.
+
+macOS / Linux, with `SHA256SUMS` in the same folder:
+
+```sh
+shasum -a 256 -c SHA256SUMS --ignore-missing   # simpleadmin.py: OK
+```
+
+(`sha256sum -c SHA256SUMS --ignore-missing` does the same on Linux.)
+
+Windows, in PowerShell:
+
+```powershell
+(Get-FileHash .\simpleadmin.ps1 -Algorithm SHA256).Hash.ToLower()
+Select-String simpleadmin.ps1 .\SHA256SUMS   # the two hashes must be the same
+```
+
+SimpleAdmin prints no checksum when it starts: by then its settings have been edited, so it
+would never match.
 
 ### Supported systems
 

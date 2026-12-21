@@ -4,6 +4,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+- Release checksums: the build writes `dist/SHA256SUMS` with the SHA-256 of both files (`build.py --check` fails when it is stale). README: **Verify your download** (`shasum -a 256 -c SHA256SUMS` or `Get-FileHash`), to run before editing the settings; the security policy lists a tampered download as a risk.
 - README: screenshots of every section (Files and the editor, Processes, Terminal, Services, Logs, Security, Updates, Power), taken with made-up data.
 - Security policy: the threat model now covers the terminal, services, logs, the security checks, updates and power, with two new risks (what an update brings, an install that hangs).
 - Accessibility: **Ctrl+Shift+L** leaves the Terminal for the next control (Tab goes to the shell), and the page says so; the idle countdown takes the keyboard focus (unless you are typing in a field) and gives it back after **Keep running**; in Processes, when the focused process ends the focus goes to the search box instead of the top of the page; the Logs overview's light-theme warning and debug colours get a darker edge, so they stand out from white.

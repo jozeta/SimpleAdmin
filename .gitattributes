@@ -1,0 +1,2 @@
+# The shipped files are checked against dist/SHA256SUMS: never convert their line endings.
+dist/* -text
