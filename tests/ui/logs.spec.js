@@ -687,10 +687,14 @@ test.describe("following new entries", () => {
     expect(s.url.searchParams.get("q")).toBe("Failed");
     expect(s.url.searchParams.get("last")).toBeNull();
     expect(s.url.searchParams.get("since")).toBeNull();
-    await expect(page.getByText("Waiting for new entries")).toBeVisible();
+    // until the server says it has started, the page doesn't claim to follow: entries written
+    // before that aren't followed
+    await expect(page.locator(".sa-log-follow").getByText("Starting to follow…")).toBeVisible();
+    await expect(page.getByText(/Following new entries since/)).toHaveCount(0);
     await expect(page.getByRole("img", { name: /Entries over time/ })).toHaveCount(0);
     send(s, { type: "start", source: "system", kind: "journald", elevated: false, notes: ["Run as root to see every entry."] });
     await expect(page.getByText("Run as root to see every entry.")).toBeVisible();
+    await expect(page.getByText("Waiting for new entries")).toBeVisible();
     send(s, { type: "entries", dropped: 0, entries: [e({ id: "n1", message: "Failed one" }), e({ id: "n2", message: "Failed two <b>x</b>" })] });
     await expect(rows(page)).toHaveCount(2);
     await expect(rows(page).first()).toContainText("Failed two <b>x</b>");

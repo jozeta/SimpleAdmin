@@ -51,7 +51,8 @@ FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard",
                  "/api/security": "security", "/ws/terminal": "terminal", "/ws/logs": "logs",
                  "/api/power": "power"}
 WS_PATHS = ("/ws/stats", "/ws/terminal", "/ws/logs")
-AUTO_REFRESH_PATHS = ("/api/processes", "/api/updates", "/api/security")  # ?auto=1: not activity
+# ?auto=1 on these: a page refreshing itself, not activity
+AUTO_REFRESH_PATHS = ("/api/processes", "/api/updates", "/api/updates/job", "/api/security")
 TERMINAL_SEND_TIMEOUT_S = 30.0  # a slow phone link may take a while to take a burst of output
 TERMINAL_GRACE_S = 2.0          # SIGHUP, then SIGKILL after this long
 TERMINAL_CUT_S = 1.0            # logout or stop: a terminal socket still open after this is cut
@@ -758,6 +759,8 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/api/services/action"): self._api_services_action,
             ("GET", "/api/updates"): self._api_updates,
             ("POST", "/api/updates/check"): self._api_updates_check,
+            ("POST", "/api/updates/install"): self._api_updates_install,
+            ("GET", "/api/updates/job"): self._api_updates_job,
             ("GET", "/api/power"): self._api_power,
             ("POST", "/api/power"): self._api_power_request,
             ("GET", "/api/logs"): self._api_logs,
@@ -904,6 +907,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_updates_check(self, token):
         self._json(202, self.server.updates.check())
+
+    def _api_updates_install(self, token):
+        body = self._read_json()
+        if not isinstance(body, dict) or not isinstance(body.get("source"), str):
+            raise _BadRequest(400, "bad_request",
+                              "Send {\"source\": ..., \"ids\": [...]} (ids empty for all).")
+        try:
+            job = self.server.updates.install(body["source"], body.get("ids", []),
+                                              who=_printable(self._client_ip()))
+        except UpdatesError as exc:
+            self._error(exc.status, exc.code, str(exc))
+            return
+        self._json(202, {"job": job})
+
+    def _api_updates_job(self, token):
+        raw = self._query().get("since", "0")
+        if not re.fullmatch(r"[0-9]{1,12}", raw):
+            raise _BadRequest(400, "bad_request", "since is the number of the last line seen.")
+        self._json(200, self.server.updates.job_since(int(raw)))
 
     # ---- files (52-files.py does the work; these turn requests into calls)
 
@@ -1244,6 +1266,10 @@ class Handler(BaseHTTPRequestHandler):
         self._respond(204)
 
     def _api_stop(self, token):
+        busy = self.server.updates.busy_reason()
+        if busy:
+            self._error(409, "busy", busy + " SimpleAdmin can stop when they're done.")
+            return
         self.close_connection = True
         self._respond(202)
         self.server.request_stop()
@@ -1620,8 +1646,9 @@ class Server(ThreadingHTTPServer):
         self.files = FileArea(settings.file_root)
         self.processes = Processes(elevated=self.is_elevated)
         self.services = Services(elevated=self.is_elevated)
-        self.updates = Updates(elevated=self.is_elevated)
-        self.power = Power(elevated=self.is_elevated)
+        self.updates = Updates(elevated=self.is_elevated,
+                               power_pending=lambda: self.power.pending())
+        self.power = Power(elevated=self.is_elevated, busy=self.updates.busy_reason)
         self._real_paths = {}  # program path -> resolved path, for files_path()
         self.logs = Logs(elevated=self.is_elevated)
         self.address_family = socket.AF_INET6 if ":" in settings.bind else socket.AF_INET
@@ -1915,8 +1942,13 @@ def main(argv):
             say("Certificate fingerprint (SHA-256): %s" % cert.fingerprint_sha256)
         say("Ctrl+C to stop")
         while not stop.wait(0.25):
-            if idle.expired():
+            if server.updates.holds_idle():
+                idle.touch()  # the idle timeout waits for an install (4 h at most)
+            elif idle.expired():
                 break
+        busy = server.updates.busy_reason()
+        if busy:
+            say("Warning: %s They go on without SimpleAdmin; their output isn't shown." % busy)
         server.stopping.set()
         server.cut_terminals()
         server.shutdown()

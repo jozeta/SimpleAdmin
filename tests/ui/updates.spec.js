@@ -146,3 +146,147 @@ test("a skipped tool is named in the summary, not counted as up to date", async 
   await openUpdates(page, server);
   await expect(page.locator(".sa-upd-summary")).toHaveText(/^Up to date · Homebrew couldn't be checked · Checked \d{2}:\d{2}$/);
 });
+
+// ---- installing ----------------------------------------------------------------------------
+
+const job = (over) => ({ id: 1, source: "brew", name: "Homebrew", ids: ["bash"], state: "running", started: 1700000100, ended: null, code: null, ...over });
+const INSTALLABLE = {
+  checking: false, checked_at: 1700000000, elevated: false, restart_needed: false, job: null,
+  sources: [
+    { id: "brew", name: "Homebrew", note: null, error: null, can_select: true, needs_root: false, updates: [
+      upd({ id: "bash", name: "bash", current: "5.3.15", available: "5.3.20" }),
+      upd({ id: "git", name: "git" }),
+    ] },
+    { id: "apt", name: "APT packages", note: null, error: null, can_select: true, needs_root: true, updates: [upd({ id: "tzdata", name: "tzdata" })] },
+    { id: "pacman", name: "pacman packages", note: null, error: null, can_select: false, needs_root: true, updates: [upd({ id: "linux", name: "linux" })] },
+  ],
+};
+
+// The install and its job, faked: answers come from `steps` in turn, the last one repeated.
+async function fakeInstall(page, { status = INSTALLABLE, steps = [], posts = [] } = {}) {
+  let current = status;
+  await page.route(/\/api\/updates(\?.*)?$/, (route) => route.fulfill({ json: current }));
+  await page.route("**/api/updates/install", (route) => {
+    posts.push(route.request().postDataJSON());
+    current = { ...status, job: job() };
+    return route.fulfill({ status: 202, json: { job: job() } });
+  });
+  let i = 0;
+  await page.route(/\/api\/updates\/job\?/, (route) => {
+    const answer = steps[Math.min(i, steps.length - 1)];
+    i += 1;
+    if (answer.job.state !== "running") current = { ...status, job: answer.job };
+    return route.fulfill({ json: answer });
+  });
+  return posts;
+}
+
+test("installs the selected updates after a confirmation, and shows the output as it comes", async ({ page, server, cspErrors }) => {
+  const posts = await fakeInstall(page, { steps: [
+    { job: job(), lines: [{ seq: 1, text: "==> Upgrading bash" }], next: 1, dropped: 0 },
+    { job: job({ state: "done", code: 0, ended: 1700000160 }), lines: [{ seq: 2, text: "<b>poured</b>" }], next: 2, dropped: 0 },
+  ] });
+  await openUpdates(page, server);
+  const brew = page.locator('[data-source="brew"]');
+  const selected = brew.getByRole("button", { name: /Install selected/ });
+  await expect(selected).toHaveAttribute("aria-disabled", "true");  // nothing chosen yet
+  await brew.getByRole("checkbox", { name: "bash" }).check();
+  await expect(selected).toHaveText("Install selected (1)");
+  await selected.click();
+  const dialog = page.getByRole("dialog", { name: "Install 1 update from Homebrew?" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("keeps running if you close this page");
+  await dialog.getByRole("button", { name: "Install" }).click();
+  await expect.poll(() => posts).toEqual([{ source: "brew", ids: ["bash"] }]);
+  const out = page.locator(".sa-upd-job");
+  await expect(out.getByRole("log")).toContainText("==> Upgrading bash");
+  await expect(out.getByRole("log")).toContainText("<b>poured</b>");
+  await expect(out.getByRole("heading", { name: "Updates from Homebrew installed" })).toBeVisible();
+  expect(cspErrors).toEqual([]);
+});
+
+test("a ticked update gone from a new check is no longer selected", async ({ page, server }) => {
+  const posts = await fakeInstall(page, { steps: [{ job: job({ state: "done", code: 0 }), lines: [], next: 0, dropped: 0 }] });
+  const after = { ...INSTALLABLE, sources: INSTALLABLE.sources.map((s) => (s.id === "brew" ? { ...s, updates: s.updates.filter((u) => u.id !== "bash") } : s)) };
+  await page.route("**/api/updates/check", (route) => route.fulfill({ status: 202, json: after }));
+  await openUpdates(page, server);
+  const brew = page.locator('[data-source="brew"]');
+  await brew.getByRole("checkbox", { name: "bash" }).check();
+  await brew.getByRole("checkbox", { name: "git" }).check();
+  await expect(brew.getByRole("button", { name: /Install selected/ })).toHaveText("Install selected (2)");
+  await page.getByRole("button", { name: "Check again" }).click();
+  await expect(brew.getByRole("checkbox", { name: "bash" })).toHaveCount(0);
+  await expect(brew.getByRole("button", { name: /Install selected/ })).toHaveText("Install selected (1)");
+  await brew.getByRole("button", { name: /Install selected/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Install" }).click();
+  await expect.poll(() => posts).toEqual([{ source: "brew", ids: ["git"] }]);
+});
+
+test("Install all asks first, and Cancel installs nothing", async ({ page, server }) => {
+  const posts = await fakeInstall(page);
+  await openUpdates(page, server);
+  await page.locator('[data-source="brew"]').getByRole("button", { name: "Install all" }).click();
+  const dialog = page.getByRole("dialog", { name: "Install all 2 updates from Homebrew?" });
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(posts).toEqual([]);
+});
+
+test("tools that need root are locked without it, and pacman installs only all", async ({ page, server }) => {
+  const posts = await fakeInstall(page);
+  await openUpdates(page, server);
+  const apt = page.locator('[data-source="apt"]');
+  const all = apt.getByRole("button", { name: "Install all" });
+  await expect(all).toHaveAttribute("aria-disabled", "true");
+  await expect(all.locator(".sa-lock")).toHaveCount(1);
+  await all.click({ force: true });
+  await expect(page.getByText(/needs administrator rights/)).toBeVisible();
+  const pacman = page.locator('[data-source="pacman"]');
+  await expect(pacman.getByRole("checkbox")).toHaveCount(0);
+  await expect(pacman.getByRole("button", { name: /Install selected/ })).toHaveCount(0);
+  await expect(pacman.getByText(/installs all its updates at once/)).toBeVisible();
+  expect(posts).toEqual([]);
+});
+
+test("an install already running is followed when the page opens, and installing waits for it", async ({ page, server }) => {
+  const running = { ...INSTALLABLE, elevated: true, job: job({ ids: [] }) };
+  await fakeInstall(page, { status: running, steps: [
+    { job: job({ ids: [] }), lines: [{ seq: 1, text: "Fetching bash" }], next: 1, dropped: 0 },
+  ] });
+  await openUpdates(page, server);
+  const out = page.locator(".sa-upd-job");
+  await expect(out.getByRole("heading", { name: "Installing updates from Homebrew…" })).toBeVisible();
+  await expect(out.getByRole("log")).toContainText("Fetching bash");
+  const all = page.locator('[data-source="apt"]').getByRole("button", { name: "Install all" });
+  await expect(all).toHaveAttribute("aria-disabled", "true");
+  await all.click({ force: true });
+  await expect(page.getByText("Updates are being installed: wait for them to finish.")).toBeVisible();
+});
+
+test("a failed install says so, with what the tool printed", async ({ page, server }) => {
+  await fakeInstall(page, { steps: [
+    { job: job({ state: "failed", code: 1, ended: 1700000130 }), lines: [{ seq: 1, text: "Error: bash: no bottle" }], next: 1, dropped: 3 },
+  ] });
+  await openUpdates(page, server);
+  await page.locator('[data-source="brew"]').getByRole("button", { name: "Install all" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Install" }).click();
+  const out = page.locator(".sa-upd-job");
+  await expect(out.getByRole("heading", { name: "Installing updates from Homebrew failed (code 1)" })).toBeVisible();
+  await expect(out.getByRole("log")).toContainText("Error: bash: no bottle");
+  await expect(out).toContainText("3 earlier lines aren't kept");
+});
+
+test("a long install shows only its newest 5000 lines", async ({ page, server }) => {
+  const lines = (from, n) => Array.from({ length: n }, (_, i) => ({ seq: from + i, text: `line ${from + i}` }));
+  await fakeInstall(page, { steps: [
+    { job: job(), lines: lines(1, 4000), next: 4000, dropped: 0 },
+    { job: job({ state: "done", code: 0 }), lines: lines(4001, 2000), next: 6000, dropped: 0 },
+  ] });
+  await openUpdates(page, server);
+  await page.locator('[data-source="brew"]').getByRole("button", { name: "Install all" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Install" }).click();
+  const out = page.locator(".sa-upd-job");
+  await expect(out.getByRole("heading", { name: "Updates from Homebrew installed" })).toBeVisible();
+  expect(await out.getByRole("log").evaluate((el) => el.childNodes.length)).toBe(5000);
+  await expect(out).toContainText("1000 earlier lines aren't kept");
+});

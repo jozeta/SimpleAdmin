@@ -140,6 +140,20 @@ class PowerTests(unittest.TestCase):
         self.assertEqual((cm.exception.status, cm.exception.code), (409, "busy"))
         self.assertEqual(self.timer.started, [])
 
+    def test_claims_before_asking_the_updates_so_one_of_two_at_once_sees_the_other(self):
+        seen = []
+        p = None
+
+        def busy():
+            seen.append(p.pending())
+            return "Updates from APT packages are being installed."
+        p = self.power(busy=busy)
+        with self.assertRaises(sa.PowerError):
+            p.request("restart")
+        self.assertEqual(seen, ["restart"])  # pending while the updates were asked
+        self.assertIsNone(p.pending())  # and no longer once refused
+        self.assertEqual(self.timer.started, [])
+
     def test_a_command_that_fails_is_recorded(self):
         p = self.power(run=Runs(code=1, stderr="Failed to talk to init daemon.\n"))
         p.request("shutdown")

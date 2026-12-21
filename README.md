@@ -173,6 +173,17 @@ terminals, log file) once it is merged.
   restart the computer marked. The first check starts by itself; **Check again** asks again.
   Run as root, apt refreshes its lists first; Homebrew is only checked when SimpleAdmin runs as
   your own user. The **Security** page shows the same result as its **Updates** item.
+- **Install updates:** on **Updates**, tick the ones you want in a tool's card and choose
+  **Install selected**, or **Install all**; both ask first. Every tool but Homebrew needs
+  SimpleAdmin to run as root (`sudo`); Homebrew needs it to run as your own user. pacman
+  installs only all at once (a partial upgrade isn't supported on Arch). The tool's output
+  appears as it comes. The install keeps running if you close the page or the browser, and the
+  page picks it up again when you come back; restarting, shutting down and **Stop SimpleAdmin**
+  wait until it's done, and so does the idle timeout, for 4 hours at most. There is no cancel: stopping a package tool halfway can
+  break the system. apt keeps your changed configuration files rather than asking. Nothing is
+  accepted for you: an update that asks for a licence (zypper) or a password (macOS updates on
+  Apple silicon can) fails; install it with the tool itself. Afterwards SimpleAdmin checks again
+  by itself.
 - **Restart or shut down the computer:** open **Power** (SimpleAdmin must run as root, with
   `sudo`). Each action asks first and names the computer, so the right machine goes down. The page
   shows the command it runs (`systemctl reboot` / `poweroff`, or `shutdown -r` / `-h now`). It

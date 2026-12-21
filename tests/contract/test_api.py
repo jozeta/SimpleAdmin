@@ -1203,13 +1203,32 @@ class UpdatesTests(ContractCase):
         self.assertEqual(resp.status, 200)
         body = resp.json()
         self.assertEqual(set(body), {"checking", "checked_at", "elevated", "sources",
-                                     "restart_needed"})
-        self.assertEqual((body["checking"], body["checked_at"], body["sources"]),
-                         (False, None, []))
+                                     "restart_needed", "job"})
+        self.assertEqual((body["checking"], body["checked_at"], body["sources"], body["job"]),
+                         (False, None, [], None))
         self.assertIs(body["elevated"], False)
 
+    def test_no_install_yet(self):
+        _, client = self.logged_in()
+        resp = client.get("/api/updates/job?since=0")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.json(), {"job": None, "lines": [], "next": 0, "dropped": 0})
+        self.assertEqual(client.get("/api/updates/job?since=x").status, 400)
+
+    def test_install_refusals(self):
+        # nothing here can install: without a check there is nothing to install from
+        _, client = self.logged_in()
+        resp = client.post("/api/updates/install", {"source": "apt", "ids": []})
+        self.assertEqual((resp.status, resp.json()["error"]), (409, "not_checked"))
+        for body in ({}, {"source": 1}, {"source": "apt", "ids": "all"}, []):
+            resp = client.post("/api/updates/install", body)
+            self.assertEqual(resp.status, 400, body)
+        self.assertEqual(client.get("/api/updates/install").status, 405)
+        self.assertEqual(client.post("/api/stop", {}).status, 202)  # nothing installing
+
     def test_the_pages_polling_is_not_activity(self):  # SLOW (about 4 s)
-        for path in ("/api/updates?auto=1", "/api/security?auto=1"):
+        for path in ("/api/updates?auto=1", "/api/updates/job?auto=1&since=0",
+                     "/api/security?auto=1"):
             running, client = self.logged_in(IDLE_TIMEOUT_MINUTES=0.04)  # 2.4 s
             self.assertTrue(_exits_while_polled(running, client, path), f"{path} kept it up")
 
@@ -1218,6 +1237,8 @@ class UpdatesTests(ContractCase):
         _, client = self.logged_in(FEATURES={"updates": False})
         self.assertEqual(client.get("/api/updates").json()["error"], "feature_off")
         self.assertEqual(client.post("/api/updates/check", {}).status, 403)
+        self.assertEqual(client.post("/api/updates/install", {"source": "apt"}).status, 403)
+        self.assertEqual(client.get("/api/updates/job").status, 403)
         checks = client.get("/api/security").json()
         self.assertNotIn("updates", checks)
         self.assertNotIn("updates", [c["id"] for c in checks["checks"]])

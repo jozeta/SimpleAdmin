@@ -74,6 +74,10 @@ class Power:
                              "down. It can be asked for again." % (expired, ago))
         return pending
 
+    def pending(self):
+        """The restart or shutdown asked for and not yet failed or expired, or None."""
+        return self._current()
+
     def _why_busy(self):
         pending = self._current()
         if pending is not None:
@@ -102,9 +106,6 @@ class Power:
         if argv is None:
             raise PowerError(501, "not_supported", "This computer has no shutdown, reboot or "
                              "poweroff command that SimpleAdmin knows.")
-        busy = self._busy()
-        if busy:
-            raise PowerError(409, "busy", busy)
         self._current()  # an expired request is cleared (and said) first
         with self._lock:
             if self._pending is not None:
@@ -113,6 +114,17 @@ class Power:
             self._pending = action
             self._asked = self._clock()
             self._until = self._asked + POWER_DELAY_S + POWER_TIMEOUT_S + POWER_GRACE_S
+        # Claimed first, then the updates asked (they do the same the other way round): of a
+        # restart and an install asked for at once, at least one sees the other. Not under
+        # the lock, so the two locks are never held together.
+        try:
+            busy = self._busy()
+        except BaseException:
+            self._clear(action)
+            raise
+        if busy:
+            self._clear(action)
+            raise PowerError(409, "busy", busy)
         # Not a daemon: SimpleAdmin stopping in this second (Stop, the idle timeout) waits for
         # it, so an accepted request always runs.
         try:

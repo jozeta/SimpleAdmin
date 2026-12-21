@@ -70,6 +70,15 @@ made while the user was away; they are marked so they can be checked.
   Security updates are marked where the tool says so in its listing (apt's `-security` suites,
   Software Update titles); dnf and zypper don't, without another call (later).
 
+- Updates step 2 (built), my calls changed from the plan above: the output is followed by
+  polling `GET /api/updates/job?since=N&auto=1` every second rather than over `WS /ws/updates`
+  (simpler, a page that comes back picks it up the same way, and it isn't activity); the job
+  writes to a file already removed from its folder instead of a pipe, so the install survives
+  SimpleAdmin stopping; no cancel and no time limit; a check asked for during an install
+  doesn't start (one starts by itself when the install ends); apt keeps changed configuration
+  files (`--force-confdef --force-confold`). `softwareupdate` runs without `--agree-to-license`
+  or `-R`: an update that needs either says so in its output (a later step could add them).
+
 ## Order
 
 Power first (small, its own branch), then Updates (parsers with fixture outputs, the check, the

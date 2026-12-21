@@ -564,7 +564,8 @@ export function mountLogs(page, { params } = {}) {
     const ask = { ...q };
     for (const k of ["since", "until", "last"]) delete ask[k];
     asked = ask;
-    result = { entries: [], notes: [], source: q.source, kind: null, followed: { from: Date.now() / 1000, to: null } };
+    // from: when the server has started following (its "start"); entries before it aren't followed
+    result = { entries: [], notes: [], source: q.source, kind: null, followed: { from: null, to: null } };
     following = { socket: null, paused: false, held: [], dropped: 0, started: false };
     const mine = following;
     mine.socket = logsApi.follow(ask, (frame) => onFollow(mine, frame), (event) => {
@@ -581,6 +582,7 @@ export function mountLogs(page, { params } = {}) {
     if (following !== mine) return;
     if (frame.type === "start") {
       mine.started = true;
+      result.followed.from = Date.now() / 1000;
       result.notes = Array.isArray(frame.notes) ? frame.notes : [];
       if (frame.source === "system") {
         systemKind = frame.kind || null;
@@ -638,7 +640,7 @@ export function mountLogs(page, { params } = {}) {
     const shown = result.entries.length;
     const parts = [following.paused
       ? `Paused · ${following.held.length === 1 ? "1 new entry" : `${following.held.length} new entries`} waiting`
-      : `Following new entries since ${stamp(result.followed.from, utc)}`];
+      : following.started ? `Following new entries since ${stamp(result.followed.from, utc)}` : "Starting to follow…"];
     if (following.dropped) parts.push(`${following.dropped} left out: more came than the page can show`);
     followText.textContent = parts.join(" · ");
     summary.textContent = `${shown === 1 ? "1 entry" : `${shown} entries`}, newest first${shown >= FOLLOW_KEEP ? ` (the newest ${FOLLOW_KEEP} kept)` : ""}`;
@@ -659,7 +661,10 @@ export function mountLogs(page, { params } = {}) {
         kept.entries = held.slice(-FOLLOW_KEEP).reverse().concat(kept.entries).slice(0, FOLLOW_KEEP);
       }
     }
-    if (result && result.followed) result.followed.to = Date.now() / 1000;
+    if (result && result.followed) {
+      result.followed.to = Date.now() / 1000;
+      if (result.followed.from === null) result.followed.from = result.followed.to;  // never started
+    }
     followBar.hidden = true;
     followBtn.hidden = false;
     if (why) toast(why, { type: "bad" });
@@ -714,7 +719,9 @@ export function mountLogs(page, { params } = {}) {
       summary.textContent = `${entries.length === 1 ? "1 entry" : `${entries.length} entries`}, newest first · followed ${stamp(from, utc)}–${stamp(to, utc)}`;
     }
     if (!entries.length) {
-      listHost.replaceChildren(h("section", { class: "lg-card" }, [state(following
+      listHost.replaceChildren(h("section", { class: "lg-card" }, [state(following && !following.started
+        ? { kind: "loading", title: "Starting to follow…" }
+        : following
         ? { kind: "empty", iconName: "activity", title: "Waiting for new entries", text: "New entries that match appear here as they come, newest on top." }
         : { kind: "empty", iconName: "search", title: "No new entries came", text: "Nothing matching was written while following. Search to see older entries." })]));
       return;

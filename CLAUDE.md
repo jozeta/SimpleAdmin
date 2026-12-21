@@ -19,7 +19,9 @@ Status: on the Python server (macOS and Linux), the dashboard (0.2), Files with 
 Processes (0.3), the Terminal (0.4), Services and Logs step 1 (search) (0.5) are built, and Users
 and Security ahead of schedule (0.7), and Logs steps 2 (overview, ready-made searches, files in /var/log) and 3
 (follow over `WS /ws/logs`, the search in the page address), per
-`docs/superpowers/specs/2026-12-21-logs-design.md`. 0.6 (updates and power) is next. The Windows server is built separately (unmerged branch) and
+`docs/superpowers/specs/2026-12-21-logs-design.md`, and 0.6 (Power, and Updates: listing and
+installing, per `docs/superpowers/specs/2026-12-21-updates-and-power-design.md`). 1.0 polish is
+next. The Windows server is built separately (unmerged branch) and
 gets each section's Windows backend in turn. Milestones: 0.2 foundation and
 dashboard → 0.3 files and processes → 0.4 terminal → 0.5 services and logs → 0.6 updates and power →
 1.0 polish.
@@ -64,7 +66,9 @@ src/py/NN-*.py     macOS/Linux backend, in numbered parts joined in order by bui
                    editor, every change through a checked folder descriptor; 54-processes: the
                    process list, ending and starting, never through a shell; 55-updates:
                    the waiting updates per package tool, checked in the background only when
-                   asked (POST /api/updates/check); 56-terminal: the
+                   asked (POST /api/updates/check), and installed as one job at a time whose
+                   output goes to an unlinked file, so it survives the page and SimpleAdmin;
+                   56-terminal: the
                    shell in a pseudo-terminal for WS /ws/terminal; 57-power: restart and shut
                    down, run a second after the answer; 58-services: systemd units
                    and launchd jobs, ids checked against the listing before any tool runs;
