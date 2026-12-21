@@ -134,7 +134,7 @@ terminals, log file) once it is merged.
 | `LOG_FILE` | `""` | Also write the console log (start, refused connections, actions and who did them) to this file, with date and time; empty = console only. Never written through a link, and kept readable by its owner only |
 | `ALLOWED_NETWORKS` | `["private"]` | Who may connect: `private` means this machine and private LAN addresses; or list CIDRs |
 | `SHELL` | `""` | The terminal's shell; empty means your login shell, or PowerShell on Windows |
-| `FEATURES` | all on | One switch per menu section (`dashboard`, `files`, `editor`, `processes`, `terminal`, `services`, `logs`, `users`, `security`, `updates`, `power`). `False` removes the section from the menu and switches off everything behind it |
+| `FEATURES` | all on | One switch per menu section (`dashboard`, `files`, `editor`, `processes`, `terminal`, `services`, `logs`, `users`, `security`, `updates`, `power`). `False` removes the section from the menu and switches off everything behind it (`logs` also covers reading files in `/var/log`, whatever `files` is set to) |
 | `EXTRA_HOSTS` | `[]` | Extra host names or IP addresses it answers to and puts in its certificate, such as a router DNS name (`server.home.arpa`) or a Tailscale name. Exact names only: no wildcards, ports or `https://`. List only names you control. macOS and Linux for now; Windows follows. |
 | `STATE_DIR` | `~/.simpleadmin` or `%LOCALAPPDATA%\SimpleAdmin` | Where the generated certificate is kept, and on Linux the expiry each locked account had before (`account-locks.json`) |
 

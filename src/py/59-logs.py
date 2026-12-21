@@ -53,6 +53,8 @@ LOG_FILES_ROOT = "/var/log"
 LOG_FILES_MAX = 500       # files listed at most
 LOG_FILES_DEPTH = 2       # folders below LOG_FILES_ROOT that are listed
 LOG_GZ_MAX_BYTES = 256 * 1024 * 1024  # text read at most from one .gz file
+LOG_LINE_MAX = 64 * 1024  # bytes of one line kept when reading files (the rest is skipped)
+_GZ_WINDOW_BYTES = 32 * 1024 * 1024  # lines of a .gz pass kept at most
 LOG_UNTIMED_TEXT = ("Lines without a time are shown in file order and the time range doesn't "
                     "apply to them.")
 LOG_GZ_CUT_TEXT = ("Only the first 256 MB of this compressed file were read: newer lines in it "
@@ -727,15 +729,19 @@ def _lines_backwards(path, block=65536, below=None):
         pos = f.tell()
         if below is not None:
             pos = _line_end(f, min(below, pos) - 1) if below > 0 else 0
-        tail = b""
+        # The line not yet ended (read backwards, its start not reached) is kept to its first
+        # LOG_LINE_MAX bytes, its true length counted apart: a huge line costs time in
+        # proportion to its size, and bounded memory.
+        tail, tail_len = b"", 0
         while pos > 0:
             step = min(block, pos)
             pos -= step
             f.seek(pos)
             chunk = f.read(step) + tail
             lines = chunk.split(b"\n")
-            tail = lines[0]
-            at = pos + len(tail) + 1
+            tail_len = len(lines[0]) if len(lines) > 1 else step + tail_len
+            tail = lines[0][:LOG_LINE_MAX]
+            at = pos + tail_len + 1
             starts = []
             for part in lines[1:]:
                 starts.append((at, part))
@@ -1127,22 +1133,46 @@ class Logs:
             window = collections.deque(maxlen=self._window_lines)
             f.seek(0)
             read = 0
+            # A time-up in a pass has given nothing of it yet: the next page goes on from where
+            # the last pass ended (the file's end on the first pass: that page is then stuck,
+            # not short).
+            late = LogsTimeUp(reached=reached, before=below if below != math.inf else sys.maxsize)
+            kept = 0  # bytes in the window
             with gzip.GzipFile(fileobj=f, mode="rb") as text:
-                for number, raw in enumerate(text):
+                number = -1
+                while True:
+                    # At most LOG_LINE_MAX bytes of a line are kept; the rest is read in pieces
+                    # of that size and skipped, counted against the cap and the deadline.
+                    raw = text.readline(LOG_LINE_MAX)
+                    if not raw:
+                        break
+                    number += 1
+                    read += len(raw)
+                    rest = raw
+                    while not rest.endswith(b"\n") and read <= LOG_GZ_MAX_BYTES:
+                        rest = text.readline(LOG_LINE_MAX)
+                        if not rest:
+                            break
+                        read += len(rest)
+                        if self._late(deadline, stop):
+                            raise late
                     if number >= below:
                         break
-                    read += len(raw)
                     if read > LOG_GZ_MAX_BYTES:
                         if LOG_GZ_CUT_TEXT not in notes:
                             notes.append(LOG_GZ_CUT_TEXT)
                         break
-                    if number % 4096 == 0 and (self._clock() > deadline
-                                               or (stop is not None and stop.is_set())):
-                        # nothing of this pass given yet: go on from where the last one ended
-                        # (the file's end on the first pass: that page is then stuck, not short)
-                        raise LogsTimeUp(reached=reached,
-                                         before=below if below != math.inf else sys.maxsize)
+                    if number % 4096 == 0 and self._late(deadline, stop):
+                        raise late
+                    # Only the start of a line is shown (LOG_MAX_MESSAGE): the window keeps that
+                    # much, and at most _GZ_WINDOW_BYTES in all.
+                    raw = raw[:LOG_MAX_MESSAGE + 1024]
+                    if len(window) == window.maxlen:
+                        kept -= len(window[0][1])
                     window.append((number, raw))
+                    kept += len(raw)
+                    while kept > _GZ_WINDOW_BYTES:
+                        kept -= len(window.popleft()[1])
             if not window:
                 return
             for number, raw in reversed(window):
@@ -1158,6 +1188,9 @@ class Logs:
                         return
                 yield e
             below = window[0][0]
+
+    def _late(self, deadline, stop):
+        return self._clock() > deadline or (stop is not None and stop.is_set())
 
     def _acquire(self, slots, stop):
         """A slot within slot_wait: True, False (none came free) or None (stopped first). A

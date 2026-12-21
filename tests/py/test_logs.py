@@ -1130,3 +1130,39 @@ class LogFileTests(unittest.TestCase):
         with self.assertRaises(sa.LogsError) as cm:
             self.logs().search(query(source="file", file="bin.log.gz"))
         self.assertEqual(cm.exception.status, 415)
+
+    def peak(self, fn):
+        import tracemalloc
+        tracemalloc.start()
+        try:
+            started = time.monotonic()
+            out = fn()
+            return out, tracemalloc.get_traced_memory()[1], time.monotonic() - started
+        finally:
+            tracemalloc.stop()
+
+    def test_a_huge_line_in_a_gz_file_is_read_in_bounded_pieces(self):
+        path = os.path.join(self.root, "bomb.log.gz")
+        with gzip.open(path, "wb") as f:
+            f.write(b"first failed\n")
+            for _ in range(40):
+                f.write(b"a" * (1024 * 1024))  # one 40 MB line
+            f.write(b"\nlast failed\n")
+        page, peak, took = self.peak(lambda: self.logs().search(
+            query(source="file", file="bomb.log.gz", levels="critical,error,warning,info")))
+        self.assertLess(peak, 16 * 1024 * 1024)
+        msgs = [e["message"] for e in page["entries"]]
+        self.assertEqual((msgs[0], msgs[-1]), ("last failed", "first failed"))
+        self.assertLessEqual(len(msgs[1]), sa.LOG_MAX_MESSAGE + 10)
+
+    def test_a_huge_line_in_a_plain_file_is_read_in_linear_time_and_bounded_memory(self):
+        path = os.path.join(self.root, "long.log")
+        with open(path, "wb") as f:
+            f.write(b"first failed\n" + b"b" * (24 * 1024 * 1024) + b"\nlast failed\n")
+        page, peak, took = self.peak(lambda: self.logs().search(
+            query(source="file", file="long.log", levels="critical,error,warning,info")))
+        self.assertLess(peak, 8 * 1024 * 1024)
+        self.assertLess(took, 3)
+        got = [(e["id"], e["message"][:5]) for e in page["entries"]]
+        self.assertEqual(got, [(f"f:{13 + 24 * 1024 * 1024 + 1}", "last "),
+                               ("f:13", "bbbbb"), ("f:0", "first")])
