@@ -313,11 +313,12 @@ export function mountProcesses(page, { canStart = true } = {}) {
         liveDetails = null;
         return;
       }
+      // A refresh can miss a process for a moment (a read that failed): it comes back next time.
       const now = data.processes.find((q) => q.pid === p.pid && q.start === p.start);
-      if (now) return void show(now);
-      endedNote.hidden = false;
+      if (now) show(now);
+      endedNote.hidden = Boolean(now);
       const end = dialog.querySelector(".sa-proc-end");
-      if (end) end.disabled = true;
+      if (end) end.disabled = !now;
     };
     closeBtn.addEventListener("click", () => close(dialog));
     dialog.querySelector(".sa-proc-end").addEventListener("click", () => close(dialog), { capture: true });

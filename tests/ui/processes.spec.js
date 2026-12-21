@@ -204,3 +204,21 @@ test("the details dialog keeps CPU and memory up to date, and says when the proc
   await expect(dialog.getByText("This process has ended.")).toBeVisible({ timeout: 6000 });
   await expect(dialog.getByRole("button", { name: /End/ })).toBeDisabled();
 });
+
+test("a refresh that misses the process once doesn't leave the dialog saying it ended", async ({ page, server }) => {
+  let round = 0;
+  const proc = { pid: 4343, ppid: 1, name: "flicker", user: ME, cpu_pct: 3, mem: 1e6, command: "/opt/flicker", start: "88" };
+  await page.route("**/api/processes*", (route) => {
+    round += 1;
+    const processes = round === 2 ? [] : [{ ...proc, cpu_pct: round }];
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ me: ME, elevated: false, total_mem: 8e9, processes }) });
+  });
+  await login(page, server);
+  await page.getByRole("link", { name: "Processes" }).first().click();
+  await page.getByRole("button", { name: "Details of flicker, PID 4343" }).click();
+  const dialog = page.getByRole("dialog", { name: "flicker" });
+  await expect(dialog.getByText("This process has ended.")).toBeVisible({ timeout: 6000 });
+  await expect(dialog.locator(".sa-proc-tile-value").first()).toHaveText("3.0 %", { timeout: 6000 });
+  await expect(dialog.getByText("This process has ended.")).toBeHidden();
+  await expect(dialog.getByRole("button", { name: /End/ })).toBeEnabled();
+});
