@@ -84,6 +84,20 @@ class ContractCase(unittest.TestCase):
         return running, client
 
 
+def _exits_while_polled(running, client, path, for_s=8):
+    """True if the server idled out while path was asked for every 0.5 s (polling never
+    stops before it exits or for_s is over, so an exit can't come after the polling)."""
+    deadline = time.monotonic() + for_s
+    while time.monotonic() < deadline:
+        if running.wait_exit(0.5) is not None:
+            return True
+        try:
+            client.get(path)
+        except OSError:
+            return running.wait_exit(2) is not None
+    return False
+
+
 class LoginTests(ContractCase):
     def test_login_ok_sets_cookie_flags(self):
         running = self.start()
@@ -607,14 +621,9 @@ class ProcessesTests(ContractCase):
         self.assertEqual((resp.status, resp.json()["error"]), (403, "feature_off"))
 
     def test_the_automatic_refresh_is_not_activity(self):  # SLOW (about 4 s)
-        running, client = self.logged_in(IDLE_TIMEOUT_MINUTES=0.04)
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline and running.wait_exit(0.5) is None:
-            try:
-                client.get("/api/processes?auto=1")
-            except OSError:
-                break
-        self.assertIsNotNone(running.wait_exit(5), "an automatic refresh kept the server up")
+        running, client = self.logged_in(IDLE_TIMEOUT_MINUTES=0.04)  # 2.4 s
+        self.assertTrue(_exits_while_polled(running, client, "/api/processes?auto=1"),
+                        "an automatic refresh kept the server up")
 
 
 @unittest.skipIf(KIND == "ps", "Windows security checks follow the Windows server (CLAUDE.md)")
@@ -635,6 +644,11 @@ class SecurityTests(ContractCase):
             self.assertIn(check["state"], self.STATES, check)
             self.assertIsInstance(check["how"], str)
         self.assertIs(client.get("/api/system").json()["features"]["security"], True)
+        if KIND == "py":  # the Windows server gets updates with the Windows backend
+            # never checked here (nothing starts a check but POST /api/updates/check)
+            self.assertEqual(body["updates"], {"checking": False, "checked_at": None})
+            item = next(c for c in body["checks"] if c["id"] == "updates")
+            self.assertEqual(item["state"], "unknown")
 
     def test_security_reflects_the_settings(self):
         _, client = self.logged_in(PASSWORD="")
@@ -1177,6 +1191,39 @@ class TerminalTests(ContractCase):
         self.assertEqual(client.post("/api/stop").status, 202)
         self.assertIsNotNone(running.wait_exit(8), "server still running after /api/stop")
         self.assertTrue(self.gone_within(f"sleep {marker}", 1), "the shell outlived SimpleAdmin")
+
+
+@unittest.skipIf(KIND == "ps", "Windows updates follow the Windows server (CLAUDE.md)")
+class UpdatesTests(ContractCase):
+    """Never starts a check: that would run the real package tools."""
+
+    def test_status_before_any_check(self):
+        _, client = self.logged_in()
+        resp = client.get("/api/updates")
+        self.assertEqual(resp.status, 200)
+        body = resp.json()
+        self.assertEqual(set(body), {"checking", "checked_at", "elevated", "sources",
+                                     "restart_needed"})
+        self.assertEqual((body["checking"], body["checked_at"], body["sources"]),
+                         (False, None, []))
+        self.assertIs(body["elevated"], False)
+
+    def test_the_pages_polling_is_not_activity(self):  # SLOW (about 4 s)
+        for path in ("/api/updates?auto=1", "/api/security?auto=1"):
+            running, client = self.logged_in(IDLE_TIMEOUT_MINUTES=0.04)  # 2.4 s
+            self.assertTrue(_exits_while_polled(running, client, path), f"{path} kept it up")
+
+    def test_refusals(self):
+        self.assertEqual(self.start().client().get("/api/updates").status, 401)
+        _, client = self.logged_in(FEATURES={"updates": False})
+        self.assertEqual(client.get("/api/updates").json()["error"], "feature_off")
+        self.assertEqual(client.post("/api/updates/check", {}).status, 403)
+        checks = client.get("/api/security").json()
+        self.assertNotIn("updates", checks)
+        self.assertNotIn("updates", [c["id"] for c in checks["checks"]])
+        _, client = self.logged_in()
+        self.assertEqual(client.post("/api/updates", {}).status, 405)
+        self.assertEqual(client.get("/api/updates/check").status, 405)
 
 
 @unittest.skipIf(KIND == "ps", "Windows power follows the Windows server (CLAUDE.md)")

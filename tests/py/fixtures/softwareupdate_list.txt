@@ -1,0 +1,8 @@
+Software Update Tool
+
+Finding available software
+Software Update found the following new or updated software:
+* Label: Command Line Tools for Xcode 27.3-27.3
+	Title: Command Line Tools for Xcode 27.3, Version: 27.3, Size: 525423KiB, Recommended: YES, 
+* Label: macOS 27.3-26C62
+	Title: macOS 27.3, Version: 27.3, Size: 6294149KiB, Recommended: YES, Action: restart, 

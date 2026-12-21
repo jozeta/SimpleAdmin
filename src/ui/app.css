@@ -189,6 +189,19 @@ body { min-height: 100dvh; }
                 padding: var(--lg-space-xs) var(--lg-space-xs) 0; }
 .sa-page-title { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.02em; }
 .sa-later { padding: var(--lg-space-xl) var(--lg-space-m); }
+/* Updates: one card per package tool */
+.sa-upd-summary { margin: 0 0 var(--lg-space-s); color: var(--lg-text-muted, inherit); }
+.sa-upd-host { display: grid; gap: var(--lg-space-m); }
+.sa-upd-card { display: flex; flex-direction: column; gap: var(--lg-space-s); padding: var(--lg-space-l); min-width: 0; }
+.sa-upd-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--lg-space-xs) var(--lg-space-m); }
+.sa-upd-title { margin: 0; font-size: var(--lg-text-l, 1.25rem); }
+.sa-upd-card p { margin: 0; }
+.sa-upd-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.sa-upd-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--lg-space-s); padding: var(--lg-space-xs) 0; border-top: 1px solid var(--lg-border, rgba(127,127,127,.2)); min-width: 0; }
+.sa-upd-name { font-weight: 600; overflow-wrap: anywhere; }
+.sa-upd-version { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.sa-upd-badges { display: inline-flex; gap: var(--lg-space-xs); margin-left: auto; }
+.sa-upd-card > .lg-btn { align-self: flex-start; min-height: 44px; }
 /* Power: a note, then one card per action */
 .sa-power-host { display: grid; gap: var(--lg-space-m); }
 .sa-power-cards { display: grid; gap: var(--lg-space-m); grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }

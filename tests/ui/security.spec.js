@@ -96,3 +96,28 @@ test("every icon on the page has an image", async ({ page, server }) => {
     els.filter((e) => !getComputedStyle(e).getPropertyValue("--sa-icon").trim()).map((e) => e.className));
   expect(missing).toEqual([]);
 });
+
+test("the Updates item: a first look asks for a check and follows it to the end", async ({ page, server }) => {
+  const item = { id: "updates", title: "Updates", how: "", state: "unknown" };
+  let checked = false;
+  let checks = 0;
+  await page.route(/\/api\/security(\?.*)?$/, (route) => route.fulfill({ json: {
+    checked_at: 1700000000,
+    checks: [checked
+      ? { ...item, state: "attention", detail: "3 updates are waiting (1 for security).", how: "See them, and install them, on the Updates page." }
+      : { ...item, detail: checks ? "Checking for updates… this can take a minute." : "Updates haven't been checked yet." }],
+    updates: { checking: checks > 0 && !checked, checked_at: checked ? 1700000000 : null },
+  } }));
+  await page.route("**/api/updates/check", (route) => {
+    checks += 1;
+    setTimeout(() => { checked = true; }, 500);
+    return route.fulfill({ status: 202, json: { checking: true, checked_at: null, elevated: false, sources: [], restart_needed: false } });
+  });
+  await open(page, server);
+  const card = page.locator('[data-check="updates"]');
+  await expect(card.getByText("3 updates are waiting (1 for security).")).toBeVisible({ timeout: 15_000 });
+  await expect(card.getByText("Needs attention")).toBeVisible();
+  expect(checks).toBe(1);
+  await page.getByRole("button", { name: "Check again" }).click();
+  await expect.poll(() => checks).toBe(2);
+});

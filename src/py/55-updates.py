@@ -1,0 +1,405 @@
+# Updates section, step 1: which updates are waiting, from each package tool on this computer
+# (docs/superpowers/specs/2026-12-21-updates-and-power-design.md). A check runs in the
+# background (softwareupdate asks Apple and can take a minute); the page reads the last result.
+# Tools run as argument lists, never through a shell.
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+UPDATES_LIST_TIMEOUT_S = 300  # softwareupdate -l and dnf check-update can be slow
+UPDATES_REFRESH_TIMEOUT_S = 300
+UPDATES_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+_BREWS = ("/opt/homebrew/bin/brew", "/usr/local/bin/brew", "/home/linuxbrew/.linuxbrew/bin/brew")
+
+
+class UpdatesError(Exception):
+    pass
+
+
+# ---- parsers: text in, updates out ---------------------------------------------------------
+
+_SU_LABEL = re.compile(r"^\s*\*\s*Label:\s*(.+?)\s*$")
+_SU_FIELD = re.compile(r"(\w[\w ]*?):\s*([^,]*)")
+
+
+def _update(uid, name, current, available, restart=False, security=False):
+    return {"id": uid, "name": name, "current": current, "available": available,
+            "restart": bool(restart), "security": bool(security)}
+
+
+def parse_softwareupdate(text):
+    """softwareupdate -l: '* Label: X' then a tab-indented 'Title: …, Version: …, …' line."""
+    out, label = [], None
+    for line in text.splitlines():
+        m = _SU_LABEL.match(line)
+        if m:
+            label = m.group(1)
+            continue
+        if label is not None and line.strip().startswith("Title:"):
+            fields = {k.strip(): v.strip() for k, v in _SU_FIELD.findall(line.strip())}
+            title = fields.get("Title") or label
+            out.append(_update(label, title, None, fields.get("Version") or None,
+                               restart=fields.get("Action", "").lower() in ("restart",
+                                                                           "shut down"),
+                               security=bool(re.search(r"security", title, re.I))))
+            label = None
+    return out
+
+
+def parse_brew_outdated(text):
+    """brew outdated --json=v2: formulae and casks. Pinned ones are left out (brew won't
+    upgrade them)."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise UpdatesError("brew outdated didn't answer with JSON.") from None
+    if not isinstance(data, dict):
+        raise UpdatesError("brew outdated didn't answer with JSON.")
+    out = []
+    for kind in ("formulae", "casks"):
+        items = data.get(kind)
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict) or item.get("pinned"):
+                continue
+            name = item.get("name")
+            if not isinstance(name, str) or not name:
+                continue
+            installed = item.get("installed_versions")
+            current = installed[-1] if isinstance(installed, list) and installed else None
+            available = item.get("current_version")
+            out.append(_update(name, name, current if isinstance(current, str) else None,
+                               available if isinstance(available, str) else None))
+    return out
+
+
+# apt list --upgradable:  name/suite,suite version arch [upgradable from: old]
+_APT = re.compile(r"^([a-z0-9][a-z0-9+.\-]*)/(\S+)\s+(\S+)\s+\S+\s+\[upgradable from:\s*([^\]]+)\]")
+
+
+def parse_apt(text):
+    out = []
+    for line in text.splitlines():
+        m = _APT.match(line.strip())
+        if m:
+            out.append(_update(m.group(1), m.group(1), m.group(4).strip(), m.group(3),
+                               security="-security" in m.group(2)))
+    return out
+
+
+# dnf check-update:  name.arch  version  repo
+_DNF = re.compile(r"^([A-Za-z0-9_+.\-]+)\.([A-Za-z0-9_]+)\s+(\S+)\s+(\S+)\s*$")
+
+
+_DNF_NAME_ONLY = re.compile(r"^[A-Za-z0-9_+.\-]+\.[A-Za-z0-9_]+\s*$")
+
+
+def parse_dnf(text):
+    """A name.arch too long for its column stands on a line of its own, its version and repo
+    on the next, indented line: the two are joined."""
+    out, seen = [], set()
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith("Obsoleting"):
+            break  # what follows lists obsoleted packages, not updates
+        if _DNF_NAME_ONLY.match(line) and i + 1 < len(lines) and lines[i + 1][:1].isspace():
+            line = line.rstrip() + " " + lines[i + 1].strip()
+        m = _DNF.match(line)
+        if m and m.group(1) not in seen:
+            seen.add(m.group(1))
+            out.append(_update(m.group(1), m.group(1), None, m.group(3)))
+    return out
+
+
+# pacman -Qu / checkupdates:  name old -> new  [ignored]
+_PACMAN = re.compile(r"^(\S+)\s+(\S+)\s+->\s+(\S+)")
+
+
+def parse_pacman(text):
+    out = []
+    for line in text.splitlines():
+        m = _PACMAN.match(line.strip())
+        if m and "[ignored]" not in line:
+            out.append(_update(m.group(1), m.group(1), m.group(2), m.group(3)))
+    return out
+
+
+def parse_zypper(text):
+    """zypper list-updates: a table 'S | Repository | Name | Current | Available | Arch'."""
+    out, header = [], None
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) < 5:
+            continue
+        if header is None:
+            # "Current Version" / "Available Version" (or just "Current", "Available")
+            lowered = [c.lower().split(" ")[0] for c in cells]
+            if "name" in lowered and "available" in lowered:
+                header = lowered
+            continue
+        row = dict(zip(header, cells))
+        name = row.get("name")
+        if name:
+            out.append(_update(name, name, row.get("current") or None,
+                               row.get("available") or None))
+    return out
+
+
+# ---- the tools -------------------------------------------------------------------------------
+
+def _first_line(*texts):
+    for text in texts:
+        for line in (text or "").splitlines():
+            line = line.strip()
+            if line and not line.upper().startswith("WARNING: APT DOES NOT HAVE A STABLE CLI"):
+                return line
+    return ""
+
+
+def update_sources(platform, elevated, which, home, owner=lambda path: os.stat(path).st_uid,
+                   uid=None):
+    """The sources on this computer: [{id, name, refresh, list, ok, parse, env, note}], in
+    the order they're checked. refresh runs first when not None (and its failure is noted, not
+    fatal); list's exit code must be in ok."""
+    env = {"LC_ALL": "C", "PATH": UPDATES_PATH}
+    out = []
+    if platform == "darwin":
+        if which("softwareupdate"):
+            out.append({"id": "softwareupdate", "name": "macOS (Software Update)",
+                        "refresh": None, "list": ["softwareupdate", "-l"], "ok": (0,),
+                        "parse": parse_softwareupdate, "env": env, "note": None})
+    else:
+        if which("apt-get") and which("apt"):
+            out.append({"id": "apt", "name": "APT packages",
+                        "refresh": ["apt-get", "update", "-q"] if elevated else None,
+                        "list": ["apt", "list", "--upgradable"], "ok": (0,),
+                        "parse": parse_apt, "env": env,
+                        "note": None if elevated else "The package lists weren't refreshed "
+                        "(that needs root): this is what apt knew at its last update."})
+        if which("dnf"):
+            out.append({"id": "dnf", "name": "DNF packages", "refresh": None,
+                        "list": ["dnf", "-q", "check-update"], "ok": (0, 100),
+                        "parse": parse_dnf, "env": env, "note": None})
+        if which("pacman"):
+            checkupdates = bool(which("checkupdates"))
+            # checkupdates: 2 is "no updates", 1 a failure; pacman -Qu: 1 is "nothing listed"
+            out.append({"id": "pacman", "name": "pacman packages", "refresh": None,
+                        "list": ["checkupdates"] if checkupdates else ["pacman", "-Qu"],
+                        "ok": (0, 2) if checkupdates else (0, 1), "parse": parse_pacman,
+                        "env": env,
+                        "note": None if checkupdates else "The package database wasn't "
+                        "refreshed: install pacman-contrib for checkupdates."})
+        if which("zypper"):
+            out.append({"id": "zypper", "name": "zypper packages", "refresh": None,
+                        "list": ["zypper", "--non-interactive", "--quiet", "list-updates"],
+                        # 100-104 and 106 are information (106: a repository was skipped);
+                        # 105 means a signal stopped it
+                        "ok": (0, 100, 101, 102, 103, 104, 106),
+                        "parse": parse_zypper, "env": env, "note": None})
+    brews = [path for path in _BREWS if which(path)]
+    me = os.geteuid() if uid is None else uid
+
+    def mine(path):
+        try:
+            return owner(path) == me
+        except OSError:
+            return False
+    # Running another user's brew would run their code (its Ruby) as this user: the first one
+    # this user owns, or none.
+    brew = next((path for path in brews if mine(path)), brews[0] if brews else None)
+    if brew:
+        note, skip = None, elevated
+        if elevated:
+            note = ("Homebrew refuses to run as root, so it isn't checked while SimpleAdmin "
+                    "runs as root.")
+        elif not mine(brew):
+            skip = True
+            note = ("Homebrew here belongs to another user, so it isn't checked: run "
+                    "SimpleAdmin as that user to see its updates.")
+        brew_env = {"LC_ALL": "C", "PATH": os.path.dirname(brew) + ":" + UPDATES_PATH,
+                    "HOME": home or "/", "HOMEBREW_NO_AUTO_UPDATE": "1",
+                    "HOMEBREW_NO_ENV_HINTS": "1", "HOMEBREW_NO_ANALYTICS": "1",
+                    "HOMEBREW_NO_COLOR": "1"}
+        out.append({"id": "brew", "name": "Homebrew", "skip": skip,
+                    "refresh": [brew, "update", "--quiet"],
+                    "list": [brew, "outdated", "--json=v2"], "ok": (0, 1),
+                    "parse": parse_brew_outdated, "env": brew_env, "note": note})
+    return out
+
+
+def _run_tool(argv, env, timeout):
+    done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                          errors="replace", env=env, timeout=timeout)
+    return done.returncode, done.stdout, done.stderr
+
+
+def _which(name):
+    if os.path.isabs(name):
+        return name if os.access(name, os.X_OK) else None
+    return shutil.which(name, path=UPDATES_PATH)
+
+
+def check_source(source, run):
+    """{id, name, updates, note, error} for one source; never raises."""
+    result = {"id": source["id"], "name": source["name"], "updates": [],
+              "note": source.get("note"), "error": None, "skipped": bool(source.get("skip"))}
+    if result["skipped"]:
+        return result
+    notes = [source["note"]] if source.get("note") else []
+    if source.get("refresh"):
+        # a refresh that fails, hangs or can't start is a note: the listing still runs
+        why = None
+        try:
+            code, out, err = run(source["refresh"], source["env"], UPDATES_REFRESH_TIMEOUT_S)
+            if code != 0:
+                why = _first_line(err, out) or "exit code %d" % code
+        except subprocess.TimeoutExpired:
+            why = "no answer within %d s" % UPDATES_REFRESH_TIMEOUT_S
+        except OSError as exc:
+            why = "%s couldn't be started: %s" % (os.path.basename(source["refresh"][0]),
+                                                  exc.strerror or exc)
+        if why:
+            notes.append("Refreshing the list failed (%s), so it may be out of date." % why)
+    try:
+        code, out, err = run(source["list"], source["env"], UPDATES_LIST_TIMEOUT_S)
+        if code not in source["ok"]:
+            raise UpdatesError(_first_line(err, out) or "%s ended with code %d"
+                               % (os.path.basename(source["list"][0]), code))
+        result["updates"] = source["parse"](out)
+    except subprocess.TimeoutExpired as exc:
+        result["error"] = "%s didn't answer within %d s." % (
+            os.path.basename(exc.cmd[0]) if exc.cmd else "The tool", exc.timeout)
+    except UpdatesError as exc:
+        result["error"] = str(exc)
+    except OSError as exc:
+        result["error"] = "%s couldn't be started: %s" % (
+            os.path.basename(source["list"][0]), exc.strerror or exc)
+    result["note"] = " ".join(notes) or None
+    return result
+
+
+class Updates:
+    """The waiting updates, checked in the background. elevated() -> bool. run, which,
+    platform, exists, home, clock and thread can be replaced in tests."""
+
+    def __init__(self, elevated, run=_run_tool, which=_which, platform=None,
+                 exists=os.path.exists, home=None, clock=time.time, thread=threading.Thread):
+        self._elevated = elevated
+        self._run = run
+        self._which = which
+        self._platform = platform or sys.platform
+        self._exists = exists
+        self._home = home if home is not None else os.path.expanduser("~")
+        self._clock = clock
+        self._thread = thread
+        self._lock = threading.Lock()
+        self._checking = False
+        self._checked_at = None
+        self._sources = None  # the last full check's results
+        self._partial = []    # results of the check under way, as they come
+
+    def state(self):
+        """The last result (checked_at None: never checked). Nothing starts a check but
+        check(): the pages ask for one when there has been none."""
+        with self._lock:
+            sources = self._sources if self._sources is not None else list(self._partial)
+            body = {"checking": self._checking, "checked_at": self._checked_at,
+                    "elevated": bool(self._elevated()), "sources": sources,
+                    "restart_needed": self._restart_needed()}
+        return body
+
+    def _restart_needed(self):
+        """Installed updates wait for a restart (Debian and Ubuntu say so in a file)."""
+        return self._platform != "darwin" and self._exists("/var/run/reboot-required")
+
+    def check(self):
+        """Starts a check unless one runs. Returns the state."""
+        with self._lock:
+            if self._checking:
+                start = False
+            else:
+                self._checking, self._partial, start = True, [], True
+        if start:
+            try:
+                t = self._thread(target=self._check, daemon=True, name="updates-check")
+                t.start()
+            except Exception:
+                with self._lock:
+                    self._checking = False
+                raise
+        return self.state()
+
+    def _check(self):
+        results = []
+        try:
+            sources = update_sources(self._platform, bool(self._elevated()), self._which,
+                                     self._home)
+            for source in sources:
+                result = check_source(source, self._run)
+                results.append(result)
+                with self._lock:
+                    self._partial = list(results)
+        finally:
+            with self._lock:
+                self._sources = results
+                self._checked_at = self._clock()
+                self._checking = False
+
+    def summary_check(self):
+        """The Security section's "Updates" item, from the last result."""
+        body = self.state()
+        title = "Updates"
+        if body["checked_at"] is None:
+            return {"id": "updates", "title": title, "state": "unknown", "how": "",
+                    "detail": "Checking for updates… this can take a minute."
+                    if body["checking"] else "Updates haven't been checked yet."}
+        sources = body["sources"]
+        skipped = [s for s in sources if s.get("skipped")]
+        sources = [s for s in sources if not s.get("skipped")]
+        checked = [s for s in sources if not s["error"]]
+        waiting = [u for s in checked for u in s["updates"]]
+        security = sum(1 for u in waiting if u["security"])
+        failed = [s for s in sources if s["error"]]
+        if not sources and skipped:
+            return {"id": "updates", "title": title, "state": "unknown", "how": "",
+                    "detail": " ".join(s["note"] or "%s wasn't checked." % s["name"]
+                                       for s in skipped)}
+        if not sources:
+            return {"id": "updates", "title": title, "state": "unknown", "how": "",
+                    "detail": "No update tool SimpleAdmin knows was found."}
+        if not checked:
+            return {"id": "updates", "title": title, "state": "unknown", "how": "",
+                    "detail": "The update tools couldn't be asked: %s" % failed[0]["error"]}
+        parts = []
+        if waiting:
+            parts.append("%d update%s waiting%s." % (
+                len(waiting), "s are" if len(waiting) != 1 else " is",
+                " (%d for security)" % security if security else ""))
+            restarts = sum(1 for u in waiting if u["restart"])
+            if restarts:
+                parts.append("%d of them restart%s the computer." % (
+                    restarts, "s" if restarts == 1 else ""))
+        else:
+            parts.append("No updates are waiting in what was checked." if skipped
+                         else "No updates are waiting.")
+        if body["restart_needed"]:
+            parts.append("A restart is needed to finish installing updates.")
+        if failed:
+            parts.append("%s couldn't be checked." % ", ".join(s["name"] for s in failed))
+        # Skipped for a fixed reason (root, or another account's Homebrew) that this run can't
+        # clear: said, not a failure, so it doesn't lower the state.
+        for s in skipped:
+            parts.append("%s wasn't checked: %s" % (s["name"], s["note"] or "it was skipped."))
+        attention = bool(waiting) or body["restart_needed"]
+        how = ""
+        if waiting:
+            how = "See them, and install them, on the Updates page."
+        elif body["restart_needed"]:
+            how = "Restart this computer (Power) when it suits."
+        return {"id": "updates", "title": title, "how": how,
+                "state": "attention" if attention else ("unknown" if failed else "ok"),
+                "detail": " ".join(parts)}

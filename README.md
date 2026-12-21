@@ -165,6 +165,12 @@ terminals, log file) once it is merged.
   numbers. Very busy logs (Info on macOS can be millions of entries an hour) are counted from
   the newest back for at most 20 seconds or 200 000 entries; the rest of the range is marked
   **Not counted**.
+- **See which updates are waiting:** open **Updates**. SimpleAdmin asks each package tool it
+  finds (apt, dnf, pacman, zypper, Apple's Software Update and Homebrew) and lists what each
+  has waiting, with the installed and the new version, security updates and updates that
+  restart the computer marked. The first check starts by itself; **Check again** asks again.
+  Run as root, apt refreshes its lists first; Homebrew is only checked when SimpleAdmin runs as
+  your own user. The **Security** page shows the same result as its **Updates** item.
 - **Restart or shut down the computer:** open **Power** (SimpleAdmin must run as root, with
   `sudo`). Each action asks first and names the computer, so the right machine goes down. The page
   shows the command it runs (`systemctl reboot` / `poweroff`, or `shutdown -r` / `-h now`). It

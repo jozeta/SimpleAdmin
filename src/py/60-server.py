@@ -51,6 +51,7 @@ FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard",
                  "/api/security": "security", "/ws/terminal": "terminal", "/ws/logs": "logs",
                  "/api/power": "power"}
 WS_PATHS = ("/ws/stats", "/ws/terminal", "/ws/logs")
+AUTO_REFRESH_PATHS = ("/api/processes", "/api/updates", "/api/security")  # ?auto=1: not activity
 TERMINAL_SEND_TIMEOUT_S = 30.0  # a slow phone link may take a while to take a burst of output
 TERMINAL_GRACE_S = 2.0          # SIGHUP, then SIGKILL after this long
 TERMINAL_CUT_S = 1.0            # logout or stop: a terminal socket still open after this is cut
@@ -146,6 +147,8 @@ def feature_for(path):
         return "services"
     if path == "/api/logs" or path.startswith("/api/logs/"):
         return "logs"
+    if path == "/api/updates" or path.startswith("/api/updates/"):
+        return "updates"
     return FEATURE_PATHS.get(path)
 
 
@@ -753,6 +756,8 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", "/api/services"): self._api_services,
             ("GET", "/api/services/info"): self._api_services_info,
             ("POST", "/api/services/action"): self._api_services_action,
+            ("GET", "/api/updates"): self._api_updates,
+            ("POST", "/api/updates/check"): self._api_updates_check,
             ("GET", "/api/power"): self._api_power,
             ("POST", "/api/power"): self._api_power_request,
             ("GET", "/api/logs"): self._api_logs,
@@ -793,9 +798,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if feature_for(path) == "users" and not self._users_gate(method, path):
             return
-        # Only requests that pass every check count as activity, and not the Processes page's
-        # own refresh (auto=1): an open page must not keep an idle server running.
-        if not (path == "/api/processes" and self._query().get("auto") == "1"):
+        # Only requests that pass every check count as activity, and not a page's own refresh
+        # (auto=1 on these): an open page must not keep an idle server running.
+        if not (path in AUTO_REFRESH_PATHS and self._query().get("auto") == "1"):
             self._activity()
         handler(token)
 
@@ -885,7 +890,20 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, self._stats())
 
     def _api_security(self, token):
-        self._json(200, self.server.security.get())
+        body = dict(self.server.security.get())
+        if self.server.settings.features.get("updates", True):
+            # fresh on every look: the checks are cached, the updates check runs on its own
+            updates = self.server.updates.state()
+            body["checks"] = list(body["checks"]) + [self.server.updates.summary_check()]
+            body["updates"] = {"checking": updates["checking"],
+                               "checked_at": updates["checked_at"]}
+        self._json(200, body)
+
+    def _api_updates(self, token):
+        self._json(200, self.server.updates.state())
+
+    def _api_updates_check(self, token):
+        self._json(202, self.server.updates.check())
 
     # ---- files (52-files.py does the work; these turn requests into calls)
 
@@ -1602,6 +1620,7 @@ class Server(ThreadingHTTPServer):
         self.files = FileArea(settings.file_root)
         self.processes = Processes(elevated=self.is_elevated)
         self.services = Services(elevated=self.is_elevated)
+        self.updates = Updates(elevated=self.is_elevated)
         self.power = Power(elevated=self.is_elevated)
         self._real_paths = {}  # program path -> resolved path, for files_path()
         self.logs = Logs(elevated=self.is_elevated)

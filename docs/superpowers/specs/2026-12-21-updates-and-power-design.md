@@ -56,6 +56,20 @@ made while the user was away; they are marked so they can be checked.
   **Install selected** / **Install all** behind a confirmation, and the live output below with the
   job's state; **Check again** at the top with when it last checked.
 
+## Built so far
+
+- Power (built): as above, plus a request that stays pending until its command fails or about
+  10 minutes after it ran (a deadline checked when asked, not a timer), BusyBox's
+  `reboot`/`poweroff` when there's no `shutdown`, and `501 not_supported` when there's neither.
+- Updates step 1 (built), my calls changed from the plan above: `GET /api/updates` never starts
+  a check (a look at the page or at Security must not run `brew update` or ask Apple by
+  itself, and the tests must never run the real tools); the pages ask for one with
+  `POST /api/updates/check` when `checked_at` is null. The Security section gets an `updates`
+  item from the same result (asked for by the user on 2026-12-21). `restart_needed` means
+  installed updates wait for a restart; an update that will restart has `restart: true`.
+  Security updates are marked where the tool says so in its listing (apt's `-security` suites,
+  Software Update titles); dnf and zypper don't, without another call (later).
+
 ## Order
 
 Power first (small, its own branch), then Updates (parsers with fixture outputs, the check, the

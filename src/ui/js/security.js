@@ -1,7 +1,7 @@
 // The Security section: a read-only list of checks (GET /api/security, docs/api.md "Security
 // checks"). Checks that need attention come first; each shows its state as an icon and a word,
 // what was found, and how to change it. Every value from the server is rendered with textContent.
-import { securityApi } from "./api.js";
+import { securityApi, updatesApi } from "./api.js";
 import { h, icon, state } from "./dom.js";
 
 const STATES = {
@@ -17,11 +17,18 @@ function describe(err) {
   return (err && err.message) || "Something went wrong. Try again.";
 }
 
+const POLL_MS = 3000;  // while the updates check runs
+
 export function mountSecurity(page) {
   let destroyed = false;
   let busy = false;
+  let timer = null;
+  let askUpdates = true;  // the first look asks only when there has been no check
   const again = h("button", { class: "lg-btn", attrs: { type: "button" } }, [icon("refresh"), h("span", { text: "Check again" })]);
-  again.addEventListener("click", () => load());
+  again.addEventListener("click", () => {
+    askUpdates = "again";
+    load();
+  });
   const summary = h("p", { class: "sa-sec-summary", attrs: { "aria-live": "polite" } });
   const listHost = h("div");
   page.classList.add("sa-security-page");
@@ -32,15 +39,19 @@ export function mountSecurity(page) {
     listHost,
   );
 
-  async function load() {
+  // quiet: a look again while the updates check runs, without the loading state
+  async function load(quiet = false) {
     if (busy) return;
+    clearTimeout(timer);
     busy = true;
     again.disabled = true;
-    summary.textContent = "";
-    listHost.replaceChildren(state({ kind: "loading", title: "Checking…" }));
+    if (!quiet) {
+      summary.textContent = "";
+      listHost.replaceChildren(state({ kind: "loading", title: "Checking…" }));
+    }
     let body;
     try {
-      body = await securityApi.checks();
+      body = await securityApi.checks(quiet);
     } catch (err) {
       if (destroyed) return;
       const retry = h("button", { class: "lg-btn", text: "Try again", attrs: { type: "button" } });
@@ -53,6 +64,23 @@ export function mountSecurity(page) {
     }
     if (destroyed) return;
     render(body);
+    followUpdates(body.updates);
+  }
+
+  // The Updates item comes from a check that runs on its own: ask for one when there has been
+  // none, and look again until it ends.
+  async function followUpdates(updates) {
+    if (!updates || destroyed) return;
+    const ask = askUpdates === "again" || (askUpdates && updates.checked_at === null);
+    if (ask && !updates.checking) {
+      askUpdates = false;
+      try {
+        updates = await updatesApi.check();
+      } catch {
+        return;  // the item keeps saying it hasn't been checked
+      }
+    }
+    if (updates.checking && !destroyed) timer = setTimeout(() => load(true), POLL_MS);
   }
 
   function render(body) {
@@ -91,6 +119,7 @@ export function mountSecurity(page) {
   return {
     destroy() {
       destroyed = true;
+      clearTimeout(timer);
     },
   };
 }
