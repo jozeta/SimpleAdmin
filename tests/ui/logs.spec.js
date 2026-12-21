@@ -118,13 +118,14 @@ test("details, copy, filter to the source and the surrounding entries", async ({
 test("Load older asks for the next page and adds it below", async ({ page, server }) => {
   const calls = await fake(page, (params) => (params.skip
     ? answer({ entries: [e({ id: "old", time: T0 - 100, message: "older one" })] })
-    : answer({ more: true, next: { until: T0 - 9, skip: 1 }, since: T0 - 900, until: T0 })));
+    : answer({ more: true, next: { until: T0 - 9, skip: 1, before: 4096 }, since: T0 - 900, until: T0 })));
   await openLogs(page, server);
   await expect(page.locator(".sa-log-summary")).toContainText("older entries match too");
   await page.getByRole("button", { name: "Load older" }).click();
   await expect(rows(page)).toHaveCount(4);
   expect(Number(calls[1].until)).toBe(T0 - 9);
   expect(calls[1].skip).toBe("1");
+  expect(calls[1].before).toBe("4096");  // a file goes on by position
   expect(calls[1].last).toBeUndefined();
   expect(Number(calls[1].since)).toBe(T0 - 900);  // the range the server used, from its answer
   expect(calls[1].levels).toBe(calls[0].levels);

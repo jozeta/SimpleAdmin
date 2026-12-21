@@ -341,7 +341,9 @@ export function mountLogs(page) {
   });
   olderBtn.addEventListener("click", () => {
     if (!result || !result.next || !asked) return;
-    search({ ...asked, until: String(result.next.until), skip: String(result.next.skip) }, { append: true });
+    const next = { ...asked, until: String(result.next.until), skip: String(result.next.skip) };
+    if (result.next.before !== undefined) next.before = String(result.next.before);  // a file: by position
+    search(next, { append: true });
   });
   utcBox.addEventListener("change", () => {
     utc = utcBox.checked;

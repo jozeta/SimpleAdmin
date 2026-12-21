@@ -1,5 +1,6 @@
 """Logs: query checks, matching, the three system sources and SimpleAdmin's record (tools faked)."""
 import calendar
+import itertools
 import json
 import os
 import tempfile
@@ -368,6 +369,49 @@ class SyslogFileTests(unittest.TestCase):
             self.assertEqual(page["kind"], "file")
 
 
+class FilePagingTests(unittest.TestCase):
+    """A syslog file is only roughly in time order: its pages follow the file, not the time."""
+
+    def write(self, d, times):
+        path = os.path.join(d, "syslog")
+        with open(path, "w") as f:
+            for i, t in enumerate(times):
+                f.write(f"{time.strftime('%b %d %H:%M:%S', time.localtime(t))} box app[1]: "
+                        f"line {i}\n")
+        return path
+
+    def pages(self, logs, raw, now):
+        seen, asked = [], dict(raw)
+        for _ in range(50):
+            page = logs.search(sa.parse_log_query(asked, now=now))
+            seen += [e["message"] for e in page["entries"]]
+            if not page["next"]:
+                return seen
+            asked = dict(raw, until=str(page["next"]["until"]), skip=str(page["next"]["skip"]),
+                         before=str(page["next"]["before"]))
+        self.fail("paging never ended")
+
+    def test_load_older_follows_the_file(self):
+        now = int(time.time())
+        times = [now - 50, now - 40, now - 45, now - 30, now - 35, now - 20, now - 10, now - 15]
+        with tempfile.TemporaryDirectory() as d:
+            logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: []),
+                           has_journald=False, files=(self.write(d, times),))
+            raw = {"limit": "3", "levels": "info", "since": str(now - 3600), "until": str(now)}
+            self.assertEqual(self.pages(logs, raw, now), [f"line {i}" for i in range(7, -1, -1)])
+
+    def test_a_time_up_goes_on_from_the_line_not_read(self):
+        now = int(time.time())
+        times = [now - 50 + (7 if i % 2 else 0) for i in range(40)]
+        with tempfile.TemporaryDirectory() as d:
+            ticks = itertools.count()
+            logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: []),
+                           has_journald=False, files=(self.write(d, times),),
+                           clock=lambda: next(ticks) * 3.0)  # 20 s are up every 7 lines or so
+            raw = {"limit": "500", "levels": "info", "since": str(now - 3600), "until": str(now)}
+            self.assertEqual(self.pages(logs, raw, now), [f"line {i}" for i in range(39, -1, -1)])
+
+
 class RecordTests(unittest.TestCase):
     def test_keeps_the_newest_and_searches_them(self):
         rec = sa.ActivityRecord(keep=3, now=lambda: NOW)
@@ -554,7 +598,9 @@ class ReviewFixTests(unittest.TestCase):
             page = sa.log_page(iter(entries), q, deadline=50)
         finally:
             sa.time.monotonic = saved
-        self.assertEqual(page["next"], {"until": NOW - 1, "skip": 1})  # the oldest checked
+        # time order broken (files page by position instead): no next page, rather than this one
+        self.assertIsNone(page["next"])
+        self.assertFalse(page["more"])
 
     def test_no_next_page_when_nothing_could_be_checked(self):
         q = query(since=0, q="needle", until=NOW)
@@ -566,7 +612,7 @@ class ReviewFixTests(unittest.TestCase):
             page = sa.log_page(iter(entries), q, deadline=50)
         finally:
             sa.time.monotonic = saved
-        self.assertEqual(page["next"], {"until": NOW - 2, "skip": 0})  # on from the checked one
+        self.assertIsNone(page["next"])
         page = sa.log_page(iter([entry(NOW + 1, "hay")]), q, deadline=-1)
         self.assertTrue(page["partial"])
         self.assertIsNone(page["next"])  # nothing to go on from: not this same page again

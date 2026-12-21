@@ -74,9 +74,10 @@ class LogsTimeUp(Exception):
     """Reading ran into LOG_READ_LIMIT_S; `reached` is how far back the log was read in full
     (None when the reader doesn't know)."""
 
-    def __init__(self, reached=None):
+    def __init__(self, reached=None, before=None):
         super().__init__("time is up")
         self.reached = reached
+        self.before = before  # a file: read on from the lines that start before this offset
 
 
 def _log_bad(message):
@@ -154,6 +155,10 @@ def parse_log_query(raw, now=None):
     out["limit"] = LOG_DEFAULT_LIMIT if limit == "" else _log_number(limit, "limit", integer=True)
     if not 1 <= out["limit"] <= LOG_MAX_LIMIT:
         raise _log_bad("limit must be from 1 to %d." % LOG_MAX_LIMIT)
+    before = raw.get("before", "")
+    out["before"] = None if before == "" else _log_number(before, "before", integer=True)
+    if out["before"] is not None and out["before"] < 0:
+        raise _log_bad("before must be 0 or more.")
     skip = raw.get("skip", "")
     out["skip"] = 0 if skip == "" else _log_number(skip, "skip", integer=True)
     if not 0 <= out["skip"] <= 1_000_000:
@@ -338,20 +343,19 @@ def log_matcher(q, text=True):
     return match
 
 
-def _matches(entries, q, helper, deadline, seen=None):
+def _file_start(e):
+    """Where a syslog file entry's line starts in the file ("f:<offset>" ids), else None."""
+    entry_id = e.get("id") or ""
+    return int(entry_id[2:]) if entry_id.startswith("f:") else None
+
+
+def _matches(entries, q, helper, deadline):
     """The entries that pass q, in order. With a helper, the regular expression is run on
     batches, each finished even past the deadline (it has its own limit). At the deadline,
     LogsTimeUp names the newest entry not yet checked: the next page starts there, so nothing
     is skipped (on a log slightly out of order a few may show twice)."""
     match = log_matcher(q, text=helper is None)
     batch = []
-    seen = {} if seen is None else seen  # "oldest": the oldest time checked within the range
-    since, until = q["since"], q["until"]
-
-    def checked(e):
-        if since <= e["time"] <= until and e["time"] < seen.get("oldest", math.inf):
-            seen["oldest"] = e["time"]
-
     def verdicts():
         nonlocal batch
         pending, batch = batch, []
@@ -362,8 +366,8 @@ def _matches(entries, q, helper, deadline, seen=None):
             if deadline is not None and time.monotonic() > deadline:
                 if batch:
                     yield from verdicts()
-                raise LogsTimeUp(reached=e["time"])
-            checked(e)  # a batched entry always gets its verdict, even past the deadline
+                start = _file_start(e)
+                raise LogsTimeUp(reached=e["time"], before=None if start is None else start + 1)
             if match(e):
                 if helper is None:
                     yield e
@@ -384,13 +388,12 @@ def log_page(entries, q, regex_entry_s=LOG_REGEX_ENTRY_S, deadline=None):
     stamped exactly q['until']; with `more` and the `next` page's {until, skip}. Reading stops
     at the monotonic `deadline`, when given."""
     limit, skip = q["limit"], q["skip"]
-    out, more, partial, reached = [], False, None, None
+    out, more, partial, reached, before = [], False, None, None, None
     helper = matches = None
-    seen = {}
     try:
         if q["mode"] == "regex" and q["pattern"] is not None:
             helper = RegexHelper(q["pattern"], regex_entry_s)
-        matches = _matches(entries, q, helper, deadline, seen)
+        matches = _matches(entries, q, helper, deadline)
         for e in matches:
             if skip and e["time"] == q["until"]:
                 skip -= 1
@@ -400,7 +403,7 @@ def log_page(entries, q, regex_entry_s=LOG_REGEX_ENTRY_S, deadline=None):
                 break
             out.append(e)
     except LogsTimeUp as exc:
-        reached = exc.reached
+        reached, before = exc.reached, exc.before
         if reached is None or reached > q["since"]:
             partial, more = "time", True
     finally:
@@ -412,6 +415,12 @@ def log_page(entries, q, regex_entry_s=LOG_REGEX_ENTRY_S, deadline=None):
         if close:
             close()
     nxt = None
+    # A syslog file is only roughly in time order: its pages go by position in the file.
+    if partial and before is not None:
+        return _page(out, more, {"until": q["until"], "skip": 0, "before": before}, partial, q)
+    if more and out and _file_start(out[-1]) is not None:
+        return _page(out, more, {"until": q["until"], "skip": 0,
+                                 "before": _file_start(out[-1])}, partial, q)
     if partial and reached is not None:
         # Go on from where reading stopped: everything newer was checked, matched or not.
         last = min(reached, q["until"])
@@ -425,13 +434,11 @@ def log_page(entries, q, regex_entry_s=LOG_REGEX_ENTRY_S, deadline=None):
             same += q["skip"]
         nxt = {"until": last, "skip": same}
         if nxt == {"until": q["until"], "skip": q["skip"]}:
-            # No way on from where reading stopped (a log out of order): go on from the oldest
-            # entry checked, or offer none, rather than ask for this same page again. On such a
-            # log a few entries near the break can be missed or shown twice (docs/api.md).
-            nxt = None
-            oldest = seen.get("oldest")
-            if oldest is not None and oldest < q["until"]:
-                nxt = {"until": oldest, "skip": sum(1 for e in out if e["time"] == oldest)}
+            nxt = more = None  # no way on (this same page again): say so, don't loop
+    return _page(out, bool(more), nxt, partial, q)
+
+
+def _page(out, more, nxt, partial, q):
     return {"entries": out, "more": more, "next": nxt, "partial": partial is not None,
             "partial_reason": partial, "since": q["since"], "until": q["until"]}
 
@@ -605,11 +612,27 @@ def syslog_entry(line, offset, now):
             "fields": {"host": host}}
 
 
-def _lines_backwards(path, block=65536):
-    """(offset, line) from the end of a text file to its start."""
+def _line_end(f, at, block=65536):
+    """The offset just past the newline that ends the line holding byte `at` (or the file's
+    end)."""
+    f.seek(at)
+    while True:
+        chunk = f.read(block)
+        if not chunk:
+            return f.tell()
+        cut = chunk.find(b"\n")
+        if cut >= 0:
+            return f.tell() - len(chunk) + cut + 1
+
+
+def _lines_backwards(path, block=65536, below=None):
+    """(offset, line) from the end of a text file to its start; with `below`, only the lines
+    that start before that offset."""
     with open(path, "rb") as f:
         f.seek(0, os.SEEK_END)
         pos = f.tell()
+        if below is not None:
+            pos = _line_end(f, min(below, pos) - 1) if below > 0 else 0
         tail = b""
         while pos > 0:
             step = min(block, pos)
@@ -824,9 +847,9 @@ class Logs:
     def _file_entries(self, q, deadline, path):
         now = time.time()
         reached = q["until"]
-        for offset, line in _lines_backwards(path):
+        for offset, line in _lines_backwards(path, below=q["before"]):
             if self._clock() > deadline:
-                raise LogsTimeUp(reached=reached)
+                raise LogsTimeUp(reached=reached, before=offset + 1)  # this line not read
             e = syslog_entry(line, offset, now)
             if e is None:
                 continue
