@@ -32,8 +32,11 @@ test("lists processes, sorted by CPU, and sorts and searches", async ({ page, se
   await expect(page.locator("th.sa-proc-pid")).toHaveAttribute("aria-sort", "ascending");
   const pids = await page.locator("td.sa-proc-pid").evaluateAll((els) => els.map((e) => Number(e.textContent)));
   expect(pids).toEqual([...pids].sort((a, b) => a - b));
-  await search(page).fill(String(pids[pids.length - 1]));
-  await expect(page.locator(".sa-proc")).toHaveCount(1);
+  // a process that lives as long as the test: the newest one in the list is often a tool that
+  // has ended by the next refresh
+  expect(pids).toContain(server.harness_pid);
+  await search(page).fill(String(server.harness_pid));
+  await expect(page.locator(".sa-proc").filter({ hasText: String(server.harness_pid) })).toHaveCount(1);
   await expect(page.locator(".sa-proc-count")).toContainText("1 shown");
   await search(page).fill("no-such-process-anywhere");
   await expect(page.getByText("No process matches")).toBeVisible();
@@ -256,4 +259,19 @@ test.describe("Go to file outside FILE_ROOT", () => {
     await expect(details.getByText("Outside the folder Files shows (FILE_ROOT).")).toBeVisible();
     await expect(details.getByRole("button", { name: "Go to file" })).toHaveCount(0);
   });
+});
+
+test("when the focused process ends, the focus goes to the search box, not the page", async ({ page, server }) => {
+  let round = 0;
+  const proc = (pid, name) => ({ pid, ppid: 1, name, user: ME, cpu_pct: 1, mem: 1e6, command: name, start: String(pid) });
+  await page.route("**/api/processes*", (route) => {
+    round += 1;
+    const processes = round <= 1 ? [proc(4242, "goneapp"), proc(4343, "stayapp")] : [proc(4343, "stayapp")];
+    return route.fulfill({ json: { me: ME, elevated: false, total_mem: 8e9, processes } });
+  });
+  await login(page, server);
+  await page.getByRole("link", { name: "Processes" }).first().click();
+  await page.getByRole("button", { name: "Details of goneapp, PID 4242" }).focus();
+  await expect(page.getByRole("button", { name: "Details of goneapp, PID 4242" })).toHaveCount(0, { timeout: 6000 });
+  await expect(search(page)).toBeFocused();
 });

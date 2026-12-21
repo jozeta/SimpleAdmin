@@ -22,8 +22,8 @@ The design limits who can reach the login, protects the session, and keeps each 
 
 ### Assets
 
-- The computer itself: files, processes, services, accounts, updates and power, and later a real
-  terminal, all with the starting account's rights.
+- The computer itself: files, processes, a real terminal, services, logs, accounts, updates and
+  power, all with the starting account's rights.
 - The login password (plain text in the config block of the file, by the owner's choice) and the
   session token (256 random bits, memory only).
 - The TLS private key: macOS/Linux keep it in `STATE_DIR` (folder `0700`); Windows keeps it,
@@ -35,8 +35,12 @@ The design limits who can reach the login, protects the session, and keeps each 
 - Every network connection: TCP from any address, the TLS handshake, HTTP request lines, headers and
   bodies, JSON, WebSocket frames, and the `Host` and `Origin` headers.
 - Everything the UI shows from the computer: file names and contents, process names and arguments,
-  user and group names, log lines, service descriptions. A local user can craft any of these.
-- Output of the system tools SimpleAdmin runs (`ifconfig`, `ip`, `dscl`, `passwd -S`, WMI, …), parsed
+  user and group names, log lines, service descriptions, package names and versions. A local user
+  can craft most of these (anyone who can write to the system log can write a log line), and a
+  package repository the computer uses can choose its package names.
+- Output of the system tools SimpleAdmin runs (`ifconfig`, `ip`, `dscl`, `passwd -S`, `journalctl`,
+  `log`, `systemctl`, `launchctl`, `apt`, `brew`, `softwareupdate`, WMI, …) and the settings files
+  the Security checks read (`/etc/passwd`, `sshd_config`, display manager files), parsed
   defensively and never passed to a shell.
 - Not untrusted, but worth knowing: the config block is ordinary code at the top of the file and runs
   when SimpleAdmin starts. Whoever can edit `simpleadmin.py` or `simpleadmin.ps1` can run code as the
@@ -68,7 +72,23 @@ The design limits who can reach the login, protects the session, and keeps each 
    shell interprets what is typed, by design. It sits behind every layer above (session, `Origin`
    at the handshake, `FEATURES["terminal"]`), closes when the session ends, and its shell ends
    with the page. At most 8 are open at once. Output reaches the page only through xterm.js,
-   which draws text, never markup.
+   which draws text, never markup; a link in it opens only after a confirmation that shows where
+   it really goes.
+   Services: start, stop and restart take a unit or job id that must be in the current listing
+   before any tool runs.
+   Logs: searches are read-only; a regular expression that could run for ever (a repeat inside a
+   repeat) is refused, every search stops after 20 s, and lines from people who aren't logged in
+   are kept apart in SimpleAdmin's own record so they can't push the real events out.
+   Security: the checks only read; a file or tool that can't be read gives "Can't tell", never
+   "OK".
+   Updates: an install takes ids from the last check's listing of one tool (none starting with
+   `-`), as one job at a time, with no input and in its own session, so it keeps going if the page
+   or SimpleAdmin goes away (stopping `apt` halfway can break the system). Homebrew is never run
+   as root, nor when it belongs to another account (that would run their code). Nothing is
+   accepted on the owner's behalf (licences, passwords). Restart, shut down and Stop wait for an
+   install, and an install waits for a restart or shutdown that has been asked for.
+   Power: restart and shut down run a second after the answer, as root only, behind a confirmation
+   that names the computer.
 4. **Server → browser**: a strict CSP with Trusted Types and no inline script; the UI renders every
    value from the computer with `textContent`.
 
@@ -96,3 +116,11 @@ The design limits who can reach the login, protects the session, and keeps each 
 6. **The self-signed certificate.** The first visit needs the browser warning accepted; check the
    fingerprint printed in the console. A certificate that changed without a reason (new names,
    addresses or `EXTRA_HOSTS`) deserves a second look.
+7. **What an update brings.** Installing updates as root runs the packages' own install scripts
+   from the repositories the computer is set up with, exactly as running the tool by hand would.
+   SimpleAdmin adds no trust and checks nothing beyond what the tool checks (signatures and so
+   on). A repository you don't trust shouldn't be configured, with or without SimpleAdmin.
+8. **An install that hangs.** There is no cancel and no time limit. While it runs, Restart, Shut
+   down and Stop SimpleAdmin wait; the idle timeout waits for 4 hours at most, so a hung tool
+   can't keep SimpleAdmin reachable for ever. Ctrl+C at the console stops SimpleAdmin at any time,
+   and the install goes on without it.

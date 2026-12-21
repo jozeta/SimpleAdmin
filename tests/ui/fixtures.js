@@ -24,7 +24,8 @@ function startServer(settings) {
       if (!line) return;
       clearTimeout(timer);
       const info = JSON.parse(line);
-      resolve({ ...info, stop: () => new Promise((done) => {
+      // harness_pid: a process of this user that lives as long as the test
+      resolve({ ...info, harness_pid: proc.pid, stop: () => new Promise((done) => {
         if (proc.exitCode !== null) return done();
         // The harness stops the server when stdin closes; kill it if it hasn't exited 5 s later.
         const killer = setTimeout(() => proc.kill("SIGKILL"), 5000);

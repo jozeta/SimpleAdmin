@@ -779,3 +779,13 @@ test.describe("following new entries", () => {
     await expect(rows(page).first()).toContainText("Login failed", { timeout: 10_000 });
   });
 });
+
+test("in the light theme the faint level colours get a darker edge (3:1 against white)", async ({ page, server }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await fake(page);
+  await openLogs(page, server);
+  await page.getByRole("button", { name: "Search" }).click();
+  const edge = (lv) => page.locator(`.sa-log-seg.sa-lv-${lv}`).first().evaluate((el) => getComputedStyle(el).stroke);
+  await expect.poll(() => edge("warning")).toBe("rgb(161, 98, 7)");
+  await expect.poll(() => edge("critical")).toBe("none");
+});

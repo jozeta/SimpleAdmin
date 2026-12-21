@@ -77,3 +77,19 @@ test("bottom bar reaches all 10 sections at 375 px", async ({ page, server }) =>
   await expect(page.locator('.sa-tabbar a[aria-current="page"]')).toHaveAttribute("aria-label", "Services");
   await expect(labels.filter({ visible: true })).toHaveCount(1);
 });
+
+test.describe("on a touch screen", () => {
+  test.use({ isMobile: true, hasTouch: true, viewport: { width: 1024, height: 768 } });
+
+  test("fields are 16 px (so iPhones don't zoom in) and the menu links are 44 px high", async ({ page, server }) => {
+    await page.goto(server.base_url + "/");
+    const size = (loc) => loc.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+    expect(await size(page.getByLabel("Password"))).toBeGreaterThanOrEqual(16);
+    await login(page, server);
+    await page.locator(".sa-sidebar").getByRole("link", { name: "Logs" }).click();
+    expect(await size(page.getByRole("searchbox").first())).toBeGreaterThanOrEqual(16);
+    for (const box of await page.locator(".sa-sidebar .sa-nav-link").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height))) {
+      expect(box).toBeGreaterThanOrEqual(43.9);
+    }
+  });
+});

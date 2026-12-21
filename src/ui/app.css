@@ -170,7 +170,7 @@ body { min-height: 100dvh; }
 }
 
 /* Narrow phones: 44 px icon buttons (named by aria-label), scrolling sideways inside the bar when the
-   sections don't all fit (nine of them need 396 px); only the active one shows its text. */
+   sections don't all fit (ten of them need 440 px; the cut-off tab at the edge shows there are more); only the active one shows its text. */
 @media (max-width: 479.98px) {
   .sa-tabbar { gap: 0; scroll-snap-type: none; padding-left: max(4px, env(safe-area-inset-left)); padding-right: max(4px, env(safe-area-inset-right)); }
   .sa-tab { flex: 1 1 44px; min-width: 44px; min-height: 48px; padding: 4px 2px; }
@@ -435,6 +435,12 @@ body { min-height: 100dvh; }
 .sa-row-menu [role="menuitem"] > .sa-i { flex: none; color: var(--lg-muted); }
 .sa-row-menu [role="menuitem"][data-danger] > .sa-i { color: var(--lg-bad-text); }
 @media (pointer: coarse) { .sa-row-menu [role="menuitem"] { min-height: var(--lg-touch); } }
+/* Touch screens: fields at 16 px, below which iPhones zoom the page in on focus; menu links a full
+   touch target (an iPad in landscape gets the sidebar). The editor keeps its own size. */
+@media (pointer: coarse) {
+  .lg-input, .lg-select, .lg-search > input, .sa-login-input { font-size: 16px; }
+  .sa-nav-link { min-height: var(--lg-touch); }
+}
 .sa-pick-list { list-style: none; margin: 0; padding: 0; max-height: min(50vh, 360px); overflow: auto; }
 .sa-pick-folder { display: flex; align-items: center; gap: var(--lg-space-s); width: 100%; min-height: var(--lg-touch); padding: 0 var(--lg-space-s);
                   font: inherit; color: var(--lg-text); background: none; border: 0; border-radius: var(--lg-radius-control); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
@@ -457,7 +463,7 @@ body { min-height: 100dvh; }
 .sa-ed-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--lg-space-s);
               padding: var(--lg-space-m) var(--lg-space-l); border-bottom: 1px solid var(--lg-line); }
 .sa-ed-title { display: grid; min-width: 0; }
-.sa-ed-title .lg-modal-title { margin: 0; overflow-wrap: anywhere; }
+.sa-ed-title .lg-modal-title { margin: 0; padding: 0; overflow-wrap: anywhere; }
 .sa-ed-status { min-height: 1.2em; }
 .sa-ed-note { color: var(--lg-warn-text); }
 .sa-ed-note:empty { display: none; }
@@ -565,6 +571,8 @@ body { min-height: 100dvh; }
   .sa-term-page { --sa-term-bg: #fbfcfe; --sa-term-fg: #1b2230; --sa-term-selection: rgba(40, 95, 210, .25); }
 }
 .sa-term-status { margin: 0; color: var(--lg-muted); }
+.sa-term-hint { margin: 0; }
+@media (pointer: coarse) { .sa-term-hint { display: none; } }
 .sa-term-again[hidden] { display: none; }
 .sa-term-link-uri { margin: 0; padding: var(--lg-space-s) var(--lg-space-m); font-family: var(--lg-mono); font-size: var(--lg-fs-mono);
                     overflow-wrap: anywhere; border: 1px solid var(--lg-line); border-radius: var(--lg-radius-small); background: var(--lg-field); }
@@ -745,18 +753,21 @@ body { min-height: 100dvh; }
 /* Level colours, checked for colour-blind separation (critical, error and warning a step apart
    in lightness as well as hue); info and debug are greys, context. */
 .sa-log-page { --sa-lv-critical: #8f1d21; --sa-lv-error: #e0603a; --sa-lv-warning: #f5c23c;
-               --sa-lv-info: #6b7280; --sa-lv-debug: #b8bcc4; }
-:root:not([data-theme="light"]) .sa-log-page { --sa-lv-critical: #f0484e; --sa-lv-error: #f7964a;
+               --sa-lv-info: #6b7280; --sa-lv-debug: #b8bcc4;
+               --sa-lv-warning-edge: #a16207; --sa-lv-debug-edge: #6b7280; }
+:root:not([data-theme="light"]) .sa-log-page { --sa-lv-warning-edge: none; --sa-lv-debug-edge: none; --sa-lv-critical: #f0484e; --sa-lv-error: #f7964a;
                --sa-lv-warning: #fbe08a; --sa-lv-info: #9aa0a8; --sa-lv-debug: #5c626b; }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) .sa-log-page { --sa-lv-critical: #8f1d21; --sa-lv-error: #e0603a; --sa-lv-warning: #f5c23c;
-               --sa-lv-info: #6b7280; --sa-lv-debug: #b8bcc4; }
+               --sa-lv-info: #6b7280; --sa-lv-debug: #b8bcc4; --sa-lv-warning-edge: #a16207; --sa-lv-debug-edge: #6b7280; }
 }
 .sa-lv-critical { --sa-lv: var(--sa-lv-critical); }
 .sa-lv-error { --sa-lv: var(--sa-lv-error); }
-.sa-lv-warning { --sa-lv: var(--sa-lv-warning); }
+/* The light theme's warning yellow and debug grey are too faint on white (under 3:1), so their
+   marks get an edge in a darker step of the same colour; the fills stay as they are. */
+.sa-lv-warning { --sa-lv: var(--sa-lv-warning); --sa-lv-edge: var(--sa-lv-warning-edge); }
 .sa-lv-info { --sa-lv: var(--sa-lv-info); }
-.sa-lv-debug { --sa-lv: var(--sa-lv-debug); }
+.sa-lv-debug { --sa-lv: var(--sa-lv-debug); --sa-lv-edge: var(--sa-lv-debug-edge); }
 .sa-log-overview { margin-top: var(--lg-space-m); padding: var(--lg-space-m); display: grid; gap: var(--lg-space-s); }
 .sa-log-pick[hidden], .sa-log-overview[hidden], .sa-log-ov-body[hidden], .sa-log-ov-tablebox[hidden] { display: none; }
 .sa-log-overview[aria-busy="true"] .sa-log-ov-body { opacity: 0.5; }
@@ -772,7 +783,7 @@ body { min-height: 100dvh; }
 .sa-log-grid { stroke: var(--lg-line); stroke-width: 1; }
 .sa-log-base { stroke: color-mix(in srgb, var(--lg-text) 30%, transparent); stroke-width: 1; }
 .sa-log-axis { fill: var(--lg-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.sa-log-seg { fill: var(--sa-lv); }
+.sa-log-seg { fill: var(--sa-lv); stroke: var(--sa-lv-edge, none); stroke-width: 1px; }
 .sa-log-hit { fill: transparent; cursor: zoom-in; }
 .sa-log-uncounted { stroke: none; }
 .sa-log-hatch { stroke: color-mix(in srgb, var(--lg-text) 14%, transparent); stroke-width: 1.5; }
@@ -784,7 +795,8 @@ body { min-height: 100dvh; }
 .sa-log-tip[hidden] { display: none; }
 .sa-log-tip p { margin: 0; display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
 .sa-log-tip-when { color: var(--lg-muted); margin-bottom: 4px !important; }
-.sa-log-key-line { display: inline-block; width: 14px; height: 3px; border-radius: 2px; background: var(--sa-lv); flex: none; }
+.sa-log-key-line { display: inline-block; width: 14px; height: 3px; border-radius: 2px; background: var(--sa-lv); flex: none;
+                    outline: 1px solid var(--sa-lv-edge, transparent); outline-offset: 0; }
 .sa-log-ov-levels, .sa-log-ov-sources { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .sa-log-ov-level { display: flex; align-items: center; gap: 8px; min-height: 28px; font-variant-numeric: tabular-nums; }
 .sa-log-ov-level .sa-log-ov-n { margin-left: auto; }
@@ -804,7 +816,7 @@ body { min-height: 100dvh; }
 .sa-log-notime { opacity: 0.6; }
 .sa-upd-actions { display: flex; flex-wrap: wrap; gap: var(--lg-space-s); }
 .sa-upd-actions .lg-btn { min-height: 44px; }
-.sa-upd-pick { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--lg-space-s); flex: 1; min-width: 0; min-height: 44px; cursor: pointer; }
+.sa-upd-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--lg-space-s); flex: 1; min-width: 0; min-height: 44px; cursor: pointer; }
 .sa-upd-check { width: 20px; height: 20px; margin: 0; align-self: center; flex: none; }
 .sa-upd-log { margin: 0; max-height: 50vh; overflow: auto; padding: var(--lg-space-s); border-radius: var(--lg-radius-s, 8px); background: var(--lg-surface-sunken, rgba(127,127,127,.12)); font: 0.8125rem/1.45 var(--lg-font-mono, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
 .sa-upd-log:empty::before { content: "Waiting for output…"; color: var(--lg-text-muted, inherit); }

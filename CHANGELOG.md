@@ -4,6 +4,11 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+- README: screenshots of every section (Files and the editor, Processes, Terminal, Services, Logs, Security, Updates, Power), taken with made-up data.
+- Security policy: the threat model now covers the terminal, services, logs, the security checks, updates and power, with two new risks (what an update brings, an install that hangs).
+- Accessibility: **Ctrl+Shift+L** leaves the Terminal for the next control (Tab goes to the shell), and the page says so; the idle countdown takes the keyboard focus (unless you are typing in a field) and gives it back after **Keep running**; in Processes, when the focused process ends the focus goes to the search box instead of the top of the page; the Logs overview's light-theme warning and debug colours get a darker edge, so they stand out from white.
+- Touch screens: text fields are 16 px, so iPhones no longer zoom the page in when one is tapped, and the menu links in the sidebar (an iPad in landscape) are full 44 px touch targets.
+- Fixed: in the editor the file's name lines up with "Saved" under it, and in Updates each checkbox sits level with its update's name.
 - Logs: **Follow** says "Starting to follow…" until the server has started following, and "since" counts from then, so the page no longer claims to follow entries written in that moment.
 - Updates step 2: install updates, all of a tool's or the ones you tick, behind a confirmation, with the tool's output shown as it comes. One install runs at a time on the server and keeps going if the page or browser is closed; the page picks it up again. Every tool but Homebrew needs root; pacman installs only all. Restart, shut down, **Stop SimpleAdmin** and the idle timeout wait for it, and a check runs by itself afterwards. New `POST /api/updates/install` and `GET /api/updates/job` (see docs/api.md, "Installing").
 - Security: more checks. macOS: automatic login, the guest account, firewall stealth mode, and sharing (Remote Login, Screen Sharing, File Sharing). Linux: accounts other than root with user ID 0, empty passwords (as root), automatic login (GDM, LightDM, SDDM), kernel hardening (address randomization, `kptr_restrict`, `dmesg_restrict`) and time sync. A check that's fine now says **OK** instead of **On**.

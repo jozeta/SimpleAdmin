@@ -178,6 +178,19 @@ test.describe("editor colours and position", () => {
   }
   const hl = (editor, kind) => editor.locator(`.sa-ed-hl .sa-hl-${kind}`);
 
+  test("the file's name lines up with the status under it", async ({ page, server }) => {
+    const editor = await openFile(page, server, "lined.txt", "x\n");
+    // where the text itself starts (a box would include the padding)
+    const textX = (loc) => loc.evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.getBoundingClientRect().x;
+    });
+    await expect(editor.locator(".sa-ed-status")).not.toHaveText("");
+    const title = await textX(editor.locator(".lg-modal-title"));
+    expect(Math.abs(title - await textX(editor.locator(".sa-ed-status")))).toBeLessThan(1);
+  });
+
   test("a Python file is coloured under the text, and the colours follow typing", async ({ page, server, cspErrors }) => {
     const body = "# note\ndef f(x):\n    return \"hi\" + 42  # end\n";
     const editor = await openFile(page, server, "tool.py", body);
@@ -278,7 +291,9 @@ test("the colouring returns the text exactly, for every language", async ({ page
   }
   expect(result.none).toBeNull();
   expect(result.shebang).toBe("python");
-  expect(result.slow).toBeLessThan(300);
+  // A guard against runaway regular expressions, which would take seconds to minutes on these
+  // 200 000-character inputs; the margin is for a machine busy with the whole suite.
+  expect(result.slow).toBeLessThan(2000);
   expect(result.lookbehind).toBe(false);  // Safari before 16.4 would fail to load the app
 });
 
