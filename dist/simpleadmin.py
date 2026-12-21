@@ -22625,7 +22625,9 @@ class Updates:
             parts.append("A restart is needed to finish installing updates.")
         if failed:
             parts.append("%s couldn't be checked." % ", ".join(s["name"] for s in failed))
-        for s in skipped:  # a fixed reason, said, not a failure: it doesn't lower the state
+        # Skipped for a fixed reason (root, or another account's Homebrew) that this run can't
+        # clear: said, not a failure, so it doesn't lower the state.
+        for s in skipped:
             parts.append("%s wasn't checked: %s" % (s["name"], s["note"] or "it was skipped."))
         attention = bool(waiting) or body["restart_needed"]
         how = ""
