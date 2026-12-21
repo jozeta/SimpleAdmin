@@ -1,5 +1,6 @@
 """Logs: query checks, matching, the three system sources and SimpleAdmin's record (tools faked)."""
 import calendar
+import gzip
 import itertools
 import json
 import os
@@ -9,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 from tests.helpers import load_built_python
 
@@ -971,3 +973,293 @@ class SummaryReviewTests(unittest.TestCase):
         newest.join(10)
         self.assertEqual(out[0]["partial_reason"], "stopped")
         self.assertEqual(out["new"]["total"], 1)  # not 503 busy
+
+
+def iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(t))
+
+
+class LogFileTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.root, ignore_errors=True))
+
+    def write(self, rel, text, gz=False):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if gz:
+            with gzip.open(path, "wt", encoding="utf-8") as f:
+                f.write(text)
+        else:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        return path
+
+    def logs(self, **kw):
+        return sa.Logs(platform="linux", elevated=True, has_journald=True,
+                       lines=FakeLines(lambda a: []), log_root=self.root, **kw)
+
+    def test_query_takes_a_file_inside_the_folder_only(self):
+        q = query(source="file", file="nginx/error.log.2.gz")
+        self.assertEqual((q["source"], q["file"]), ("file", "nginx/error.log.2.gz"))
+        for bad in ("", "../etc/passwd", "/etc/passwd", "a/../../b", "a\nb", "a//b", "./a",
+                    "x" * 1100):
+            with self.subTest(bad=bad), self.assertRaises(sa.LogsError) as cm:
+                query(source="file", file=bad)
+            self.assertEqual(cm.exception.status, 400)
+        self.assertIsNone(query()["file"])
+
+    def test_listing_two_folders_deep_without_links(self):
+        self.write("a.log", "x\n")
+        self.write("sub/b.log.1.gz", "y\n", gz=True)
+        self.write("sub/deep/c.log", "z\n")
+        self.write("sub/deep/deeper/d.log", "too deep\n")
+        os.symlink(os.path.join(self.root, "a.log"), os.path.join(self.root, "link.log"))
+        os.symlink(os.path.join(self.root, "sub"), os.path.join(self.root, "linked-dir"))
+        files = sa.list_log_files(self.root)
+        self.assertEqual([f["path"] for f in files], ["a.log", "sub/b.log.1.gz", "sub/deep/c.log"])
+        self.assertEqual(files[1]["gz"], True)
+        self.assertEqual(files[0]["size"], 2)
+        self.assertIsInstance(files[0]["mtime"], float)
+        self.assertEqual(len(sa.list_log_files(self.root, limit=2)), 2)
+
+    def test_a_file_not_in_the_listing_or_through_a_link_is_refused(self):
+        self.write("a.log", "x\n")
+        os.symlink(os.path.join(self.root, "a.log"), os.path.join(self.root, "link.log"))
+        logs = self.logs()
+        for rel, status in (("link.log", 404), ("missing.log", 404)):
+            with self.subTest(rel=rel), self.assertRaises(sa.LogsError) as cm:
+                logs.search(query(source="file", file=rel))
+            self.assertEqual(cm.exception.status, status)
+
+    def test_plain_file_newest_first_with_lines_without_a_time(self):
+        self.write("app.log", "".join([
+            f"{iso(NOW - 7200)} box cron[1]: too old for the range\n",
+            "ERROR plain line without a time\n",
+            f"{iso(NOW - 30)} box sshd[812]: Failed password for root\n",
+            "warning: disk almost full\n",
+        ]))
+        page = self.logs().search(query(source="file", file="app.log", since=NOW - 600,
+                                        until=NOW, levels="critical,error,warning,info"))
+        self.assertEqual((page["source"], page["kind"], page["file"]),
+                         ("file", "logfile", "app.log"))
+        got = [(e["time"], e["level"], e["message"]) for e in page["entries"]]
+        self.assertEqual(got, [
+            (None, "warning", "warning: disk almost full"),
+            (NOW - 30, "error", "Failed password for root"),
+            (None, "error", "ERROR plain line without a time"),
+        ])  # the timed line outside the range is left out; lines without a time are kept
+        self.assertIn(sa.LOG_UNTIMED_TEXT, page["notes"])
+
+    def test_guessed_levels(self):
+        for text, level in (("Kernel panic - not syncing", "critical"), ("FATAL: x", "critical"),
+                            ("connection failed", "error"), ("WARN low", "warning"),
+                            ("debug: x", "debug"), ("started", "info")):
+            with self.subTest(text=text):
+                self.assertEqual(sa.guess_level(text), level)
+
+    def test_gz_newest_first_and_paged_by_line(self):
+        self.write("old.log.1.gz", "".join(f"line {i} failed\n" for i in range(10)), gz=True)
+        logs = self.logs(window_lines=4)
+        q = query(source="file", file="old.log.1.gz", limit=3)
+        page = logs.search(q)
+        self.assertEqual([e["message"] for e in page["entries"]],
+                         ["line 9 failed", "line 8 failed", "line 7 failed"])
+        self.assertTrue(page["more"])
+        seen = [e["message"] for e in page["entries"]]
+        while page["next"]:
+            page = logs.search(query(source="file", file="old.log.1.gz", limit=3,
+                                     before=page["next"]["before"]))
+            seen += [e["message"] for e in page["entries"]]
+        self.assertEqual(seen, [f"line {i} failed" for i in range(9, -1, -1)])
+
+    def test_gz_reads_at_most_so_much(self):
+        self.write("big.log.gz", "".join(f"line {i} failed\n" for i in range(1000)), gz=True)
+        with mock.patch.object(sa, "LOG_GZ_MAX_BYTES", 200):
+            page = self.logs().search(query(source="file", file="big.log.gz", limit=5))
+        self.assertIn(sa.LOG_GZ_CUT_TEXT, page["notes"])
+        self.assertTrue(page["entries"])
+        self.assertTrue(all(int(e["message"].split()[1]) < 30 for e in page["entries"]))
+
+    def test_summary_counts_lines_without_a_time_apart(self):
+        self.write("app.log", f"{iso(NOW - 30)} box sshd[1]: failed\nERROR no time\n")
+        s = self.logs().summary(query(source="file", file="app.log", since=NOW - 600,
+                                      until=NOW), owner="a")
+        self.assertEqual((s["total"], s["untimed"], s["source"]), (2, 1, "file"))
+        self.assertEqual(sum(sum(b["counts"].values()) for b in s["buckets"]), 1)
+
+    def test_listing_answer(self):
+        self.write("a.log", "x\n")
+        self.assertEqual(self.logs().files()["files"][0]["path"], "a.log")
+
+    def test_a_gz_time_up_mid_pass_skips_no_lines(self):
+        self.write("old.log.1.gz", "".join(f"line {i} failed\n" for i in range(10000)), gz=True)
+        logs = self.logs(window_lines=100)
+        ticks = itertools.count()
+        # time runs out during the second forward pass (the first gave lines 9900..9999)
+        logs._clock = lambda: 0 if next(ticks) < 104 else 10 ** 9
+        page = logs.search(query(source="file", file="old.log.1.gz", limit=1000))
+        got = [int(e["message"].split()[1]) for e in page["entries"]]
+        self.assertEqual(got[0], 9999)
+        self.assertTrue(page["partial"])
+        nxt = page["next"]["before"]
+        self.assertEqual(nxt, min(got) if got else 10000)  # from just below what was given
+
+    def test_more_time_forms_in_plain_files(self):
+        now = calendar.timegm((2026, 12, 21, 12, 0, 0, 0, 0, 0))
+        e = sa.file_line_entry("2026-10-30 13:31:34+01 box softwareupdated[20810]: Periodic run",
+                               0, now)
+        self.assertEqual(e["time"], calendar.timegm((2026, 10, 30, 12, 31, 34, 0, 0, 0)))
+        self.assertEqual((e["source"], e["pid"], e["message"]),
+                         ("softwareupdated", 20810, "Periodic run"))
+        e = sa.file_line_entry("2026-10-30 13:31:34.5 a plain note: no pid", 0, now)
+        self.assertAlmostEqual(e["time"], time.mktime((2026, 10, 30, 13, 31, 34, 0, 0, -1)) + 0.5)
+        self.assertEqual((e["source"], e["message"]), ("", "a plain note: no pid"))
+        e = sa.file_line_entry("Mon Dec 21 00:30:13.277 [airport]/940 Health check alive", 0, now)
+        self.assertAlmostEqual(e["time"], time.mktime((2026, 12, 21, 0, 30, 13, 0, 0, -1)) + 0.277)
+        self.assertEqual(e["message"], "[airport]/940 Health check alive")
+        self.assertIsNone(sa.file_line_entry("Monday was fine", 0, now)["time"])
+
+    def test_a_binary_file_is_refused(self):
+        with open(os.path.join(self.root, "x.asl"), "wb") as f:
+            f.write(b"ASL DB\x00\x00\x00\x01" + bytes(range(256)) * 10)
+        with self.assertRaises(sa.LogsError) as cm:
+            self.logs().search(query(source="file", file="x.asl"))
+        self.assertEqual(cm.exception.status, 415)
+        self.write("bin.log.gz", "text\x00\x00binary", gz=True)
+        with self.assertRaises(sa.LogsError) as cm:
+            self.logs().search(query(source="file", file="bin.log.gz"))
+        self.assertEqual(cm.exception.status, 415)
+
+    def peak(self, fn):
+        import tracemalloc
+        tracemalloc.start()
+        try:
+            started = time.monotonic()
+            out = fn()
+            return out, tracemalloc.get_traced_memory()[1], time.monotonic() - started
+        finally:
+            tracemalloc.stop()
+
+    def test_a_huge_line_in_a_gz_file_is_read_in_bounded_pieces(self):
+        path = os.path.join(self.root, "bomb.log.gz")
+        with gzip.open(path, "wb") as f:
+            f.write(b"first failed\n")
+            for _ in range(40):
+                f.write(b"a" * (1024 * 1024))  # one 40 MB line
+            f.write(b"\nlast failed\n")
+        page, peak, took = self.peak(lambda: self.logs().search(
+            query(source="file", file="bomb.log.gz", levels="critical,error,warning,info")))
+        self.assertLess(peak, 16 * 1024 * 1024)
+        msgs = [e["message"] for e in page["entries"]]
+        self.assertEqual((msgs[0], msgs[-1]), ("last failed", "first failed"))
+        self.assertLessEqual(len(msgs[1]), sa.LOG_MAX_MESSAGE + 10)
+
+    def test_a_huge_line_in_a_plain_file_is_read_in_linear_time_and_bounded_memory(self):
+        path = os.path.join(self.root, "long.log")
+        with open(path, "wb") as f:
+            f.write(b"first failed\n" + b"b" * (24 * 1024 * 1024) + b"\nlast failed\n")
+        page, peak, took = self.peak(lambda: self.logs().search(
+            query(source="file", file="long.log", levels="critical,error,warning,info")))
+        self.assertLess(peak, 8 * 1024 * 1024)
+        self.assertLess(took, 3)
+        got = [(e["id"], e["message"][:5]) for e in page["entries"]]
+        self.assertEqual(got, [(f"f:{13 + 24 * 1024 * 1024 + 1}", "last "),
+                               ("f:13", "bbbbb"), ("f:0", "first")])
+
+    def test_out_of_range_time_stamps_are_lines_without_a_time(self):
+        for line in ("0000-01-01 00:00:00 x failed", "2026-13-01T00:00:00Z host prog: failed",
+                     "9999-12-31T23:59:59+99:99 h p: x", "Feb 30 10:00:00 host prog: x"):
+            with self.subTest(line=line):
+                e = sa.file_line_entry(line, 0, NOW)
+                self.assertTrue(e["time"] is None or isinstance(e["time"], float))
+        self.assertIsNone(sa.syslog_entry("2026-13-01T00:00:00Z host prog: failed", 0, NOW))
+
+    def test_the_first_word_after_a_time_is_kept_when_no_program_tag_follows(self):
+        e = sa.file_line_entry("2026-10-30T13:31:34Z ERROR db connection lost", 0, NOW)
+        self.assertEqual((e["message"], e["level"], e["source"]),
+                         ("ERROR db connection lost", "error", ""))
+        self.assertEqual(e["time"], calendar.timegm((2026, 10, 30, 13, 31, 34, 0, 0, 0)))
+        e = sa.file_line_entry("2026-10-30T13:31:34Z box sshd[9]: Failed password", 0, NOW)
+        self.assertEqual((e["source"], e["message"]), ("sshd", "Failed password"))
+
+    def test_a_damaged_gz_file_says_so(self):
+        good = gzip.compress("".join(f"line {i} failed\n" for i in range(20000)).encode())
+        path = os.path.join(self.root, "cut.log.gz")
+        with open(path, "wb") as f:
+            f.write(good[: len(good) // 2])  # still being written
+        page = self.logs().search(query(source="file", file="cut.log.gz", limit=5))
+        self.assertIn(sa.LOG_GZ_DAMAGED_TEXT, page["notes"])
+        self.assertTrue(page["entries"])
+        with open(path, "wb") as f:
+            f.write(good[:20] + b"\xff" * 200 + good[220:])  # corrupt data
+        try:
+            page = self.logs().search(query(source="file", file="cut.log.gz", limit=5))
+            self.assertIn(sa.LOG_GZ_DAMAGED_TEXT, page["notes"])
+        except sa.LogsError as exc:
+            self.assertEqual(exc.status, 415)
+
+    def test_a_linked_root_folder_still_opens(self):
+        self.write("a.log", "x failed\n")
+        link = self.root + "-link"
+        os.symlink(self.root, link)
+        self.addCleanup(os.remove, link)
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True,
+                       lines=FakeLines(lambda a: []), log_root=link)
+        self.assertEqual(len(logs.search(query(source="file", file="a.log"))["entries"]), 1)
+
+    def test_top_level_files_come_first_and_journal_is_skipped(self):
+        for i in range(5):
+            self.write(f"apt/history.log.{i}.gz", "x\n", gz=True)
+        self.write("journal/abc/system.journal", "x\n")
+        self.write("syslog", "x\n")
+        self.write("zz.log", "x\n")
+        files = [f["path"] for f in sa.list_log_files(self.root, limit=3)]
+        self.assertEqual(files, ["syslog", "zz.log", "apt/history.log.0.gz"])
+        self.assertNotIn("journal/abc/system.journal",
+                         [f["path"] for f in sa.list_log_files(self.root)])
+
+    def test_leading_nul_bytes_after_copytruncate_are_skipped(self):
+        with open(os.path.join(self.root, "app.log"), "wb") as f:
+            f.write(b"\x00" * 100_000 + b"line one failed\nline two failed\n")
+        page = self.logs().search(query(source="file", file="app.log"))
+        self.assertEqual([e["message"] for e in page["entries"]],
+                         ["line two failed", "line one failed"])
+
+    def test_a_small_gz_still_being_written_is_read_up_to_its_end(self):
+        good = gzip.compress(b"one failed\ntwo failed\n" * 50)
+        with open(os.path.join(self.root, "w.log.gz"), "wb") as f:
+            f.write(good[:-12])  # no end yet
+        page = self.logs().search(query(source="file", file="w.log.gz", limit=3))
+        self.assertTrue(page["entries"])
+        self.assertIn(sa.LOG_GZ_DAMAGED_TEXT, page["notes"])
+        with open(os.path.join(self.root, "n.log.gz"), "wb") as f:
+            f.write(b"not gzip at all")
+        with self.assertRaises(sa.LogsError) as cm:
+            self.logs().search(query(source="file", file="n.log.gz"))
+        self.assertEqual(cm.exception.status, 415)
+
+    def test_a_copytruncate_hole_in_a_gz_file_is_skipped(self):
+        path = os.path.join(self.root, "syslog.2.gz")
+        with gzip.open(path, "wb") as f:
+            f.write(b"\x00" * 100_000
+                    + f"{iso(NOW - 30)} host sshd[1]: Failed password\n".encode()
+                    + b"later failed\n")
+        page = self.logs().search(query(source="file", file="syslog.2.gz", last=10 ** 7))
+        self.assertEqual([(e["source"], e["message"]) for e in page["entries"]],
+                         [("", "later failed"), ("sshd", "Failed password")])
+
+    def test_a_pass_stops_before_rereading_a_huge_line_it_already_gave(self):
+        path = os.path.join(self.root, "h.log.gz")
+        with gzip.open(path, "wb") as f:
+            f.write(b"old failed\n" + b"c" * (30 * 1024 * 1024) + b"\nnew failed\n")
+        logs = self.logs(window_lines=2)
+        reads = []
+        real = sa._gz_readline
+        with mock.patch.object(sa, "_gz_readline",
+                               lambda text, notes: reads.append(1) or real(text, notes)):
+            page = logs.search(query(source="file", file="h.log.gz", limit=5,
+                                     levels="critical,error,warning,info"))
+        self.assertEqual([e["message"][:3] for e in page["entries"]], ["new", "ccc", "old"])
+        # pass 1 reads all (~480 pieces of the long line), pass 2 only up to line 1
+        self.assertLess(len(reads), 480 + 20)

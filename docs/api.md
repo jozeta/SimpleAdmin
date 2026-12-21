@@ -426,10 +426,30 @@ Event Log (contract tests skip for `ps` until then). Read-only.
 → `{source, kind, since, until, reached, entries:[{id, time, level, source, pid, user, uid, unit, message,
 fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
 
-- `source`: `system` (default) or `simpleadmin`. `kind` says what was read: `journald`
+- `source`: `system` (default), `simpleadmin` or `file`. `kind` says what was read: `journald`
   (`journalctl -o json -r`), `unified` (macOS `log show --style ndjson`), `file`
-  (`/var/log/syslog`, else `/var/log/messages`, read from the end), `simpleadmin`, or `null` when
-  there is no system log (no entries, and a note).
+  (`/var/log/syslog`, else `/var/log/messages`, read from the end), `simpleadmin`, `logfile`
+  (`source=file`), or `null` when there is no system log (no entries, and a note).
+- `source=file&file=<path>` searches one file from `GET /api/logs/files` (the path as listed,
+  relative to `/var/log`; anything else is 400, a path not in the current listing 404, a link
+  anywhere on the way 404, a file the account can't read 403, a binary file 415 `not_text`). The
+  answer adds `file`. Plain files are read from the end and page by byte position (`before`);
+  `.gz` files are decompressed forwards (at most 256 MB of text, else a note) in passes of the
+  newest 50 000 lines (at most 32 MB, the first 16 KB of each line) and page by line number; a
+  `.gz` cut short or damaged is read up to that point, with a note. A line is read up to 64 KB
+  (the rest skipped). NUL bytes at the start of a file or line (left by logrotate's
+  copytruncate) are skipped. Lines that start with a syslog or another common
+  time stamp (`2026-10-30 13:31:34+01`, `Mon Dec 21 00:30:13.277`) get their time, and a source
+  and PID when `name[pid]:` follows (a syslog line is only read as one when `program:` follows
+  the host, so in other logs the first word stays in the message); a time stamp out of range
+  counts as no time; other lines have `time: null`, come in file order, pass any
+  time range, and add a note. Files have no levels: each line's level is guessed from its words
+  (panic, fatal, critical → critical; error, failed, denied, refused → error; warn → warning;
+  debug, trace → debug; else info).
+- `GET /api/logs/files` → `{root, files:[{path, size, mtime, gz}]}`: the readable regular files
+  in `/var/log` and its folders two deep, a folder's own files before those in its folders (so
+  the cap of 500 leaves out deep rotated files first), in name order, no link followed below
+  `/var/log` (which may itself be a link), and journald's binary `journal/` folder left out.
 - `simpleadmin` is SimpleAdmin's own console lines since it started, the newest 5000 in memory
   (refused connections and failed or refused logins, which come from people who aren't logged
   in, are kept apart, the newest 1000, so they never push the other lines out. Each wording
@@ -491,9 +511,11 @@ fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
 
 `GET /api/logs/summary?` with the same query (`limit`, `skip` and `before` are ignored) →
 `{source, kind, since, until, bucket_s, buckets:[{t, counts:{level: n}}], levels:{level: n},
-sources:[{name, n}], total, partial, partial_reason, reached, elevated, notes}`: every matching
+sources:[{name, n}], total, untimed, partial, partial_reason, reached, elevated, notes}` (and
+`file` for a file): every matching
 entry in the range counted, by time (`buckets` from the first bucket boundary at or before
-`since`, each `bucket_s` long: 1 s, 5 s, 15 s, 1 min, 5 min, 15 min, 30 min, 1 h, 3 h, 6 h,
+`since`, each `bucket_s` long; `untimed` lines, without a time, are in `total`, `levels` and
+`sources` but not in `buckets`: 1 s, 5 s, 15 s, 1 min, 5 min, 15 min, 30 min, 1 h, 3 h, 6 h,
 1 day or 7 days, the smallest giving at most 60 buckets), by level, and by source (the top 10).
 Counting stops after 20 s (`partial_reason: "time"`) or 200 000 entries (`"count"`), with
 `reached` how far back it got. Bucket sizes past 7 days are whole days, so any range gives at

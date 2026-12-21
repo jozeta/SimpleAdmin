@@ -6,17 +6,21 @@
 # Uses _TOOL_ENV and _int_or_none from 58-services.py.
 import calendar
 import collections
+import errno
+import gzip
 import json
 import math
 import os
 import pwd
 import re
 import select
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import zlib
 
 LOG_LEVELS = ("critical", "error", "warning", "info", "debug")
 LOG_DEFAULT_LEVELS = ("critical", "error", "warning")
@@ -46,6 +50,18 @@ _WINDOW_FIRST_S = 60
 _WINDOW_MAX_S = 6 * 3600
 _WINDOW_QUICK_S = 2.0  # a window read faster than this doubles the next one
 _WINDOW_LINES = 50_000  # a window that prints more is read again, smaller
+LOG_FILES_ROOT = "/var/log"
+LOG_FILES_MAX = 500       # files listed at most
+LOG_FILES_DEPTH = 2       # folders below LOG_FILES_ROOT that are listed
+LOG_GZ_MAX_BYTES = 256 * 1024 * 1024  # text read at most from one .gz file
+LOG_LINE_MAX = 64 * 1024  # bytes of one line kept when reading files (the rest is skipped)
+_GZ_WINDOW_BYTES = 32 * 1024 * 1024  # lines of a .gz pass kept at most
+LOG_UNTIMED_TEXT = ("Lines without a time are shown in file order and the time range doesn't "
+                    "apply to them.")
+LOG_GZ_DAMAGED_TEXT = ("This compressed file ends early or is damaged (it may still be being "
+                       "written): lines after that point aren't searched.")
+LOG_GZ_CUT_TEXT = ("Only the first 256 MB of this compressed file were read: newer lines in it "
+                   "aren't searched.")
 LOG_MAX_SEARCHES = 2  # system-log searches at once
 LOG_REGEX_SCAN = 4096  # a regular expression looks at this much of each message
 LOG_REGEX_ENTRY_S = 1.0  # longest a regular expression may take on one entry
@@ -105,8 +121,17 @@ def parse_log_query(raw, now=None):
             raise _log_bad("%s can't hold control characters." % name)
     out = {}
     out["source"] = raw.get("source") or "system"
-    if out["source"] not in ("system", "simpleadmin"):
-        raise _log_bad("source must be system or simpleadmin.")
+    if out["source"] not in ("system", "simpleadmin", "file"):
+        raise _log_bad("source must be system, simpleadmin or file.")
+    out["file"] = None
+    if out["source"] == "file":
+        rel = raw.get("file", "")
+        parts = rel.split("/")
+        if not rel or len(rel) > 1024 or _CONTROL.search(rel) or rel.startswith("/") \
+                or any(p in ("", ".", "..") for p in parts):
+            raise _log_bad("file must be a path inside %s, as the file list gives it."
+                           % LOG_FILES_ROOT)
+        out["file"] = rel
     last = raw.get("last", "")
     if last != "":
         if raw.get("since", "") != "" or raw.get("until", "") != "":
@@ -323,7 +348,8 @@ def log_matcher(q, text=True):
         return needle in (text if q["case"] else text.casefold())
 
     def match(e):
-        if e["level"] not in levels or not since <= e["time"] <= until:
+        if e["level"] not in levels or (e["time"] is not None
+                                        and not since <= e["time"] <= until):
             return False
         if pid is not None and e.get("pid") != pid:
             return False
@@ -478,7 +504,7 @@ def log_summary(entries, q, deadline=None, cap=LOG_SUMMARY_CAP, stop=None):
     buckets = [{"t": first + i * size, "counts": {}}
                for i in range(int((until - first) // size) + 1)]
     levels, sources = collections.Counter(), collections.Counter()
-    total, partial, reached, last = 0, None, None, None
+    total, partial, reached, last, untimed = 0, None, None, None, 0
     helper = matches = None
     try:
         if q["mode"] == "regex" and q["pattern"] is not None:
@@ -489,11 +515,14 @@ def log_summary(entries, q, deadline=None, cap=LOG_SUMMARY_CAP, stop=None):
                 partial, reached = "count", last
                 break
             total += 1
+            levels[e["level"]] += 1
+            sources[e.get("source") or ""] += 1
+            if e["time"] is None:  # a line without a time: counted, but not on the timeline
+                untimed += 1
+                continue
             last = e["time"]
             counts = buckets[min(int((e["time"] - first) // size), len(buckets) - 1)]["counts"]
             counts[e["level"]] = counts.get(e["level"], 0) + 1
-            levels[e["level"]] += 1
-            sources[e.get("source") or ""] += 1
     except LogsTimeUp as exc:
         if stop is not None and stop.is_set():
             partial, reached = "stopped", exc.reached  # a newer count took over
@@ -508,7 +537,7 @@ def log_summary(entries, q, deadline=None, cap=LOG_SUMMARY_CAP, stop=None):
         if close:
             close()
     return {"since": since, "until": until, "bucket_s": size, "buckets": buckets,
-            "levels": dict(levels), "total": total,
+            "levels": dict(levels), "total": total, "untimed": untimed,
             "sources": [{"name": n, "n": c} for n, c in sources.most_common(LOG_SUMMARY_TOP)],
             "partial": partial is not None, "partial_reason": partial, "reached": reached}
 
@@ -650,7 +679,25 @@ def unified_argv(q, start, end):
 
 
 def syslog_entry(line, offset, now):
-    """One /var/log/syslog or messages line as a log entry, or None when it doesn't parse."""
+    """One /var/log/syslog or messages line as a log entry, or None when it doesn't parse (a
+    time stamp out of range included)."""
+    try:
+        stamped = _syslog_time(line, now)
+    except (ValueError, OverflowError, OSError):
+        return None
+    if stamped is None:
+        return None
+    t, host, rest = stamped
+    tag = _SYSLOG_TAG.match(rest)
+    source, pid, message = (tag.group(1), _int_or_none(tag.group(2)), tag.group(3)) if tag \
+        else ("", None, rest)
+    return {"id": "f:%d" % offset, "time": t, "level": "info", "source": source, "pid": pid,
+            "user": None, "uid": None, "unit": None, "message": _cut(message),
+            "fields": {"host": host}}
+
+
+def _syslog_time(line, now):
+    """(time, host, rest) of a syslog line, else None."""
     m = _SYSLOG_ISO.match(line)
     if m:
         y, mo, d, hh, mm, ss, frac, zone, host, rest = m.groups()
@@ -674,12 +721,7 @@ def syslog_entry(line, offset, now):
         t = time.mktime(fields)
         if t > now + 86400:  # December lines read in January
             t = time.mktime((year - 1,) + fields[1:])
-    tag = _SYSLOG_TAG.match(rest)
-    source, pid, message = (tag.group(1), _int_or_none(tag.group(2)), tag.group(3)) if tag \
-        else ("", None, rest)
-    return {"id": "f:%d" % offset, "time": t, "level": "info", "source": source, "pid": pid,
-            "user": None, "uid": None, "unit": None, "message": _cut(message),
-            "fields": {"host": host}}
+    return t, host, rest
 
 
 def _line_end(f, at, block=65536):
@@ -696,22 +738,26 @@ def _line_end(f, at, block=65536):
 
 
 def _lines_backwards(path, block=65536, below=None):
-    """(offset, line) from the end of a text file to its start; with `below`, only the lines
-    that start before that offset."""
-    with open(path, "rb") as f:
+    """(offset, line) from the end of a text file (a path, or a file open for binary reading)
+    to its start; with `below`, only the lines that start before that offset."""
+    with (_kept_open(path) if hasattr(path, "read") else open(path, "rb")) as f:
         f.seek(0, os.SEEK_END)
         pos = f.tell()
         if below is not None:
             pos = _line_end(f, min(below, pos) - 1) if below > 0 else 0
-        tail = b""
+        # The line not yet ended (read backwards, its start not reached) is kept to its first
+        # LOG_LINE_MAX bytes, its true length counted apart: a huge line costs time in
+        # proportion to its size, and bounded memory.
+        tail, tail_len = b"", 0
         while pos > 0:
             step = min(block, pos)
             pos -= step
             f.seek(pos)
             chunk = f.read(step) + tail
             lines = chunk.split(b"\n")
-            tail = lines[0]
-            at = pos + len(tail) + 1
+            tail_len = len(lines[0]) if len(lines) > 1 else step + tail_len
+            tail = lines[0].lstrip(b"\x00")[:LOG_LINE_MAX]  # NULs: copytruncate's hole
+            at = pos + tail_len + 1
             starts = []
             for part in lines[1:]:
                 starts.append((at, part))
@@ -721,6 +767,198 @@ def _lines_backwards(path, block=65536, below=None):
                     yield start, part.decode("utf-8", "replace")
         if tail:
             yield 0, tail.decode("utf-8", "replace")
+
+
+class _kept_open:
+    """`with` for a file someone else closes."""
+
+    def __init__(self, f):
+        self.f = f
+
+    def __enter__(self):
+        return self.f
+
+    def __exit__(self, *exc):
+        return False
+
+
+_LEVEL_WORDS = (
+    ("critical", re.compile(r"\b(panic|fatal|emerg(ency)?|crit(ical)?|alert)\b", re.I)),
+    ("error", re.compile(r"\b(err(or)?s?|fail(ed|ure|s)?|denied|refused|segfault)\b", re.I)),
+    ("warning", re.compile(r"\b(warn(ing)?s?)\b", re.I)),
+    ("debug", re.compile(r"\b(debug|trace)\b", re.I)),
+)
+
+
+def guess_level(text):
+    """A level for a line that has none (a plain log file), from the words in it."""
+    for level, words in _LEVEL_WORDS:
+        if words.search(text[:LOG_MAX_MESSAGE]):
+            return level
+    return "info"
+
+
+# Other time stamps that start lines of plain log files (macOS install.log, wifi.log and the
+# like): "2026-10-30 13:31:34+01 ...", "Mon Dec 21 00:30:13.277 ...".
+_PLAIN_ISO = re.compile(r"^(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d):(\d\d)([.,]\d+)?"
+                        r" ?(Z|[+-]\d\d(?::?\d\d)?)?\s+(.*)$", re.S)
+_PLAIN_BSD = re.compile(r"^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?([A-Z][a-z]{2}) +(\d{1,2}) "
+                        r"(\d\d):(\d\d):(\d\d)(\.\d+)?\s+(.*)$", re.S)
+_HOST_TAG = re.compile(r"^(\S{1,255}) ([^\s:\[]{1,64})\[(\d+)\]: ?(.*)$", re.S)
+
+
+def _plain_time(line, now):
+    """(time, rest) for a line that starts with one of the other time stamps, else None."""
+    m = _PLAIN_ISO.match(line)
+    if m:
+        y, mo, d, hh, mm, ss, frac, zone, rest = m.groups()
+        parts = (int(y), int(mo), int(d), int(hh), int(mm), int(ss))
+        if not (1 <= parts[1] <= 12 and 1 <= parts[2] <= 31 and parts[3] < 24 and parts[4] < 60
+                and parts[5] < 61):
+            return None
+        if not zone:
+            t = time.mktime(parts + (0, 0, -1))
+        else:
+            off = 0
+            if zone != "Z":
+                z = zone.replace(":", "")
+                off = (1 if z[0] == "+" else -1) * (int(z[1:3]) * 3600 + int(z[3:5] or 0) * 60)
+            t = calendar.timegm(parts + (0, 0, 0)) - off
+        return t + (float("0." + frac[1:]) if frac else 0.0), rest
+    m = _PLAIN_BSD.match(line)
+    if m and m.group(1) in _MONTHS:
+        mon, d, hh, mm, ss, frac, rest = m.groups()
+        year = time.localtime(now).tm_year
+        fields = (year, _MONTHS.index(mon) + 1, int(d), int(hh), int(mm), int(ss), 0, 0, -1)
+        t = time.mktime(fields)
+        if t > now + 86400:  # December lines read in January
+            t = time.mktime((year - 1,) + fields[1:])
+        return t + (float(frac) if frac else 0.0), rest
+    return None
+
+
+def file_line_entry(line, offset, now):
+    """A line of a file in /var/log as an entry: syslog lines get their time and source, lines
+    with another time stamp their time (and source when a [pid] shows it), other lines no time
+    (None). The level is guessed from the words."""
+    e = syslog_entry(line, offset, now)
+    if e is not None and not e["source"]:
+        e = None  # no "program:" after the word taken for a host: an app log, read as plain
+    if e is None:
+        e = {"id": "f:%d" % offset, "time": None, "level": "info", "source": "", "pid": None,
+             "user": None, "uid": None, "unit": None, "message": _cut(line), "fields": {}}
+        try:
+            stamped = _plain_time(line, now)
+        except (ValueError, OverflowError, OSError):
+            stamped = None  # a time stamp out of range: a line without a time
+        if stamped is not None:
+            e["time"], rest = stamped
+            tag = _HOST_TAG.match(rest)
+            if tag:
+                e["fields"] = {"host": tag.group(1)}
+                e["source"], e["pid"], rest = tag.group(2), int(tag.group(3)), tag.group(4)
+            e["message"] = _cut(rest)
+    e["level"] = guess_level(e["message"])
+    return e
+
+
+def _gz_readline(text, notes):
+    """At most LOG_LINE_MAX bytes of the next line of a .gz file; b"" at its end, and also
+    where it is cut short or damaged (with a note): what came before is still searched."""
+    try:
+        return text.readline(LOG_LINE_MAX)
+    except (OSError, EOFError, zlib.error):
+        if LOG_GZ_DAMAGED_TEXT not in notes:
+            notes.append(LOG_GZ_DAMAGED_TEXT)
+        return b""
+
+
+def _refuse_binary(head):
+    """LogsError 415 when the first bytes of a file hold NUL bytes (after any leading ones,
+    which logrotate's copytruncate leaves): it isn't text."""
+    if b"\x00" in head.lstrip(b"\x00")[:4096]:
+        raise LogsError(415, "not_text", "This file isn't text (it holds binary data), so it "
+                                         "can't be searched.")
+
+
+def list_log_files(root=LOG_FILES_ROOT, depth=LOG_FILES_DEPTH, limit=LOG_FILES_MAX):
+    """The readable regular files in `root` and its folders `depth` deep, no links followed, in
+    path order, at most `limit`: [{path (relative), size, mtime, gz}]."""
+    out = []
+    # Breadth first (the folder's own files before those in its folders), so when the cap is
+    # reached it is deep rotated files that are left out, not the main logs. journald's folder
+    # holds only binary files.
+    level_folders = [(root, "")]
+    for level in range(depth + 1):
+        deeper = []
+        for folder, rel in level_folders:
+            deeper += _list_folder(folder, rel, level < depth, out, limit)
+            if len(out) >= limit:
+                return out
+        level_folders = deeper
+    return out
+
+
+def _list_folder(folder, rel, into, out, limit):
+    """Appends the readable files of one folder to `out`; returns its folders to list next."""
+    folders = []
+    try:
+        with os.scandir(folder) as it:
+            items = sorted(it, key=lambda d: d.name)
+    except OSError:
+        return folders
+    for d in items:
+        if len(out) >= limit:
+            return folders
+        name = d.name if not rel else rel + "/" + d.name
+        try:
+            if d.is_symlink():
+                continue
+            if d.is_dir(follow_symlinks=False):
+                if into and not (not rel and d.name == "journal") and not _CONTROL.search(name):
+                    folders.append((d.path, name))
+                continue
+            if not d.is_file(follow_symlinks=False) or not os.access(d.path, os.R_OK):
+                continue
+            st = d.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        if _CONTROL.search(name):
+            continue
+        out.append({"path": name, "size": st.st_size, "mtime": st.st_mtime,
+                    "gz": name.endswith(".gz")})
+    return folders
+
+
+def open_log_file(root, rel):
+    """`rel` inside `root` opened for binary reading, one folder at a time with no link
+    followed anywhere (O_NOFOLLOW); LogsError 404 for a link, a missing or a non-regular file."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    gone = LogsError(404, "not_found", "That file isn't in %s (any more)." % root)
+    parts = rel.split("/")
+    try:
+        # the root itself may be a link (log2ram and the like); nothing under it may
+        fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                     | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        raise gone from None
+    try:
+        for part in parts[:-1]:
+            nxt = os.open(part, flags | getattr(os, "O_DIRECTORY", 0), dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        file_fd = os.open(parts[-1], flags | getattr(os, "O_NONBLOCK", 0), dir_fd=fd)
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EPERM):
+            raise LogsError(403, "forbidden", "That file can't be read by the account "
+                                              "SimpleAdmin runs as.") from None
+        raise gone from None
+    finally:
+        os.close(fd)
+    if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+        os.close(file_fd)
+        raise gone
+    return os.fdopen(file_fd, "rb")
 
 
 def run_lines(argv, deadline, stop=None):
@@ -770,7 +1008,9 @@ class Logs:
 
     def __init__(self, platform=None, elevated=False, lines=run_lines, has_journald=None,
                  files=LOG_SYSLOG_FILES, clock=time.monotonic, window_lines=_WINDOW_LINES,
-                 max_searches=LOG_MAX_SEARCHES, slot_wait=LOG_SLOT_WAIT_S):
+                 max_searches=LOG_MAX_SEARCHES, slot_wait=LOG_SLOT_WAIT_S,
+                 log_root=LOG_FILES_ROOT):
+        self._log_root = log_root
         self._slot_wait = slot_wait
         self._waiting_lock = threading.Lock()
         self._platform = platform or sys.platform
@@ -827,7 +1067,13 @@ class Logs:
                 if self._summary_stops.get(owner) is stop:
                     del self._summary_stops[owner]
 
+    def files(self):
+        """The files in /var/log that can be searched (source=file)."""
+        return {"root": self._log_root, "files": list_log_files(self._log_root)}
+
     def _run(self, q, use, empty, pool, stop=None, stopped=None):
+        if q["source"] == "file":
+            return self._run_file(q, use, pool, stop, stopped)
         kind, path = self._kind()
         elevated = self._elevated() if callable(self._elevated) else self._elevated
         notes = [] if elevated else [LOG_NOT_ELEVATED_TEXT]
@@ -837,31 +1083,10 @@ class Logs:
         else:
             # Every search ends by its deadline, so waiting here is bounded; only a few wait.
             slots = pool["slots"]
-            # A count that just stopped an older one may find that one still holding a waiting
-            # place: stopped waits leave within 0.1 s, so a count looks again for a moment.
-            ends = time.monotonic() + (0.5 if stop is not None else 0)
-            while True:
-                with self._waiting_lock:
-                    crowded = pool["waiting"] >= LOG_MAX_WAITING
-                    pool["waiting"] += not crowded
-                if not crowded or time.monotonic() >= ends:
-                    break
-                time.sleep(0.05)
-            if crowded:
-                got = False
-            else:
-                try:
-                    got = self._acquire(slots, stop)
-                finally:
-                    with self._waiting_lock:
-                        pool["waiting"] -= 1
-            if got is None:  # stopped while waiting: no slot taken, nothing read
+            if self._wait(pool, stop) is None:  # stopped while waiting: nothing read
                 page = stopped()
                 page.update(source="system", kind=kind, elevated=bool(elevated), notes=notes)
                 return page
-            if not got:
-                raise LogsError(503, "busy", "Other searches of the system log are still running. "
-                                             "Try again in a moment.")
             try:
                 deadline = self._clock() + LOG_READ_LIMIT_S
                 source = {"journald": self._journald_entries, "unified": self._unified_entries,
@@ -871,6 +1096,172 @@ class Logs:
                 slots.release()
         page.update(source="system", kind=kind, elevated=bool(elevated), notes=notes)
         return page
+
+    def _run_file(self, q, use, pool, stop, stopped):
+        """A file in /var/log: only one in the current listing, opened with no link followed."""
+        if q["file"] not in {f["path"] for f in list_log_files(self._log_root)}:
+            raise LogsError(404, "not_found", "That file isn't in %s (any more)." % self._log_root)
+        notes = []
+        f = open_log_file(self._log_root, q["file"])
+        try:
+            if q["file"].endswith(".gz"):
+                head = b""
+                with gzip.GzipFile(fileobj=f, mode="rb") as peek:
+                    try:
+                        while len(head) < 65536:
+                            piece = peek.read(4096)
+                            if not piece:
+                                break
+                            head += piece
+                    except EOFError:
+                        pass  # cut short (still being written): the rest says so later
+                    except (OSError, zlib.error):
+                        if not head:
+                            raise LogsError(415, "not_text",
+                                            "This file isn't a readable gzip file.") from None
+                _refuse_binary(head)
+            else:
+                head = f.read(65536)
+                if not head.strip(b"\x00"):  # all NUL so far (after copytruncate): its end
+                    f.seek(max(0, os.fstat(f.fileno()).st_size - 4096))
+                    head = f.read(4096)
+                _refuse_binary(head)
+            got = self._wait(pool, stop)
+            if got is None:
+                page = stopped()
+            else:
+                try:
+                    deadline = self._clock() + LOG_READ_LIMIT_S
+                    gz = q["file"].endswith(".gz")
+                    reader = (self._gz_entries if gz else self._plain_entries)(
+                        q, deadline, f, stop, notes)
+                    page = use(reader, time.monotonic() + LOG_READ_LIMIT_S)
+                finally:
+                    pool["slots"].release()
+        finally:
+            f.close()
+        shown = page.get("entries")
+        if (shown is None and page.get("untimed")) or any(e["time"] is None for e in shown or ()):
+            notes.append(LOG_UNTIMED_TEXT)
+        page.update(source="file", kind="logfile", file=q["file"], elevated=True, notes=notes)
+        return page
+
+    def _wait(self, pool, stop):
+        """A slot of `pool`: True, or None when stopped first; LogsError 503 when busy."""
+        slots = pool["slots"]
+        # A count that just stopped an older one may find that one still holding a waiting
+        # place: stopped waits leave within 0.1 s, so a count looks again for a moment.
+        ends = time.monotonic() + (0.5 if stop is not None else 0)
+        while True:
+            with self._waiting_lock:
+                crowded = pool["waiting"] >= LOG_MAX_WAITING
+                pool["waiting"] += not crowded
+            if not crowded or time.monotonic() >= ends:
+                break
+            time.sleep(0.05)
+        got = False
+        if not crowded:
+            try:
+                got = self._acquire(slots, stop)
+            finally:
+                with self._waiting_lock:
+                    pool["waiting"] -= 1
+        if got is False:
+            raise LogsError(503, "busy", "Other searches of the system log are still running. "
+                                         "Try again in a moment.")
+        return got
+
+    def _plain_entries(self, q, deadline, f, stop, notes):
+        now = time.time()
+        reached = q["until"]
+        for offset, line in _lines_backwards(f, below=q["before"]):
+            if self._clock() > deadline or (stop is not None and stop.is_set()):
+                raise LogsTimeUp(reached=reached, before=offset + 1)  # this line not read
+            line = line.lstrip("\x00")
+            if not line:
+                continue
+            e = file_line_entry(line, offset, now)
+            if e["time"] is not None:
+                reached = min(reached, e["time"])
+                if e["time"] < q["since"] - 60:  # timed lines are in order, give or take
+                    return
+            yield e
+
+    def _gz_entries(self, q, deadline, f, stop, notes):
+        """A compressed file can only be read forwards: each pass keeps the newest
+        window_lines lines below `before` (a line number) and gives them newest first; the next
+        pass reads up to the oldest of them. At most LOG_GZ_MAX_BYTES of text are read."""
+        now = time.time()
+        below = q["before"] if q["before"] is not None else math.inf
+        reached = q["until"]
+        while below > 0:
+            window = collections.deque(maxlen=self._window_lines)
+            f.seek(0)
+            read = 0
+            # A time-up in a pass has given nothing of it yet: the next page goes on from where
+            # the last pass ended (the file's end on the first pass: that page is then stuck,
+            # not short).
+            late = LogsTimeUp(reached=reached, before=below if below != math.inf else sys.maxsize)
+            kept = 0  # bytes in the window
+            with gzip.GzipFile(fileobj=f, mode="rb") as text:
+                number = -1
+                while True:
+                    # At most LOG_LINE_MAX bytes of a line are kept; the rest is read in pieces
+                    # of that size and skipped, counted against the cap and the deadline.
+                    raw = _gz_readline(text, notes)
+                    if not raw:
+                        break
+                    number += 1
+                    if number >= below:  # given by the last pass: don't read it again
+                        break
+                    read += len(raw)
+                    # NULs at the start (copytruncate's hole) are skipped, piece by piece
+                    while raw and not raw.lstrip(b"\x00") and not raw.endswith(b"\n") \
+                            and read <= LOG_GZ_MAX_BYTES:
+                        raw = _gz_readline(text, notes)
+                        read += len(raw)
+                    raw = raw.lstrip(b"\x00")
+                    rest = raw
+                    while not rest.endswith(b"\n") and read <= LOG_GZ_MAX_BYTES:
+                        rest = _gz_readline(text, notes)
+                        if not rest:
+                            break
+                        read += len(rest)
+                        if self._late(deadline, stop):
+                            raise late
+                    if read > LOG_GZ_MAX_BYTES:
+                        if LOG_GZ_CUT_TEXT not in notes:
+                            notes.append(LOG_GZ_CUT_TEXT)
+                        break
+                    if number % 4096 == 0 and self._late(deadline, stop):
+                        raise late
+                    # Only the start of a line is shown (LOG_MAX_MESSAGE): the window keeps that
+                    # much, and at most _GZ_WINDOW_BYTES in all.
+                    raw = raw[:LOG_MAX_MESSAGE + 1024]
+                    if len(window) == window.maxlen:
+                        kept -= len(window[0][1])
+                    window.append((number, raw))
+                    kept += len(raw)
+                    while kept > _GZ_WINDOW_BYTES:
+                        kept -= len(window.popleft()[1])
+            if not window:
+                return
+            for number, raw in reversed(window):
+                if self._clock() > deadline or (stop is not None and stop.is_set()):
+                    raise LogsTimeUp(reached=reached, before=number + 1)
+                line = raw.rstrip(b"\r\n").decode("utf-8", "replace")
+                if not line:
+                    continue
+                e = file_line_entry(line, number, now)
+                if e["time"] is not None:
+                    reached = min(reached, e["time"])
+                    if e["time"] < q["since"] - 60:
+                        return
+                yield e
+            below = window[0][0]
+
+    def _late(self, deadline, stop):
+        return self._clock() > deadline or (stop is not None and stop.is_set())
 
     def _acquire(self, slots, stop):
         """A slot within slot_wait: True, False (none came free) or None (stopped first). A

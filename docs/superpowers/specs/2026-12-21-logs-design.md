@@ -1,6 +1,6 @@
 # Logs: design
 
-Status: step 1 built and merged (2026-12-21); step 2a (overview, ready-made searches) built. Replaces the "Logs" part of
+Status: step 1 built and merged (2026-12-21); step 2a (overview, ready-made searches) and 2b (files in /var/log) built. Replaces the "Logs" part of
 `2026-12-21-services-and-logs-design.md`, which was the first draft.
 
 ## Why
@@ -203,3 +203,9 @@ Built in two parts: 2a (overview and ready-made searches), then 2b (files in `/v
   (`time: null`), are kept in file order, and the time range doesn't apply to them (the page
   says so).
 - The Source menu gets a "File in /var/log…" choice that shows the list.
+- Built with these calls of mine, from trying it on a real Mac: lines with the other common
+  time stamps (`2026-10-30 13:31:34+01 host program[pid]:` in install.log, `Mon Dec 21
+  00:30:13.277` in wifi.log) get their time too; a level is guessed from each line's words, since
+  plain files have none; a binary file (macOS `DiagnosticMessages/*.asl`) is refused (415) rather
+  than shown as garbage; "Show surrounding entries" is hidden for a file, which is already in
+  order.

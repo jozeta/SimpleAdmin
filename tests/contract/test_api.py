@@ -1387,12 +1387,34 @@ class LogsTests(ContractCase):
         resp = client.get("/api/logs/summary")
         self.assertEqual((resp.status, resp.json()["error"]), (403, "feature_off"))
 
+    def test_files_in_var_log(self):
+        _, client = self.logged_in()
+        body = client.get("/api/logs/files").json()
+        self.assertEqual(set(body), {"root", "files"})
+        self.assertLessEqual(len(body["files"]), 500)
+        for f in body["files"]:
+            self.assertEqual(set(f), {"path", "size", "mtime", "gz"})
+            self.assertFalse(f["path"].startswith("/") or ".." in f["path"].split("/"))
+        for bad, status in (("../etc/passwd", 400), ("no-such-file-here.log", 404)):
+            resp = client.get("/api/logs?source=file&file=" + bad)
+            self.assertEqual(resp.status, status, bad)
+        plain = [f for f in body["files"] if not f["gz"] and f["size"] < 50_000_000]
+        if plain:
+            resp = client.get("/api/logs?source=file&limit=5&last=31536000&file="
+                              + urllib.parse.quote(plain[0]["path"]))
+            self.assertIn(resp.status, (200, 403, 415), resp.body)  # 415: a binary file
+            if resp.status == 200:
+                page = resp.json()
+                self.assertEqual((page["source"], page["kind"], page["file"]),
+                                 ("file", "logfile", plain[0]["path"]))
+
     def test_summary(self):
         _, client = self.logged_in()
         body = client.get("/api/logs/summary?source=simpleadmin&last=600"
                           "&levels=critical,error,warning,info,debug").json()
         self.assertEqual(set(body), {"source", "kind", "since", "until", "bucket_s", "buckets",
-                                     "levels", "sources", "total", "partial", "partial_reason",
+                                     "levels", "sources", "total", "untimed", "partial",
+                                     "partial_reason",
                                      "reached", "elevated", "notes"})
         self.assertEqual(body["bucket_s"], 15)
         self.assertGreaterEqual(body["total"], 1)  # at least the login

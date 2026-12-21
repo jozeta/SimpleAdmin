@@ -67,7 +67,7 @@ Linux, and runs only while you need it.
 | Processes | Every process with name, PID, user, CPU and memory, sortable and searchable and refreshed every 3 s; end or force-end a process after a confirmation; start a command (macOS and Linux; Windows follows) |
 | Terminal | A real terminal (bash/zsh, or PowerShell on Windows) with colours and full-screen programs |
 | Services | Every service with its state; start, stop or restart one (systemd and launchd built; Windows services follow) |
-| Logs | Search the system log (journald, the macOS unified log or syslog) and SimpleAdmin's own record of who did what: text, whole word or regular expression, levels, a time range, source, PID, user and terms to leave out; matches and up to five highlight terms marked; every field of an entry and the minutes around it; an overview timeline with counts by level and the busiest sources; ready-made searches for logins, sudo, account changes, crashes and the firewall; export as CSV or JSON (macOS and Linux; Windows follows) |
+| Logs | Search the system log (journald, the macOS unified log or syslog) and SimpleAdmin's own record of who did what: text, whole word or regular expression, levels, a time range, source, PID, user and terms to leave out; matches and up to five highlight terms marked; every field of an entry and the minutes around it; an overview timeline with counts by level and the busiest sources; ready-made searches for logins, sudo, account changes, crashes and the firewall; any file in /var/log, rotated `.gz` files too; export as CSV or JSON (macOS and Linux; Windows follows) |
 | Updates | See pending OS and package updates and apply all or some of them |
 | Power | Restart or shut down the machine |
 | Security | Read-only checks of the firewall, disk encryption, automatic updates and other basic protections, and of SimpleAdmin's own settings, each with what to change (macOS and Linux; Windows follows) |
@@ -134,7 +134,7 @@ terminals, log file) once it is merged.
 | `LOG_FILE` | `""` | Also write the console log (start, refused connections, actions and who did them) to this file, with date and time; empty = console only. Never written through a link, and kept readable by its owner only |
 | `ALLOWED_NETWORKS` | `["private"]` | Who may connect: `private` means this machine and private LAN addresses; or list CIDRs |
 | `SHELL` | `""` | The terminal's shell; empty means your login shell, or PowerShell on Windows |
-| `FEATURES` | all on | One switch per menu section (`dashboard`, `files`, `editor`, `processes`, `terminal`, `services`, `logs`, `users`, `security`, `updates`, `power`). `False` removes the section from the menu and switches off everything behind it |
+| `FEATURES` | all on | One switch per menu section (`dashboard`, `files`, `editor`, `processes`, `terminal`, `services`, `logs`, `users`, `security`, `updates`, `power`). `False` removes the section from the menu and switches off everything behind it (`logs` also covers reading files in `/var/log`, whatever `files` is set to) |
 | `EXTRA_HOSTS` | `[]` | Extra host names or IP addresses it answers to and puts in its certificate, such as a router DNS name (`server.home.arpa`) or a Tailscale name. Exact names only: no wildcards, ports or `https://`. List only names you control. macOS and Linux for now; Windows follows. |
 | `STATE_DIR` | `~/.simpleadmin` or `%LOCALAPPDATA%\SimpleAdmin` | Where the generated certificate is kept, and on Linux the expiry each locked account had before (`account-locks.json`) |
 
@@ -165,6 +165,11 @@ terminals, log file) once it is merged.
   numbers. Very busy logs (Info on macOS can be millions of entries an hour) are counted from
   the newest back for at most 20 seconds or 200 000 entries; the rest of the range is marked
   **Not counted**.
+- **Search a file in /var/log:** choose **File in /var/log…** under Source and pick a file
+  (two folders deep, rotated `.gz` files too). Search, levels and filters work as usual. Plain
+  files have no levels, so each line's is guessed from its words (error, failed, warning, …).
+  Lines without a time stamp are shown in file order, marked with a dash, and kept whatever the
+  time range. Binary files can't be searched.
 - **Use a ready-made search:** pick one from **Ready-made…** next to Time: logins, sudo, account
   changes, service failures or crashes, out of memory and the firewall (Linux and macOS each have
   their own), or logins, file changes, actions and refused connections in SimpleAdmin's record. It

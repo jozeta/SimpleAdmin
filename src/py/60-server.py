@@ -754,6 +754,7 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/api/services/action"): self._api_services_action,
             ("GET", "/api/logs"): self._api_logs,
             ("GET", "/api/logs/summary"): self._api_logs_summary,
+            ("GET", "/api/logs/files"): self._api_logs_files,
             ("POST", "/api/keepalive"): self._api_keepalive,
             ("POST", "/api/stop"): self._api_stop,
             ("GET", "/ws/stats"): self._ws_stats,
@@ -1013,6 +1014,9 @@ class Handler(BaseHTTPRequestHandler):
         owner = (token, view if re.fullmatch(r"[A-Za-z0-9]{1,32}", view) else "")
         self._logs_call(lambda q: activity_record.summary(q) if q["source"] == "simpleadmin"
                         else self.server.logs.summary(q, owner=owner))
+
+    def _api_logs_files(self, token):
+        self._json(200, self.server.logs.files())
 
     def _logs_call(self, run):
         try:

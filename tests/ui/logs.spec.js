@@ -437,3 +437,64 @@ test.describe("ready-made searches", () => {
     await expect(pick(page).locator("option")).toContainText(["Ready-made…", "Logins", "sudo and su", "Account changes", "Service failures", "Kernel and out of memory", "Firewall"]);
   });
 });
+
+test.describe("files in /var/log", () => {
+  const FILES = { root: "/var/log", files: [
+    { path: "auth.log", size: 2048, mtime: T0, gz: false },
+    { path: "nginx/error.log.1.gz", size: 3 * 1024 * 1024, mtime: T0 - 86400, gz: true },
+  ] };
+  const fileAnswer = () => answer({
+    source: "file", kind: "logfile", file: "auth.log",
+    notes: ["Lines without a time are shown in file order and the time range doesn't apply to them."],
+    entries: [
+      e({ id: "f:40", time: null, level: "error", source: "", pid: null, user: null, unit: null, message: "ERROR plain line" }),
+      e({ id: "f:0", time: T0, level: "info", message: "Accepted publickey for root" }),
+    ],
+  });
+
+  test("choose a file, search it, lines without a time", async ({ page, server, cspErrors }) => {
+    const calls = await fake(page, (params) => (params.source === "file" ? fileAnswer() : answer()),
+      (params) => summaryAnswer(params.source === "file" ? { source: "file", untimed: 1, total: 6 } : {}));
+    let listed = 0;
+    await page.route("**/api/logs/files", (route) => {
+      listed += 1;
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify(FILES) });
+    });
+    await openLogs(page, server);
+    await expect(page.getByLabel("File in /var/log", { exact: true })).toBeHidden();
+    await page.getByLabel("Source", { exact: true }).selectOption("file");
+    const picker = page.getByLabel("File in /var/log", { exact: true });
+    await expect(picker).toBeVisible();
+    await expect(picker.locator("option")).toContainText(["Choose a file…", "auth.log (2 KB)", "nginx/error.log.1.gz (3 MB, compressed)"]);
+    expect(listed).toBe(1);
+    const before = calls.length;
+    await picker.selectOption("auth.log");
+    await expect.poll(() => calls.length).toBe(before + 1);
+    expect(calls.at(-1)).toMatchObject({ source: "file", file: "auth.log" });
+    await expect(rows(page).nth(0).locator(".sa-log-time")).toHaveText("—");
+    await expect(page.getByText("Lines without a time are shown in file order")).toBeVisible();
+    await expect(page.locator(".sa-log-overview")).toContainText("1 line without a time isn't on the timeline");
+    await rows(page).nth(0).locator(".sa-log-open").click();
+    const dialog = page.locator("dialog.sa-log-details");
+    await expect(dialog).toContainText("No time in this line");
+    await expect(dialog.getByRole("button", { name: "Show surrounding entries" })).toBeHidden();
+    expect(cspErrors).toEqual([]);
+  });
+
+  test("Search without a file chosen says so", async ({ page, server }) => {
+    await fake(page);
+    await page.route("**/api/logs/files", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify(FILES) }));
+    await openLogs(page, server);
+    await page.getByLabel("Source", { exact: true }).selectOption("file");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect(page.getByText("Choose a file in /var/log.")).toBeVisible();
+  });
+
+  test("no files to read", async ({ page, server }) => {
+    await fake(page);
+    await page.route("**/api/logs/files", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ root: "/var/log", files: [] }) }));
+    await openLogs(page, server);
+    await page.getByLabel("Source", { exact: true }).selectOption("file");
+    await expect(page.getByLabel("File in /var/log", { exact: true }).locator("option")).toHaveText(["No readable files in /var/log"]);
+  });
+});

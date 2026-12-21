@@ -163,8 +163,11 @@ export function mountOverview({ fmt, onZoom, onSource }) {
         ? `Counted the newest ${nf.format(data.total)}, back to ${fmt(data.reached, data.until - data.since > 86400)}: there are more. Leave out Info and Debug, or narrow the search, to count the whole range.`
         : `Counted back to ${fmt(data.reached, data.until - data.since > 86400)} in about 20 seconds: older entries aren't in these numbers.`)
       : data.partial ? "Counting stopped after about 20 seconds: older entries aren't in these numbers." : "";
-    note.textContent = cut;
-    note.hidden = !cut;
+    const untimed = data.untimed
+      ? `${nf.format(data.untimed)} ${data.untimed === 1 ? "line without a time isn't" : "lines without a time aren't"} on the timeline.`
+      : "";
+    note.textContent = [cut, untimed].filter(Boolean).join(" ");
+    note.hidden = !note.textContent;
     levelList.replaceChildren(...ORDER.filter((lv) => data.levels[lv]).map((lv) => h("li", { class: "sa-log-ov-level" }, [
       h("span", { class: `sa-log-key-line sa-lv-${lv}`, attrs: { "aria-hidden": "true" } }),
       h("span", { class: "sa-log-ov-word", text: WORD[lv] }),
