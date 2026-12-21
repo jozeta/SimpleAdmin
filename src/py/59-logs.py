@@ -230,7 +230,8 @@ for line in src:
     out.write(b"".join(marks) + b"\\n")
     out.flush()
 """
-_REGEX_BATCH = 256
+_REGEX_BATCH = 64
+_REGEX_BATCH_MAX_S = 5.0  # however many entries, a batch that takes longer is refused
 
 
 class RegexHelper:
@@ -257,27 +258,24 @@ class RegexHelper:
         try:
             self._proc.stdin.write(json.dumps(value).encode() + b"\n")
             self._proc.stdin.flush()
-        except OSError:
+        except (OSError, ValueError):
             raise LogsError(502, "failed", "The regular expression couldn't be run.") from None
 
-    def search_many(self, pairs, deadline=None):
+    def search_many(self, pairs):
         """[[message, source], ...] -> [True when the expression is found in either, ...].
-        The batch may take limit_s an entry; past the monotonic deadline, LogsTimeUp."""
+        The batch may take limit_s an entry, at most _REGEX_BATCH_MAX_S: its own limit, not the
+        search's deadline, so a batch always gets an answer or a refusal."""
+        if self._proc is None:
+            raise LogsError(502, "failed", "The regular expression couldn't be run.")
         self._send([[m[:LOG_REGEX_SCAN], s[:LOG_REGEX_SCAN]] for m, s in pairs])
         fd = self._proc.stdout.fileno()
         answer = b""
-        end = time.monotonic() + self._limit * len(pairs)
-        if deadline is not None and deadline < end:
-            end, at_deadline = deadline, True
-        else:
-            at_deadline = False
+        end = time.monotonic() + min(self._limit * len(pairs), _REGEX_BATCH_MAX_S)
         while not answer.endswith(b"\n"):
             left = end - time.monotonic()
             ready, _, _ = select.select([fd], [], [], max(left, 0)) if left > 0 else ([], [], [])
             if not ready:
                 self.close()
-                if at_deadline:
-                    raise LogsTimeUp()
                 raise _log_bad("The regular expression took too long on the log's entries (over "
                                "%g s an entry). Write a simpler one." % self._limit)
             chunk = os.read(fd, 65536)
@@ -287,12 +285,13 @@ class RegexHelper:
         return [c == ord("1") for c in answer[:len(pairs)]]
 
     def close(self):
-        if self._proc is None:
+        proc, self._proc = self._proc, None
+        if proc is None:
             return
-        if self._proc.poll() is None:
-            self._proc.kill()
-        self._proc.wait()
-        for f in (self._proc.stdin, self._proc.stdout):
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        for f in (proc.stdin, proc.stdout):
             try:
                 f.close()
             except OSError:
@@ -338,55 +337,36 @@ def log_matcher(q, text=True):
 
 def _matches(entries, q, helper, deadline):
     """The entries that pass q, in order. With a helper, the regular expression is run on
-    batches. At the deadline, LogsTimeUp names the oldest time read in full (entries are only
-    roughly in order), so the next page neither repeats nor skips any."""
+    batches, each finished even past the deadline (it has its own limit). At the deadline,
+    LogsTimeUp names the newest entry not yet checked: the next page starts there, so nothing
+    is skipped (on a log slightly out of order a few may show twice)."""
     match = log_matcher(q, text=helper is None)
-    oldest = None  # the oldest time of the entries handed on or ruled out
     batch = []
 
-    def done(e):
-        nonlocal oldest
-        oldest = e["time"] if oldest is None else min(oldest, e["time"])
-
     def verdicts():
-        try:
-            found = helper.search_many([(e["message"], e.get("source") or "") for e in batch],
-                                       deadline)
-        except LogsTimeUp:
-            first = max(e["time"] for e in batch)  # nothing in the batch was checked
-            raise LogsTimeUp(reached=first if oldest is None else min(oldest, first)) from None
-        for e in batch:
-            done(e)
-        return [e for e, ok in zip(batch, found) if ok]
-
-    def stop(e):
-        reached = e["time"] if oldest is None else min(oldest, e["time"])
-        return LogsTimeUp(reached=reached)
+        nonlocal batch
+        pending, batch = batch, []
+        found = helper.search_many([(e["message"], e.get("source") or "") for e in pending])
+        return [e for e, ok in zip(pending, found) if ok]
     try:
         for e in entries:
             if deadline is not None and time.monotonic() > deadline:
                 if batch:
-                    found, batch = verdicts(), []
-                    yield from found
-                raise stop(e)
-            if not match(e):
-                done(e)
-            elif helper is None:
-                done(e)
-                yield e
-            else:
-                batch.append(e)
-                if len(batch) >= _REGEX_BATCH:
-                    found, batch = verdicts(), []
-                    yield from found
-    except LogsTimeUp:  # from the reader: what it says it read in full
+                    yield from verdicts()
+                raise LogsTimeUp(reached=e["time"])
+            if match(e):
+                if helper is None:
+                    yield e
+                else:
+                    batch.append(e)
+                    if len(batch) >= _REGEX_BATCH:
+                        yield from verdicts()
+    except LogsTimeUp:  # from the reader, or above: the batch so far is checked first
         if batch:
-            found, batch = verdicts(), []
-            yield from found
+            yield from verdicts()
         raise
     if batch:
-        found, batch = verdicts(), []
-        yield from found
+        yield from verdicts()
 
 
 def log_page(entries, q, regex_entry_s=LOG_REGEX_ENTRY_S, deadline=None):
@@ -422,8 +402,8 @@ def log_page(entries, q, regex_entry_s=LOG_REGEX_ENTRY_S, deadline=None):
             close()
     nxt = None
     if partial and reached is not None:
-        # Go on from where reading stopped: everything newer was read, matched or not.
-        last = min(reached, out[-1]["time"]) if out else reached
+        # Go on from where reading stopped: everything newer was checked, matched or not.
+        last = min(reached, q["until"])
     elif more and out:
         last = out[-1]["time"]
     else:

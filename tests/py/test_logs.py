@@ -518,7 +518,32 @@ class ReviewFixTests(unittest.TestCase):
         page = sa.log_page(iter(entries), q, regex_entry_s=1.0)
         self.assertEqual(page["entries"], [])
 
-    def test_reached_is_the_oldest_time_read(self):
+    def test_a_time_up_with_a_batch_waiting_still_matches_it(self):
+        q = query(mode="regex", q="needle", since=0)
+        entries = [entry(NOW - i, "needle" if i % 2 else "hay") for i in range(10)]
+        ticks = iter([0] * 6)  # the deadline passes at the seventh entry
+        saved = sa.time.monotonic
+        sa.time.monotonic = lambda: next(ticks, 100)
+        try:
+            page = sa.log_page(iter(entries), q, deadline=50)
+        finally:
+            sa.time.monotonic = saved
+        self.assertEqual([e["time"] for e in page["entries"]], [NOW - 1, NOW - 3, NOW - 5])
+        self.assertEqual(page["next"]["until"], NOW - 6)  # the first entry not checked
+
+    def test_a_runaway_expression_is_refused_even_with_the_deadline_near(self):
+        saved = sa._nested_repeat
+        sa._nested_repeat = lambda text: False
+        try:
+            q = query(mode="regex", q="(a|aa)+$", since=0)
+        finally:
+            sa._nested_repeat = saved
+        entries = [entry(NOW - 1, "a" * 60 + "!")] + [entry(NOW - 2 - i) for i in range(300)]
+        with self.assertRaises(sa.LogsError) as cm:
+            sa.log_page(iter(entries), q, deadline=time.monotonic() + 3)
+        self.assertIn("took too long", cm.exception.message)
+
+    def test_reached_is_the_newest_entry_not_checked(self):
         q = query(since=0, q="needle")
         entries = [entry(NOW - 5, "hay"), entry(NOW - 3, "hay"), entry(NOW - 4, "hay")]
         clock = iter([0, 0, 100, 100])  # the deadline passes at the third entry
@@ -528,15 +553,15 @@ class ReviewFixTests(unittest.TestCase):
             page = sa.log_page(iter(entries), q, deadline=50)
         finally:
             sa.time.monotonic = saved
-        self.assertEqual(page["next"]["until"], NOW - 5)  # not NOW - 4
+        self.assertEqual(page["next"]["until"], NOW - 4)  # never checked: not skipped
 
     def test_regular_expressions_go_to_the_helper_in_batches(self):
         calls = []
         real = sa.RegexHelper.search_many
 
-        def counted(self, pairs, deadline=None):
+        def counted(self, pairs):
             calls.append(len(pairs))
-            return real(self, pairs, deadline)
+            return real(self, pairs)
         sa.RegexHelper.search_many = counted
         try:
             q = query(mode="regex", q=r"needle\d", since=0, limit=5)
@@ -546,7 +571,7 @@ class ReviewFixTests(unittest.TestCase):
         finally:
             sa.RegexHelper.search_many = real
         self.assertEqual(len(page["entries"]), 1)
-        self.assertLessEqual(len(calls), 25)
+        self.assertLessEqual(len(calls), 5000 // 64 + 1)  # not one call an entry
 
     def test_a_helper_that_cannot_start_is_an_error(self):
         saved = sa.sys.executable
