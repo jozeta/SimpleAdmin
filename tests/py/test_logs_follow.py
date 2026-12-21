@@ -1,0 +1,233 @@
+"""Logs follow: new entries as they come, from a tool's stream, a file or SimpleAdmin's record."""
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+from tests.helpers import load_built_python
+
+sa = load_built_python()
+
+
+def query(**kw):
+    return sa.parse_log_query({k: str(v) for k, v in kw.items()})
+
+
+def journal(message, priority=3, pid=7, ident="sshd"):
+    return json.dumps({"MESSAGE": message, "PRIORITY": str(priority), "_PID": str(pid),
+                       "SYSLOG_IDENTIFIER": ident,
+                       "__REALTIME_TIMESTAMP": str(int(time.time() * 1e6)),
+                       "__CURSOR": "c-" + message})
+
+
+def script(lines, then="time.sleep(30)", stderr="", code=0):
+    """argv of a Python that prints `lines`, then runs `then` (or writes stderr and exits)."""
+    body = "import sys, time\n"
+    for line in lines:
+        body += f"print({line!r}, flush=True)\n"
+    if stderr:
+        body += f"sys.stderr.write({stderr!r}); sys.exit({code})\n"
+    else:
+        body += then + "\n"
+    return [sys.executable, "-c", body]
+
+
+def wait_for(follow, count, timeout=5.0):
+    got, dropped = [], 0
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        batch = follow.take()
+        got += batch["entries"]
+        dropped += batch["dropped"]
+        if len(got) >= count or follow.failed:
+            break
+        time.sleep(0.05)
+    return got, dropped
+
+
+class ArgvTests(unittest.TestCase):
+    def test_journalctl_follows_from_now_with_levels_and_pid(self):
+        argv = sa.follow_argv("journald", query(pid=5))
+        self.assertEqual(argv[0], "journalctl")
+        for part in ("-f", "-o", "json", "--all", "--no-pager"):
+            self.assertIn(part, argv)
+        self.assertEqual(argv[argv.index("-n") + 1], "0")
+        self.assertEqual(argv[argv.index("-p") + 1], "0..4")
+        self.assertIn("_PID=5", argv)
+        self.assertFalse(any(a.startswith("--since") for a in argv))
+
+    def test_log_stream_with_levels_and_text(self):
+        argv = sa.follow_argv("unified", query(levels="error,info", q="disk"))
+        self.assertEqual(argv[:4], ["/usr/bin/log", "stream", "--style", "ndjson"])
+        self.assertEqual(argv[argv.index("--level") + 1], "info")
+        predicate = argv[argv.index("--predicate") + 1]
+        self.assertIn("messageType == error", predicate)
+        self.assertIn('CONTAINS[c] "disk"', predicate)
+        argv = sa.follow_argv("unified", query(levels="debug"))
+        self.assertEqual(argv[argv.index("--level") + 1], "debug")
+
+
+class StreamFollowTests(unittest.TestCase):
+    def logs(self, **kw):
+        return sa.Logs(platform="linux", elevated=True, has_journald=True, **kw)
+
+    def follow(self, lines, q=None, logs=None, **kw):
+        logs = logs or self.logs()
+        with mock.patch.object(sa, "follow_argv", lambda kind, q: script(lines, **kw)):
+            f = logs.follow(q or query())
+        self.addCleanup(f.close)
+        return f
+
+    def test_new_entries_that_match_come_oldest_first(self):
+        f = self.follow([journal("one failed"), journal("quiet", priority=6),
+                         "not json", journal("two failed")])
+        got, dropped = wait_for(f, 2)
+        self.assertEqual([e["message"] for e in got], ["one failed", "two failed"])
+        self.assertEqual(dropped, 0)
+        self.assertEqual(f.info["kind"], "journald")
+        self.assertEqual(f.info["source"], "system")
+
+    def test_search_text_exclude_and_regex_filter(self):
+        lines = [journal("disk full"), journal("disk full cron"), journal("net down")]
+        got, _ = wait_for(self.follow(lines, query(q="disk", exclude="cron")), 1)
+        time.sleep(0.2)
+        self.assertEqual([e["message"] for e in got], ["disk full"])
+        got, _ = wait_for(self.follow(lines, query(q="^(disk|net) (full|down)$",
+                                                     mode="regex")), 3)
+        self.assertEqual([e["message"] for e in got], ["disk full", "net down"])
+
+    def test_the_time_range_doesnt_apply(self):
+        old = json.dumps({"MESSAGE": "old failed", "PRIORITY": "3",
+                          "__REALTIME_TIMESTAMP": "1000000"})
+        got, _ = wait_for(self.follow([old], query(last=60)), 1)
+        self.assertEqual([e["message"] for e in got], ["old failed"])
+
+    def test_more_than_the_queue_keeps_the_newest_and_counts_the_rest(self):
+        f = self.follow([journal(f"m{i}") for i in range(10)],
+                        logs=self.logs(follow_queue=3))
+        time.sleep(1.0)
+        batch = f.take()
+        self.assertEqual([e["message"] for e in batch["entries"]], ["m7", "m8", "m9"])
+        self.assertEqual(batch["dropped"], 7)
+        self.assertEqual(f.take(), {"entries": [], "dropped": 0})
+
+    def test_a_batch_is_at_most_n_entries(self):
+        f = self.follow([journal(f"m{i}") for i in range(5)])
+        time.sleep(1.0)
+        self.assertEqual(len(f.take(2)["entries"]), 2)
+        self.assertEqual(len(f.take(10)["entries"]), 3)
+
+    def test_a_tool_that_stops_says_why(self):
+        f = self.follow([], stderr="No journal files were opened due to insufficient permissions.",
+                        code=1)
+        wait_for(f, 1)
+        self.assertIn("insufficient permissions", f.failed)
+
+    def test_close_ends_the_tool_and_frees_the_place(self):
+        logs = self.logs(max_follows=1)
+        f = self.follow([journal("x")], logs=logs)
+        with mock.patch.object(sa, "follow_argv", lambda kind, q: script([])):
+            with self.assertRaises(sa.LogsError) as cm:
+                logs.follow(query())
+            self.assertEqual(cm.exception.status, 503)
+        f.close()
+        f.close()  # twice is fine
+        with mock.patch.object(sa, "follow_argv", lambda kind, q: script([])):
+            g = logs.follow(query())
+        g.close()
+
+    def test_no_log_is_a_404(self):
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=False, files=())
+        with self.assertRaises(sa.LogsError) as cm:
+            logs.follow(query())
+        self.assertEqual(cm.exception.status, 404)
+
+
+class FileFollowTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.root, ignore_errors=True))
+        self.path = os.path.join(self.root, "app.log")
+        self.append("before failed\n")
+
+    def append(self, text, path=None):
+        with open(path or self.path, "a", encoding="utf-8") as f:
+            f.write(text)
+
+    def follow(self, **kw):
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True, log_root=self.root)
+        f = logs.follow(query(source="file", file="app.log", **kw))
+        self.addCleanup(f.close)
+        return f
+
+    def test_lines_added_after_the_start_come_whole(self):
+        f = self.follow()
+        self.assertEqual(f.take()["entries"], [])
+        self.append("one failed\ntwo fail")
+        got, _ = wait_for(f, 1)
+        self.assertEqual([e["message"] for e in got], ["one failed"])
+        self.append("ed\n")
+        got, _ = wait_for(f, 1)
+        self.assertEqual([e["message"] for e in got], ["two failed"])
+        self.assertEqual(f.info, {"source": "file", "kind": "logfile", "file": "app.log",
+                                  "elevated": True, "notes": []})
+
+    def test_a_rotated_file_is_followed_under_its_name(self):
+        f = self.follow()
+        self.append("last old failed\n")
+        os.rename(self.path, self.path + ".1")
+        self.append("first new failed\n")
+        got, _ = wait_for(f, 2)
+        self.assertEqual([e["message"] for e in got], ["last old failed", "first new failed"])
+
+    def test_a_truncated_file_is_read_from_its_start(self):
+        f = self.follow()
+        f.take()
+        with open(self.path, "w", encoding="utf-8") as out:
+            out.write("again failed\n")
+        got, _ = wait_for(f, 1)
+        self.assertEqual([e["message"] for e in got], ["again failed"])
+
+    def test_compressed_and_unlisted_files_are_refused(self):
+        with open(os.path.join(self.root, "old.gz"), "wb") as out:
+            out.write(b"\x1f\x8b")
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True, log_root=self.root)
+        with self.assertRaises(sa.LogsError) as cm:
+            logs.follow(query(source="file", file="old.gz"))
+        self.assertEqual((cm.exception.status, cm.exception.code), (400, "not_followable"))
+        with self.assertRaises(sa.LogsError) as cm:
+            logs.follow(query(source="file", file="nope.log"))
+        self.assertEqual(cm.exception.status, 404)
+
+    def test_the_syslog_file_is_followed_when_there_is_no_journal(self):
+        syslog = os.path.join(self.root, "syslog")
+        self.append("Dec 21 10:00:00 host sshd[1]: old\n", syslog)
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=False, files=(syslog,))
+        f = logs.follow(query(levels="info"))
+        self.addCleanup(f.close)
+        self.append("Dec 21 10:00:01 host sshd[2]: Accepted key\n", syslog)
+        got, _ = wait_for(f, 1)
+        self.assertEqual([(e["source"], e["message"]) for e in got], [("sshd", "Accepted key")])
+        self.assertEqual(f.info["kind"], "file")
+
+
+class RecordFollowTests(unittest.TestCase):
+    def test_lines_added_after_the_start(self):
+        record = sa.ActivityRecord()
+        record.add("Error: before")
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True)
+        f = logs.follow(query(source="simpleadmin", levels="error,warning,info"), record=record)
+        self.addCleanup(f.close)
+        record.add("Logged in (from 10.0.0.2)")
+        record.add("Login failed (from 10.0.0.9)")
+        got, _ = wait_for(f, 2)
+        self.assertEqual([e["message"] for e in got],
+                         ["Logged in (from 10.0.0.2)", "Login failed (from 10.0.0.9)"])
+        self.assertEqual(f.info["kind"], "simpleadmin")
+
+
+if __name__ == "__main__":
+    unittest.main()

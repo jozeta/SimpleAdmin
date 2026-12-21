@@ -48,8 +48,8 @@ BAD_HOST_TEXT = ("This address isn't allowed. Open one of the addresses SimpleAd
 
 # Paths that belong to one FEATURES switch; the rest are always on.
 FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard",
-                 "/api/security": "security", "/ws/terminal": "terminal"}
-WS_PATHS = ("/ws/stats", "/ws/terminal")
+                 "/api/security": "security", "/ws/terminal": "terminal", "/ws/logs": "logs"}
+WS_PATHS = ("/ws/stats", "/ws/terminal", "/ws/logs")
 TERMINAL_SEND_TIMEOUT_S = 30.0  # a slow phone link may take a while to take a burst of output
 TERMINAL_GRACE_S = 2.0          # SIGHUP, then SIGKILL after this long
 TERMINAL_CUT_S = 1.0            # logout or stop: a terminal socket still open after this is cut
@@ -759,6 +759,7 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/api/stop"): self._api_stop,
             ("GET", "/ws/stats"): self._ws_stats,
             ("GET", "/ws/terminal"): self._ws_terminal,
+            ("GET", "/ws/logs"): self._ws_logs,
         }
         action = users_action(path)
         if path == "/api/users":
@@ -1303,6 +1304,82 @@ class Handler(BaseHTTPRequestHandler):
             if opcode == WS_PING:
                 self._ws_send(sock, payload, WS_PONG)
             # Pongs and data frames from the client are ignored in this version.
+
+    def _ws_logs(self):
+        """New log entries as they come: {type: start} first, then {type: entries} batches
+        every LOG_FOLLOW_EVERY_S while there are any. A background stream: not activity."""
+        token = self._ws_checks()
+        if token is None:
+            return
+        # The search's own problems are sent in the stream ({type: error}, then close code
+        # 4000 + the HTTP status): a page can't read the status of a refused upgrade.
+        self._ws_accept()
+        sock = self.connection
+        try:
+            q = parse_log_query(self._query())
+            follow = self.server.logs.follow(q, record=activity_record)
+        except (LogsError, OSError) as exc:
+            if isinstance(exc, LogsError):
+                status, code, message = exc.status, exc.code, exc.message
+            else:
+                status, code, message = 502, "failed", "The log couldn't be read: %s." % (
+                    _printable(exc.strerror or exc, 200))
+            try:
+                self._ws_send(sock, json.dumps({"type": "error", "error": code,
+                                                "message": message}).encode("utf-8"), WS_TEXT)
+            except OSError:
+                return
+            self._ws_close(sock, 4000 + status)
+            return
+        try:
+            self._ws_run(self._logs_loop, sock, token, follow)
+        finally:
+            follow.close()
+
+    def _logs_loop(self, sock, token, follow):
+        reader = SocketReader(sock)
+        try:
+            self._ws_send(sock, json.dumps(dict(follow.info, type="start")).encode("utf-8"),
+                          WS_TEXT)
+            next_push = time.monotonic() + LOG_FOLLOW_EVERY_S
+            while True:
+                if self.server.stopping.is_set():
+                    self._ws_close(sock, 1001)
+                    return
+                if not self.server.sessions.valid(token):
+                    self._ws_close(sock, 1008)
+                    return
+                now = time.monotonic()
+                if now >= next_push:
+                    next_push = now + LOG_FOLLOW_EVERY_S
+                    batch = follow.take()
+                    if batch["entries"] or batch["dropped"]:
+                        self._ws_send(sock, json.dumps(dict(batch, type="entries"))
+                                      .encode("utf-8"), WS_TEXT)
+                    if follow.failed:
+                        self._ws_send(sock, json.dumps({"type": "error", "error": "failed",
+                                                        "message": follow.failed})
+                                      .encode("utf-8"), WS_TEXT)
+                        self._ws_close(sock, 1011)
+                        return
+                sock.settimeout(max(0.01, min(WS_POLL_S, next_push - time.monotonic())))
+                try:
+                    opcode, payload = read_frame(reader)
+                except socket.timeout:
+                    reader.rewind()
+                    continue
+                except WebSocketError as exc:
+                    self._ws_close(sock, exc.code)
+                    return
+                reader.commit()
+                if opcode == WS_CLOSE:
+                    self._ws_close(sock, 1000)
+                    return
+                if opcode == WS_PING:
+                    self._ws_send(sock, payload, WS_PONG)
+                # Anything else from the page is ignored: pausing happens in the page.
+        except (ConnectionError, OSError):
+            return
 
     def _ws_terminal(self):
         token = self._ws_checks()
