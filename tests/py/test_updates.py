@@ -320,3 +320,180 @@ class SecurityItemTests(CheckTests):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---- step 2: installing ------------------------------------------------------------------------
+
+class FakeProc:
+    """A started install: writes its output to the file it was given, ends with code."""
+
+    def __init__(self, out_fd, text, code, polls=0):
+        import os
+        os.write(out_fd, text.encode())
+        self.code, self.polls = code, polls
+
+    def poll(self):
+        if self.polls > 0:
+            self.polls -= 1
+            return None
+        return self.code
+
+
+class InstallSourceTests(unittest.TestCase):
+    def sources(self, platform="linux", have=("apt-get", "apt", "dnf", "pacman", "zypper"),
+                elevated=True):
+        return {s["id"]: s for s in sa.update_sources(
+            platform, elevated, lambda n: n if n in have or n.endswith("/brew") else None,
+            "/home/me", owner=lambda p: 501, uid=501)}
+
+    def test_commands(self):
+        s = self.sources()
+        argv, env = sa.install_command(s["apt"], ["libssl3", "tzdata"])
+        self.assertEqual(argv[:4], ["apt-get", "install", "--only-upgrade", "-y"])
+        self.assertEqual(argv[-2:], ["libssl3", "tzdata"])
+        self.assertIn("Dpkg::Options::=--force-confold", argv)  # never asks about a file
+        self.assertEqual(env["DEBIAN_FRONTEND"], "noninteractive")
+        self.assertEqual(sa.install_command(s["apt"], [])[0][:3], ["apt-get", "upgrade", "-y"])
+        self.assertEqual(sa.install_command(s["dnf"], ["kernel"])[0], ["dnf", "upgrade", "-y",
+                                                                        "kernel"])
+        self.assertEqual(sa.install_command(s["dnf"], [])[0], ["dnf", "upgrade", "-y"])
+        self.assertEqual(sa.install_command(s["pacman"], [])[0],
+                         ["pacman", "-Syu", "--noconfirm"])
+        self.assertEqual(sa.install_command(s["zypper"], ["bash"])[0],
+                         ["zypper", "--non-interactive", "update", "bash"])
+        mac = self.sources("darwin", have=("softwareupdate",), elevated=False)
+        self.assertEqual(sa.install_command(mac["softwareupdate"], ["macOS 27.3-27D60"])[0],
+                         ["softwareupdate", "-i", "macOS 27.3-27D60"])
+        self.assertEqual(sa.install_command(mac["softwareupdate"], [])[0],
+                         ["softwareupdate", "-i", "-a"])
+        argv, env = sa.install_command(mac["brew"], ["bash"])
+        self.assertEqual(argv[1:], ["upgrade", "bash"])
+        self.assertEqual(env["HOMEBREW_NO_AUTO_UPDATE"], "1")
+
+    def test_what_each_source_allows(self):
+        s = self.sources()
+        self.assertEqual((s["apt"]["can_select"], s["apt"]["needs_root"]), (True, True))
+        self.assertEqual((s["pacman"]["can_select"], s["pacman"]["needs_root"]), (False, True))
+        mac = self.sources("darwin", have=("softwareupdate",), elevated=False)
+        self.assertEqual((mac["brew"]["can_select"], mac["brew"]["needs_root"]), (True, False))
+
+
+class InstallTests(unittest.TestCase):
+    def updates(self, elevated=True, have=("apt-get", "apt"), answers=None, text="Done.\n",
+                code=0, polls=0, platform="linux"):
+        self.tools = Tools(answers or {"apt list": (0, APT, "")})
+        self.spawned, self.said = [], []
+
+        def spawn(argv, env, out_fd):
+            self.spawned.append((argv, env))
+            if isinstance(text, Exception):
+                raise text
+            return FakeProc(out_fd, text, code, polls)
+        u = sa.Updates(elevated=lambda: elevated, run=self.tools,
+                       which=lambda n: n if n in have else None, platform=platform,
+                       exists=lambda p: False, home="/home/me", clock=lambda: 1700000000.0,
+                       thread=InlineThread, spawn=spawn, sleep=lambda s: None,
+                       say=self.said.append)
+        u.check()
+        return u
+
+    def refused(self, u, source, ids, status, code):
+        with self.assertRaises(sa.UpdatesError) as cm:
+            u.install(source, ids)
+        self.assertEqual((cm.exception.status, cm.exception.code), (status, code))
+        self.assertEqual(self.spawned, [])
+
+    def test_install_selected_runs_and_records(self):
+        u = self.updates(text="Reading package lists...\nSetting up tzdata\n")
+        job = u.install("apt", ["tzdata"])
+        self.assertEqual(self.spawned[0][0][-1], "tzdata")
+        self.assertEqual(job["source"], "apt")
+        got = u.job_since(0)
+        self.assertEqual(got["job"]["state"], "done")
+        self.assertEqual(got["job"]["code"], 0)
+        self.assertEqual(got["job"]["ids"], ["tzdata"])
+        self.assertEqual([line["text"] for line in got["lines"]],
+                         ["Reading package lists...", "Setting up tzdata"])
+        self.assertEqual(u.job_since(got["next"])["lines"], [])
+        self.assertTrue(any("Installing updates from APT packages: tzdata" in s
+                            for s in self.said), self.said)
+        self.assertTrue(any("Updates from APT packages installed" in s for s in self.said))
+        # the list is checked again afterwards
+        self.assertEqual(sum(1 for argv, _ in self.tools.calls if argv[:2] == ["apt", "list"]),
+                         2)
+        self.assertFalse(u.installing())
+
+    def test_a_failing_install_is_said(self):
+        u = self.updates(text="E: Could not get lock\n", code=100)
+        u.install("apt", [])
+        job = u.job_since(0)["job"]
+        self.assertEqual((job["state"], job["code"]), ("failed", 100))
+        self.assertTrue(any(s.startswith("Error: installing updates from APT packages")
+                            for s in self.said), self.said)
+
+    def test_a_tool_that_cant_start_fails_with_why(self):
+        u = self.updates(text=FileNotFoundError(2, "No such file or directory"))
+        u.install("apt", [])
+        got = u.job_since(0)
+        self.assertEqual(got["job"]["state"], "failed")
+        self.assertIn("couldn't be started", got["lines"][-1]["text"])
+
+    def test_refusals(self):
+        u = self.updates()
+        self.refused(u, "dnf", [], 400, "unknown_source")
+        self.refused(u, "apt", ["not-listed"], 400, "unknown_update")
+        self.refused(u, "apt", "tzdata", 400, "bad_request")
+        self.refused(u, "apt", [1], 400, "bad_request")
+        self.refused(self.updates(elevated=False), "apt", [], 403, "not_elevated")
+        pac = self.updates(have=("pacman",), answers={"pacman -Qu": (0, PACMAN, "")})
+        self.refused(pac, "pacman", ["linux"], 400, "select_not_supported")
+
+    def test_before_a_check_and_while_checking(self):
+        u = self.updates()
+        u._checked_at, u._sources = None, None
+        self.refused(u, "apt", [], 409, "not_checked")
+        u = self.updates()
+        u._checking = True
+        self.refused(u, "apt", [], 409, "busy")
+
+    def test_one_job_at_a_time_and_what_it_blocks(self):
+        u = self.updates(polls=10 ** 9)  # never ends on its own
+
+        class Later:  # the job thread starts but isn't run
+            def __init__(self, target, daemon=None, name=None):
+                pass
+
+            def start(self):
+                pass
+        u._thread = Later
+        u.install("apt", [])
+        self.assertTrue(u.installing())
+        self.assertIn("APT packages", u.busy_reason())
+        self.refused(u, "apt", [], 409, "busy")
+        calls = len(self.tools.calls)
+        body = u.check()  # no check alongside an install: one follows it
+        self.assertEqual(len(self.tools.calls), calls)
+        self.assertFalse(body["checking"])
+        self.assertEqual(body["job"]["state"], "running")
+
+    def test_a_skipped_homebrew_cant_be_installed(self):
+        u = self.updates(platform="darwin", have=("/opt/homebrew/bin/brew",), elevated=True)
+        self.refused(u, "brew", [], 400, "unknown_source")
+
+    def test_output_is_kept_to_the_newest_lines_and_cleaned(self):
+        many = "".join(f"line {i}\n" for i in range(sa.UPDATES_JOB_LINES + 10))
+        u = self.updates(text="\x1b[1mbold\x1b[0m\rprogress 50%\n" + many)
+        u.install("apt", [])
+        got = u.job_since(0)
+        self.assertEqual(len(got["lines"]), sa.UPDATES_JOB_LINES)
+        self.assertEqual(got["lines"][-1]["text"], f"line {sa.UPDATES_JOB_LINES + 9}")
+        self.assertGreater(got["dropped"], 0)
+        u = self.updates(text="\x1b[1mbold\x1b[0m\rprogress 50%\n")
+        u.install("apt", [])
+        self.assertEqual([x["text"] for x in u.job_since(0)["lines"]], ["bold", "progress 50%"])
+
+    def test_no_job_yet(self):
+        u = self.updates()
+        self.assertEqual(u.job_since(0), {"job": None, "lines": [], "next": 0, "dropped": 0})
+        self.assertIsNone(u.state()["job"])
+        self.assertIsNone(u.busy_reason())
