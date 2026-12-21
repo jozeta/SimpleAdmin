@@ -219,7 +219,11 @@ Built in two parts: 2a (overview and ready-made searches), then 2b (files in `/v
   `hl` (highlight terms). Each new search writes it with `history.replaceState` (no history step,
   no reload); Load older and the surrounding entries don't change it. Opening an address fills
   the controls and searches; a value the controls wouldn't allow is left out (my call: never
-  an error page for a hand-edited link). **Copy link** copies it.
+  an error page for a hand-edited link). **Copy link** copies it. From review: a link with a
+  regular expression fills in the search but waits for Search (a crafted link can't start a heavy
+  search by itself); a link to a file no longer in /var/log says so; a custom range from a link
+  or a zoom is searched to the exact number while the boxes are unchanged; changing highlights
+  updates the address (a preset time stays relative).
 
 ### 3b: Follow (next)
 

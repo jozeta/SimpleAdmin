@@ -285,8 +285,7 @@ export function mountLogs(page, { params } = {}) {
       }
       rangeSel.value = "custom";
       custom.hidden = false;
-      fromBox.value = stamp(since, utc);  // to the second, so the next search keeps this range
-      toBox.value = stamp(until, utc);
+      pin(since, until);  // kept exactly, so the next search keeps this range
       delete q.last;
       newSearch({ ...q, since: String(since), until: String(until) });
     },
@@ -340,6 +339,15 @@ export function mountLogs(page, { params } = {}) {
   const lines = (box) => box.value.split("\n").map((t) => t.trim()).filter(Boolean);
   const levels = () => LEVELS.filter((l) => levelBoxes.get(l.id).checked).map((l) => l.id);
 
+  // An exact range (from a link or a zoom) is kept as numbers while the boxes show it unchanged:
+  // the boxes hold whole seconds in local time, which can't say every moment exactly.
+  let pinned = null;
+  function pin(since, until) {
+    fromBox.value = stamp(since, utc);
+    toBox.value = until === null ? "" : stamp(until, utc);
+    pinned = { since, until, from: fromBox.value, to: toBox.value };
+  }
+
   // The query for the controls, or a message saying what is wrong with them.
   function fromControls() {
     const lv = levels();
@@ -354,7 +362,9 @@ export function mountLogs(page, { params } = {}) {
       case: caseBox.checked ? "1" : "", exclude: excl.join("\n"), unit: unitBox.value.trim(),
       pid, user: userBox.value.trim(),
     };
-    if (rangeSel.value === "custom") {
+    if (rangeSel.value === "custom" && pinned && fromBox.value === pinned.from && toBox.value === pinned.to) {
+      Object.assign(q, { since: String(pinned.since), until: String(pinned.until === null ? Date.now() / 1000 : pinned.until) });
+    } else if (rangeSel.value === "custom") {
       const since = parseStamp(fromBox.value, utc);
       if (since === null) return { problem: "Type From as YYYY-MM-DD HH:MM (24-hour)." };
       const until = toBox.value.trim() ? parseStamp(toBox.value, utc) : Date.now() / 1000;
@@ -490,6 +500,7 @@ export function mountLogs(page, { params } = {}) {
     render();
   });
   highlightBox.addEventListener("change", () => {
+    if (shared) writeAddress(shared);
     showKey();
     render();
   });
@@ -711,8 +722,7 @@ export function mountLogs(page, { params } = {}) {
     if (get("since") && Number.isFinite(since) && !get("last")) {
       rangeSel.value = "custom";
       custom.hidden = false;
-      fromBox.value = stamp(since, utc);
-      toBox.value = get("until") && Number.isFinite(until) ? stamp(until, utc) : "";
+      pin(since, get("until") && Number.isFinite(until) ? until : null);
     }
     unitBox.value = get("unit").slice(0, 200);
     if (/^[1-9]\d{0,9}$/.test(get("pid"))) pidBox.value = get("pid");
@@ -722,19 +732,28 @@ export function mountLogs(page, { params } = {}) {
     if (unitBox.value || pidBox.value || userBox.value || excludeBox.value || highlightBox.value) more.open = true;
     if (sourceSel.value === "file") {
       filePick.hidden = false;
+      listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "loading", title: "Reading the list of files…" })]));
       loadFiles().then(() => {
         if (destroyed) return;
-        if ([...fileSel.options].some((o) => o.value === get("file"))) fileSel.value = get("file");
-        if (fileSel.value) submit();
+        if ([...fileSel.options].some((o) => o.value === get("file") && o.value)) fileSel.value = get("file");
+        if (!fileSel.value) {
+          listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "empty", iconName: "file", title: `The file in this link, ${get("file") || "(none)"}, isn't in /var/log any more`, text: "Logs are rotated and renamed: choose a file from the list above." })]));
+        } else if (get("mode") === "regex") {
+          listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "empty", iconName: "search", title: "This link searches with a regular expression", text: "Check the search above, then press Search to run it." })]));
+        } else {
+          submit();
+        }
       });
       return "waiting";
     }
-    return "";
+    return get("mode") === "regex" ? "regex" : "";
   }
 
   // The address for the search just asked: replaceState, so it adds no history step and doesn't
   // start the page again.
+  let shared = null;  // the query as asked ("last" kept relative), for a later highlight change
   function writeAddress(q) {
+    shared = q;
     const p = new URLSearchParams();
     for (const k of SHARED) if (q[k] !== undefined && q[k] !== null && q[k] !== "") p.set(k, String(q[k]));
     const hl = lines(highlightBox).slice(0, MAX_HIGHLIGHTS).join("\n");
@@ -754,7 +773,12 @@ export function mountLogs(page, { params } = {}) {
 
   const waiting = applyParams(params);
   showKey();
-  if (waiting !== "waiting") submit();
+  if (waiting === "regex") {
+    // A link can't start a regular-expression search by itself: it could be a heavy one.
+    listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "empty", iconName: "search", title: "This link searches with a regular expression", text: "Check the search above, then press Search to run it." })]));
+  } else if (waiting !== "waiting") {
+    submit();
+  }
   return {
     destroy() {
       destroyed = true;

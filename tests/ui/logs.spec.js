@@ -503,10 +503,10 @@ test.describe("the search in the page address", () => {
   test("a shared address fills the controls and searches with them", async ({ page, server }) => {
     const calls = await fake(page);
     await login(page, server);
-    const shared = new URLSearchParams({ q: "Failed (password|publickey)", mode: "regex", case: "1", levels: "error,warning", last: "3600", unit: "sshd", user: "root", exclude: "CRON\nnoise", hl: "203.0.113.9\nadmin" });
+    const shared = new URLSearchParams({ q: "Failed (password|publickey)", mode: "word", case: "1", levels: "error,warning", last: "3600", unit: "sshd", user: "root", exclude: "CRON\nnoise", hl: "203.0.113.9\nadmin" });
     await page.goto(`${server.base_url}/#/logs?${shared}`);
     await expect.poll(() => calls.length).toBe(1);
-    expect(calls[0]).toMatchObject({ q: "Failed (password|publickey)", mode: "regex", case: "1", levels: "error,warning", last: "3600", unit: "sshd", user: "root", exclude: "CRON\nnoise" });
+    expect(calls[0]).toMatchObject({ q: "Failed (password|publickey)", mode: "word", case: "1", levels: "error,warning", last: "3600", unit: "sshd", user: "root", exclude: "CRON\nnoise" });
     await expect(page.getByPlaceholder("Search messages and sources")).toHaveValue("Failed (password|publickey)");
     await expect(page.getByLabel("Time", { exact: true })).toHaveValue("3600");
     await expect(page.locator("mark.sa-log-hl").first()).toBeVisible();
@@ -543,5 +543,49 @@ test.describe("the search in the page address", () => {
     expect(calls[0].last).toBe("900");
     expect(calls[0].source).toBe("system");
     expect(calls[0].pid).toBeUndefined();
+  });
+
+  test("a link to a file that's gone says so", async ({ page, server }) => {
+    await fake(page);
+    await page.route("**/api/logs/files", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ root: "/var/log", files: [{ path: "syslog.2.gz", size: 10, mtime: T0, gz: true }] }) }));
+    await login(page, server);
+    await page.goto(`${server.base_url}/#/logs?source=file&file=syslog.1`);
+    await expect(page.getByText("The file in this link, syslog.1, isn't in /var/log any more")).toBeVisible();
+  });
+
+  test("changing highlights updates the address", async ({ page, server }) => {
+    await fake(page, () => answer({ since: T0 - 900, until: T0 }));
+    await openLogs(page, server);
+    await page.getByText("More filters").click();
+    await page.getByLabel("Highlight").fill("203.0.113.9");
+    await page.getByLabel("Highlight").blur();
+    await expect.poll(() => new URLSearchParams(page.url().split("#/logs?")[1] || "").get("hl")).toBe("203.0.113.9");
+    // a preset time stays relative
+    const params = new URLSearchParams(page.url().split("#/logs?")[1]);
+    expect([params.get("last"), params.get("since")]).toEqual(["900", null]);
+  });
+
+  test("a shared custom range is searched exactly", async ({ page, server }) => {
+    const calls = await fake(page);
+    await login(page, server);
+    await page.goto(`${server.base_url}/#/logs?since=1766300000.25&until=1766311234.87`);
+    await expect.poll(() => calls.length).toBe(1);
+    expect([calls[0].since, calls[0].until]).toEqual(["1766300000.25", "1766311234.87"]);
+    // and so is the next search, while the boxes are as the link set them
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect.poll(() => calls.length).toBe(2);
+    expect([calls[1].since, calls[1].until]).toEqual(["1766300000.25", "1766311234.87"]);
+  });
+
+  test("a link with a regular expression waits for Search", async ({ page, server }) => {
+    const calls = await fake(page);
+    await login(page, server);
+    await page.goto(`${server.base_url}/#/logs?mode=regex&q=${encodeURIComponent("(a|aa)*$")}`);
+    await expect(page.getByText("This link searches with a regular expression")).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(calls.length).toBe(0);
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect.poll(() => calls.length).toBe(1);
+    expect(calls[0].mode).toBe("regex");
   });
 });
