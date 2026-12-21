@@ -297,7 +297,8 @@ def _macos_cpu_ticks(libc, host):
 
 
 class StatsSampler:
-    """Samples CPU, memory, disks and GPU. CPU % is the change since the previous sample().
+    """Samples CPU, memory, disks, temperatures and fans, and GPU. CPU % is the change since
+    the previous sample().
 
     The first sample() takes a short (~0.2 s) baseline so it reports a real value, not 0.
     """
@@ -309,6 +310,7 @@ class StatsSampler:
         self._host = None
         self._last_mem = (0, 0)
         self._gpu = GpuReader()
+        self._sensors = SensorsCache()  # 49-hardware: temperatures and fans, read every 10 s
 
     def _cpu_ticks(self):
         if self._mac:
@@ -389,13 +391,14 @@ class StatsSampler:
         return self._gpu.latest()
 
     def sample_base(self):
-        """Everything but the GPU."""
+        """Everything but the GPU (sensors come from a cache, so this stays cheap)."""
         total, used = self._memory()
         return {
             "ts": time.time(),
             "cpu_pct": self._cpu(),
             "mem": {"total": total, "used": used},
             "disks": self._disks(),
+            "sensors": self._sensors.get(),
         }
 
     def sample(self):

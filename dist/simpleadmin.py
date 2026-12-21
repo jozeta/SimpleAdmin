@@ -19806,7 +19806,8 @@ def _macos_cpu_ticks(libc, host):
 
 
 class StatsSampler:
-    """Samples CPU, memory, disks and GPU. CPU % is the change since the previous sample().
+    """Samples CPU, memory, disks, temperatures and fans, and GPU. CPU % is the change since
+    the previous sample().
 
     The first sample() takes a short (~0.2 s) baseline so it reports a real value, not 0.
     """
@@ -19818,6 +19819,7 @@ class StatsSampler:
         self._host = None
         self._last_mem = (0, 0)
         self._gpu = GpuReader()
+        self._sensors = SensorsCache()  # 49-hardware: temperatures and fans, read every 10 s
 
     def _cpu_ticks(self):
         if self._mac:
@@ -19898,13 +19900,14 @@ class StatsSampler:
         return self._gpu.latest()
 
     def sample_base(self):
-        """Everything but the GPU."""
+        """Everything but the GPU (sensors come from a cache, so this stays cheap)."""
         total, used = self._memory()
         return {
             "ts": time.time(),
             "cpu_pct": self._cpu(),
             "mem": {"total": total, "used": used},
             "disks": self._disks(),
+            "sensors": self._sensors.get(),
         }
 
     def sample(self):
@@ -21994,6 +21997,597 @@ class ChecksCache:
                 self._at = self._clock()
                 self._body = {"checks": checks, "checked_at": self._wall()}
             return self._body
+
+# Hardware: temperatures and fans for the stats stream (Linux hwmon, else thermal zones; macOS has
+# none without root or extra tools), and GET /api/hardware: CPU, memory, machine and the disks with
+# their health. SMART comes from smartctl only when it is installed and SimpleAdmin runs as root;
+# macOS also reports a disk's own SMART verdict through diskutil, without root.
+import json
+import os
+import plistlib
+import re
+import stat
+import subprocess
+import sys
+import threading
+import time
+
+HWMON_ROOT = "/sys/class/hwmon"
+THERMAL_ROOT = "/sys/class/thermal"
+SENSORS_TTL_S = 10.0       # the 2 s stats sample reuses a reading this long
+HARDWARE_TTL_S = 60.0      # /api/hardware is read again after this, or on ?refresh=1
+SMARTCTL_TIMEOUT_S = 10
+DISKUTIL_TIMEOUT_S = 10
+SYSTEM_PROFILER_TIMEOUT_S = 15
+# Where smartctl is looked for; never the request's or the caller's PATH. Homebrew's folders are
+# included because that is how smartmontools gets onto a Mac.
+SMARTCTL_DIRS = ("/usr/sbin", "/usr/bin", "/sbin", "/bin", "/usr/local/sbin", "/usr/local/bin",
+                 "/opt/homebrew/sbin", "/opt/homebrew/bin")
+DISKUTIL = "/usr/sbin/diskutil"
+SYSTEM_PROFILER = "/usr/sbin/system_profiler"
+SYSCTL = "/usr/sbin/sysctl"
+_HW_LABEL_MAX = 64
+_HW_TEMP_RANGE = (-40.0, 150.0)    # a reading outside this is a broken or unset sensor
+_HW_LIMIT_RANGE = (0.0, 200.0)     # limits of 0 (unset) or absurdly high are left out
+_HW_DISK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+_HW_SKIP_BLOCK = ("loop", "ram", "zram", "dm-", "md", "nbd", "fd")
+_HW_PLACEHOLDERS = {"", "to be filled by o.e.m.", "system product name", "system manufacturer",
+                    "default string", "not specified", "not applicable", "none", "o.e.m.",
+                    "oem", "unknown", "type1productconfigid"}
+
+SMART_NOTE_BOTH = "Install smartmontools and run as root to see disk health."
+SMART_NOTE_ROOT = "Run SimpleAdmin as root to see disk health."
+SMART_NOTE_INSTALL = "Install smartmontools to see disk health."
+SMART_NOTE_OLD = "Disk health needs smartmontools 7 or newer."
+SMART_NOTE_NONE = "This disk doesn't report its health."
+SMART_NOTE_TIMEOUT = "Reading this disk's health didn't finish in time."
+SMART_NOTE_FAILED = "Reading this disk's health failed."
+
+
+def _hw_read(path, binary=False):
+    """A small sysfs/procfs file's text, stripped; None when it can't be read."""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(65536)
+    except OSError:
+        return None
+    if binary:
+        return data
+    return data.decode("utf-8", "replace").strip()
+
+
+def _hw_text(value, limit=_HW_LABEL_MAX):
+    """Text from the system made safe to show: printable characters only, trimmed."""
+    if value is None:
+        return None
+    text = "".join(ch for ch in str(value) if ch.isprintable()).strip()
+    return text[:limit].strip() or None
+
+
+def _hw_int(path):
+    text = _hw_read(path)
+    try:
+        return int(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def _hw_natural(name):
+    """Sort key that puts hwmon2 before hwmon10 and temp2 before temp10."""
+    return [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", name)]
+
+
+def _hw_listdir(path):
+    try:
+        return sorted(os.listdir(path), key=_hw_natural)
+    except OSError:
+        return []
+
+
+def _hw_celsius(milli, limits=False):
+    if milli is None:
+        return None
+    c = round(milli / 1000.0, 1)
+    low, high = _HW_LIMIT_RANGE if limits else _HW_TEMP_RANGE
+    if limits:
+        return c if low < c < high else None
+    return c if low <= c <= high else None
+
+
+# ---- E1: temperatures and fans -----------------------------------------------------------------
+
+def read_hwmon(root=HWMON_ROOT):
+    """([{label, c, high, crit}], [{label, rpm}]) from every /sys/class/hwmon chip."""
+    temps, fans = [], []
+    for chip in _hw_listdir(root):
+        base = os.path.join(root, chip)
+        name = _hw_text(_hw_read(os.path.join(base, "name"))) or chip
+        files = _hw_listdir(base)
+        for kind in ("temp", "fan"):
+            numbers = [m.group(1) for m in (re.fullmatch(kind + r"(\d+)_input", f) for f in files)
+                       if m]
+            for n in numbers:
+                prefix = os.path.join(base, "%s%s_" % (kind, n))
+                label = _hw_text(_hw_read(prefix + "label"))
+                if label:
+                    label = _hw_text("%s %s" % (name, label))
+                elif len(numbers) > 1:
+                    label = _hw_text("%s %s" % (name, n))
+                else:
+                    label = name
+                if kind == "temp":
+                    c = _hw_celsius(_hw_int(prefix + "input"))
+                    if c is not None:
+                        temps.append({"label": label, "c": c,
+                                      "high": _hw_celsius(_hw_int(prefix + "max"), True),
+                                      "crit": _hw_celsius(_hw_int(prefix + "crit"), True)})
+                else:
+                    rpm = _hw_int(prefix + "input")
+                    if rpm is not None and 0 <= rpm < 100000:
+                        fans.append({"label": label, "rpm": rpm})
+    return temps, fans
+
+
+def read_thermal(root=THERMAL_ROOT):
+    """[{label, c, high, crit}] from /sys/class/thermal/thermal_zone*: "hot" and "critical" trip
+    points are the limits."""
+    temps = []
+    for zone in _hw_listdir(root):
+        if not zone.startswith("thermal_zone"):
+            continue
+        base = os.path.join(root, zone)
+        c = _hw_celsius(_hw_int(os.path.join(base, "temp")))
+        if c is None:
+            continue
+        limits = {}
+        for f in _hw_listdir(base):
+            m = re.fullmatch(r"trip_point_(\d+)_type", f)
+            if not m:
+                continue
+            kind = _hw_read(os.path.join(base, f))
+            key = {"hot": "high", "critical": "crit"}.get(kind)
+            if key and key not in limits:
+                limits[key] = _hw_celsius(
+                    _hw_int(os.path.join(base, "trip_point_%s_temp" % m.group(1))), True)
+        temps.append({"label": _hw_text(_hw_read(os.path.join(base, "type"))) or zone, "c": c,
+                      "high": limits.get("high"), "crit": limits.get("crit")})
+    return temps
+
+
+def read_sensors(system=None, hwmon=HWMON_ROOT, thermal=THERMAL_ROOT):
+    """{"temps": [...], "fans": [...]}, or None when this machine has nothing to read (macOS
+    always: its sensors need root and powermetrics)."""
+    if (system or sys.platform) == "darwin":
+        return None
+    temps, fans = read_hwmon(hwmon)
+    if not temps:
+        temps = read_thermal(thermal)
+    if not temps and not fans:
+        return None
+    return {"temps": temps, "fans": fans}
+
+
+class SensorsCache:
+    """The newest sensors reading, read again at most every `ttl` seconds."""
+
+    def __init__(self, read=read_sensors, ttl=SENSORS_TTL_S, clock=time.monotonic):
+        self._read = read
+        self._ttl = ttl
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._value = None
+        self._at = None
+
+    def get(self):
+        with self._lock:
+            now = self._clock()
+            if self._at is None or now - self._at >= self._ttl:
+                try:
+                    self._value = self._read()
+                except (OSError, ValueError):
+                    self._value = None
+                self._at = now
+            return self._value
+
+
+# ---- E2: CPU, memory and machine ---------------------------------------------------------------
+
+def parse_cpuinfo(text):
+    """{"model", "cores", "threads"} from /proc/cpuinfo (x86 and ARM)."""
+    threads = 0
+    model = None
+    board = None
+    cores = set()
+    phys = None
+    for line in text.splitlines():
+        key, sep, value = line.partition(":")
+        if not sep:
+            continue
+        key, value = key.strip(), value.strip()
+        if key == "processor":
+            threads += 1
+        elif key == "model name" and model is None:
+            model = value
+        elif key in ("Hardware", "cpu model") and board is None:
+            board = value
+        elif key == "physical id":
+            phys = value
+        elif key == "core id":
+            cores.add((phys, value))
+    if not threads:
+        return {"model": _hw_text(model or board, 128), "cores": None, "threads": None}
+    return {"model": _hw_text(model or board, 128), "cores": len(cores) or threads,
+            "threads": threads}
+
+
+def _hw_name(value):
+    text = _hw_text(value, 128)
+    return None if text is None or text.lower() in _HW_PLACEHOLDERS else text
+
+
+def read_machine_linux(dmi="/sys/class/dmi/id", dt_model="/proc/device-tree/model"):
+    """{"vendor", "model"} from DMI, else the device tree's model (a Raspberry Pi); None if
+    neither says anything real."""
+    vendor = _hw_name(_hw_read(os.path.join(dmi, "sys_vendor")))
+    product = _hw_name(_hw_read(os.path.join(dmi, "product_name")))
+    version = _hw_name(_hw_read(os.path.join(dmi, "product_version")))
+    if product and version and version != product:
+        model = "%s (%s)" % (version, product)  # Lenovo keeps the readable name in the version
+    else:
+        model = product
+    if vendor or model:
+        return {"vendor": vendor, "model": model}
+    raw = _hw_read(dt_model, binary=True)
+    tree = _hw_name(raw.decode("utf-8", "replace").rstrip("\x00")) if raw else None
+    return {"vendor": None, "model": tree} if tree else None
+
+
+def parse_macos_sysctl(text):
+    """(cpu, memory_total) from `sysctl -n machdep.cpu.brand_string hw.physicalcpu
+    hw.logicalcpu hw.memsize` (one value per line, in that order)."""
+    lines = [line.strip() for line in text.splitlines()]
+    lines += [""] * (4 - len(lines))
+
+    def number(text):
+        return int(text) if text.isdigit() and int(text) > 0 else None
+
+    return ({"model": _hw_text(lines[0], 128), "cores": number(lines[1]),
+             "threads": number(lines[2])}, number(lines[3]))
+
+
+def parse_system_profiler(text):
+    """{"vendor": "Apple", "model": "MacBook Air (Mac14,2)"} from `system_profiler
+    SPHardwareDataType -json`, or None. The serial number is never kept."""
+    try:
+        items = json.loads(text).get("SPHardwareDataType") or []
+        item = items[0]
+    except (ValueError, AttributeError, IndexError, KeyError, TypeError):
+        return None
+    if not isinstance(item, dict):
+        return None
+    name, ident = _hw_text(item.get("machine_name"), 128), _hw_text(item.get("machine_model"))
+    model = "%s (%s)" % (name, ident) if name and ident else (name or ident)
+    return {"vendor": "Apple", "model": model} if model else None
+
+
+# ---- E2: disks on Linux ------------------------------------------------------------------------
+
+def _hw_partition_map(sys_block, names):
+    """{partition or disk name: disk name}, with device-mapper (LVM, LUKS) devices mapped to the
+    disks under them."""
+    owner = {}
+    for name in names:
+        owner[name] = name
+        for sub in _hw_listdir(os.path.join(sys_block, name)):
+            if os.path.exists(os.path.join(sys_block, name, sub, "partition")):
+                owner[sub] = name
+    for name in _hw_listdir(sys_block):
+        if name.startswith("dm-"):
+            under = [owner.get(s) for s in _hw_listdir(os.path.join(sys_block, name, "slaves"))]
+            under = [u for u in under if u]
+            if under:
+                owner[name] = under[0]
+    return owner
+
+
+def linux_disks(sys_block="/sys/block", mounts_text="", realpath=os.path.realpath):
+    """Whole disks from /sys/block (no loop, RAM, device-mapper or empty drives), with the mount
+    points of their partitions from /proc/mounts text."""
+    names = []
+    for name in _hw_listdir(sys_block):
+        if name.startswith(_HW_SKIP_BLOCK) or not _HW_DISK_NAME.fullmatch(name):
+            continue
+        sectors = _hw_int(os.path.join(sys_block, name, "size"))
+        if sectors:
+            names.append(name)
+    owner = _hw_partition_map(sys_block, names)
+    mounts = {name: [] for name in names}
+    for line in mounts_text.splitlines():
+        parts = line.split()
+        if len(parts) < 3 or not parts[0].startswith("/dev/"):
+            continue
+        fstype = parts[2]
+        if fstype in _LINUX_SKIP_FS or fstype.startswith("cgroup") or fstype in _LINUX_SKIP_FUSE:
+            continue
+        disk = owner.get(os.path.basename(realpath(parts[0])))
+        mount = _unescape_mount(parts[1])
+        if disk in mounts and mount not in mounts[disk]:
+            mounts[disk].append(mount)
+    disks = []
+    for name in names:
+        base = os.path.join(sys_block, name)
+        rotational = _hw_read(os.path.join(base, "queue", "rotational"))
+        if name.startswith("nvme"):
+            kind = "nvme"
+        elif rotational == "1":
+            kind = "hdd"
+        elif rotational == "0":
+            kind = "ssd"
+        else:
+            kind = "unknown"
+        disks.append({
+            "name": name,
+            "model": _hw_text(_hw_read(os.path.join(base, "device", "model")), 128),
+            "size": _hw_int(os.path.join(base, "size")) * 512,
+            "type": kind,
+            "removable": _hw_read(os.path.join(base, "removable")) == "1",
+            "mounts": mounts[name],
+            "smart": None,
+            "smart_note": None,
+        })
+    return disks
+
+
+# ---- E2: disks on macOS ------------------------------------------------------------------------
+
+def _hw_plist(data):
+    try:
+        value = plistlib.loads(data)
+    except (plistlib.InvalidFileException, ValueError, TypeError, AttributeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _hw_macos_mounts(listing):
+    """{whole disk: [mount points]} from `diskutil list -plist`: a disk's partitions, and the
+    volumes (and mounted snapshots) of every APFS container stored on one of them."""
+    entries = [e for e in listing.get("AllDisksAndPartitions") or [] if isinstance(e, dict)]
+    part_owner = {}
+    for e in entries:
+        disk = e.get("DeviceIdentifier")
+        part_owner[disk] = disk
+        for p in e.get("Partitions") or []:
+            if isinstance(p, dict):
+                part_owner[p.get("DeviceIdentifier")] = disk
+    found = {}
+    for e in entries:
+        disk = e.get("DeviceIdentifier")
+        stores = [s.get("DeviceIdentifier") for s in e.get("APFSPhysicalStores") or []
+                  if isinstance(s, dict)]
+        physical = next((part_owner[s] for s in stores if s in part_owner), disk)
+        points = [p.get("MountPoint") for p in e.get("Partitions") or [] if isinstance(p, dict)]
+        for vol in e.get("APFSVolumes") or []:
+            if not isinstance(vol, dict):
+                continue
+            points.append(vol.get("MountPoint"))
+            points += [s.get("SnapshotMountPoint") for s in vol.get("MountedSnapshots") or []
+                       if isinstance(s, dict)]
+        points.append(e.get("MountPoint"))
+        found.setdefault(physical, []).extend(p for p in points if isinstance(p, str) and p)
+    return found
+
+
+def _hw_macos_smart(info):
+    """diskutil's own SMART verdict ("Verified" / "Failing"), with the temperature (in kelvin)
+    and power-on hours where the drive reports them; None when not supported."""
+    health = {"Verified": "passed", "Failing": "failed"}.get(info.get("SMARTStatus"))
+    if health is None:
+        return None
+    extra = info.get("SMARTDeviceSpecificKeysMayVaryNotGuaranteed")
+    extra = extra if isinstance(extra, dict) else {}
+    kelvin = extra.get("TEMPERATURE")
+    temp = round(kelvin - 273.15) if isinstance(kelvin, int) and 233 < kelvin < 473 else None
+    hours = extra.get("POWER_ON_HOURS_0")
+    return {"health": health, "temperature_c": temp,
+            "power_on_hours": hours if isinstance(hours, int) and hours >= 0 else None}
+
+
+def macos_disks(list_plist, info_plist, visible):
+    """Physical whole disks from `diskutil list -plist` and `diskutil info -plist <disk>`
+    (info_plist(name) -> bytes). Mounts are limited to `visible` (the dashboard's list: /, the
+    Data volume and the volumes under /Volumes); the Data volume is shown as / like there."""
+    listing = _hw_plist(list_plist)
+    mounts = _hw_macos_mounts(listing)
+    disks = []
+    for name in listing.get("WholeDisks") or []:
+        if not isinstance(name, str) or not _HW_DISK_NAME.fullmatch(name):
+            continue
+        try:
+            info = _hw_plist(info_plist(name))
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if not info or info.get("VirtualOrPhysical") == "Virtual" \
+                or info.get("BusProtocol") == "Disk Image":
+            continue
+        shown = [m for m in mounts.get(name, []) if m in visible]
+        if "/" in shown and MACOS_DATA in shown:
+            shown.remove(MACOS_DATA)
+        shown = ["/" if m == MACOS_DATA else m for m in shown]
+        solid = info.get("SolidState")
+        if info.get("BusProtocol") in ("PCI-Express", "PCI", "NVMe") and solid is not False:
+            kind = "nvme"
+        elif solid is True:
+            kind = "ssd"
+        elif solid is False:
+            kind = "hdd"
+        else:
+            kind = "unknown"
+        size = info.get("Size") or info.get("TotalSize")
+        disks.append({
+            "name": name,
+            "model": _hw_text(info.get("MediaName"), 128),
+            "size": size if isinstance(size, int) else None,
+            "type": kind,
+            "removable": bool(info.get("RemovableMediaOrExternalDevice")),
+            "mounts": list(dict.fromkeys(shown)),
+            "smart": _hw_macos_smart(info),
+            "smart_note": None,
+        })
+    return disks
+
+
+# ---- SMART through smartctl --------------------------------------------------------------------
+
+def find_smartctl(dirs=SMARTCTL_DIRS):
+    """smartctl's path from fixed folders, or None. A copy anyone but its owner can change is
+    refused: it would run as root."""
+    for folder in dirs:
+        path = os.path.join(folder, "smartctl")
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and st.st_mode & 0o111 and not st.st_mode & 0o022:
+            return path
+    return None
+
+
+def parse_smartctl(text):
+    """(smart, note) from `smartctl -j -H -A` output: smart is {"health", "temperature_c",
+    "power_on_hours"} or None, and note says why when it is None."""
+    try:
+        data = json.loads(text)
+        version = data["smartctl"]["version"]
+        if int(version[0]) < 7:
+            raise ValueError("too old")
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None, SMART_NOTE_OLD
+    status = data.get("smart_status")
+    passed = status.get("passed") if isinstance(status, dict) else None
+    if not isinstance(passed, bool):
+        return None, SMART_NOTE_NONE
+
+    def whole(section, key):
+        value = data.get(section)
+        value = value.get(key) if isinstance(value, dict) else None
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    return {"health": "passed" if passed else "failed",
+            "temperature_c": whole("temperature", "current"),
+            "power_on_hours": whole("power_on_time", "hours")}, None
+
+
+def add_smart(disks, elevated, tool, run):
+    """Fills each disk's smart / smart_note in place. smartctl runs only as root and only when
+    found; a disk that already has a verdict from the system (macOS) keeps it otherwise."""
+    for disk in disks:
+        if not (tool and elevated):
+            if disk.get("smart") is None:
+                disk["smart_note"] = (SMART_NOTE_ROOT if tool else
+                                      SMART_NOTE_INSTALL if elevated else SMART_NOTE_BOTH)
+            continue
+        name = disk.get("name") or ""
+        if not _HW_DISK_NAME.fullmatch(name):
+            continue
+        try:
+            _, out, _ = run([tool, "-j", "-H", "-A", "/dev/" + name], timeout=SMARTCTL_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            smart, note = None, SMART_NOTE_TIMEOUT
+        except (OSError, subprocess.SubprocessError, ValueError):
+            smart, note = None, SMART_NOTE_FAILED
+        else:
+            smart, note = parse_smartctl(out)
+        if smart is not None or disk.get("smart") is None:
+            disk["smart"], disk["smart_note"] = smart, note
+
+
+# ---- the whole body ----------------------------------------------------------------------------
+
+def collect_linux(elevated, proc="/proc", sys_block="/sys/block", dmi="/sys/class/dmi/id",
+                  dt_model="/proc/device-tree/model", mounts="/proc/mounts",
+                  smartctl=find_smartctl, run=None):
+    """The /api/hardware body on Linux, without anything that fails stopping the rest."""
+    cpu = parse_cpuinfo(_hw_read(os.path.join(proc, "cpuinfo")) or "")
+    if not cpu["threads"]:
+        cpu["threads"] = os.cpu_count()
+        cpu["cores"] = cpu["cores"] or cpu["threads"]
+    try:
+        memory = parse_meminfo(_hw_read(os.path.join(proc, "meminfo")) or "")[0]
+    except (KeyError, ValueError):
+        memory = None
+    disks = linux_disks(sys_block, _hw_read(mounts) or "")
+    tool = smartctl() if callable(smartctl) else smartctl
+    add_smart(disks, elevated, tool, run or Runner())
+    return {"cpu": cpu, "memory_total": memory, "machine": read_machine_linux(dmi, dt_model),
+            "disks": disks, "read_at": time.time()}
+
+
+_macos_machine = []  # system_profiler is slow-ish and the answer never changes: asked once
+
+
+def _hw_macos_machine(run):
+    if not _macos_machine:
+        try:
+            _, out, _ = run([SYSTEM_PROFILER, "SPHardwareDataType", "-json"],
+                            timeout=SYSTEM_PROFILER_TIMEOUT_S)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None  # asked again next time
+        _macos_machine.append(parse_system_profiler(out))
+    return _macos_machine[0]
+
+
+def _hw_diskutil(args):
+    proc = subprocess.run([DISKUTIL] + args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          stdin=subprocess.DEVNULL, timeout=DISKUTIL_TIMEOUT_S)
+    return proc.stdout
+
+
+def collect_macos(elevated, run=None, smartctl=find_smartctl, diskutil=_hw_diskutil):
+    """The /api/hardware body on macOS."""
+    run = run or Runner()
+    try:
+        _, out, _ = run([SYSCTL, "-n", "machdep.cpu.brand_string", "hw.physicalcpu",
+                         "hw.logicalcpu", "hw.memsize"], timeout=5)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        out = ""
+    cpu, memory = parse_macos_sysctl(out)
+    try:
+        visible = parse_mounts_macos(_run(["/sbin/mount"]))
+        disks = macos_disks(diskutil(["list", "-plist"]),
+                            lambda name: diskutil(["info", "-plist", name]), visible)
+    except (OSError, subprocess.SubprocessError):
+        disks = []
+    tool = smartctl() if callable(smartctl) else smartctl
+    add_smart(disks, elevated, tool, run)
+    return {"cpu": cpu, "memory_total": memory, "machine": _hw_macos_machine(run),
+            "disks": disks, "read_at": time.time()}
+
+
+def collect_hardware(elevated):
+    if sys.platform == "darwin":
+        return collect_macos(elevated)
+    return collect_linux(elevated)
+
+
+class Hardware:
+    """GET /api/hardware: collected at most once a minute unless a refresh is asked for; one
+    collection at a time (smartctl may take seconds per disk)."""
+
+    def __init__(self, collect, ttl=HARDWARE_TTL_S, clock=time.monotonic):
+        self._collect = collect
+        self._ttl = ttl
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._value = None
+        self._at = None
+
+    def get(self, refresh=False):
+        with self._lock:
+            now = self._clock()
+            if refresh or self._at is None or now - self._at >= self._ttl:
+                self._value = self._collect()
+                self._at = self._clock()
+            return self._value
 
 # WebSocket framing (RFC 6455): handshake key, server frames, reading masked client frames.
 import base64
@@ -27228,7 +27822,7 @@ BAD_HOST_TEXT = ("This address isn't allowed. Open one of the addresses SimpleAd
                  "when it started.")
 
 # Paths that belong to one FEATURES switch; the rest are always on.
-FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard",
+FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard", "/api/hardware": "dashboard",
                  "/api/security": "security", "/ws/terminal": "terminal", "/ws/logs": "logs",
                  "/api/power": "power"}
 WS_PATHS = ("/ws/stats", "/ws/terminal", "/ws/logs")
@@ -27963,6 +28557,7 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/api/logout"): self._api_logout,
             ("GET", "/api/system"): self._api_system,
             ("GET", "/api/stats"): self._api_stats,
+            ("GET", "/api/hardware"): self._api_hardware,
             ("GET", "/api/security"): self._api_security,
             ("GET", "/api/files"): self._api_files_list,
             ("GET", "/api/files/download"): self._api_files_download,
@@ -28095,6 +28690,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_stats(self, token):
         self._json(200, self._stats())
+
+    def _api_hardware(self, token):
+        refresh = self._query().get("refresh") == "1"
+        self._json(200, self.server.hardware.get(refresh=refresh))
 
     def _api_security(self, token):
         body = dict(self.server.security.get())
@@ -28901,6 +29500,7 @@ class Server(ThreadingHTTPServer):
         self._local = threading.local()
         self._sampler = StatsSampler()
         self._sample_lock = threading.Lock()
+        self.hardware = Hardware(lambda: collect_hardware(self.is_elevated()))
         self.security = ChecksCache(self._security_checks)
         self.files = FileArea(settings.file_root)
         self.processes = Processes(elevated=self.is_elevated)

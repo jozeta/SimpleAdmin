@@ -47,7 +47,7 @@ BAD_HOST_TEXT = ("This address isn't allowed. Open one of the addresses SimpleAd
                  "when it started.")
 
 # Paths that belong to one FEATURES switch; the rest are always on.
-FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard",
+FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard", "/api/hardware": "dashboard",
                  "/api/security": "security", "/ws/terminal": "terminal", "/ws/logs": "logs",
                  "/api/power": "power"}
 WS_PATHS = ("/ws/stats", "/ws/terminal", "/ws/logs")
@@ -782,6 +782,7 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/api/logout"): self._api_logout,
             ("GET", "/api/system"): self._api_system,
             ("GET", "/api/stats"): self._api_stats,
+            ("GET", "/api/hardware"): self._api_hardware,
             ("GET", "/api/security"): self._api_security,
             ("GET", "/api/files"): self._api_files_list,
             ("GET", "/api/files/download"): self._api_files_download,
@@ -914,6 +915,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_stats(self, token):
         self._json(200, self._stats())
+
+    def _api_hardware(self, token):
+        refresh = self._query().get("refresh") == "1"
+        self._json(200, self.server.hardware.get(refresh=refresh))
 
     def _api_security(self, token):
         body = dict(self.server.security.get())
@@ -1720,6 +1725,7 @@ class Server(ThreadingHTTPServer):
         self._local = threading.local()
         self._sampler = StatsSampler()
         self._sample_lock = threading.Lock()
+        self.hardware = Hardware(lambda: collect_hardware(self.is_elevated()))
         self.security = ChecksCache(self._security_checks)
         self.files = FileArea(settings.file_root)
         self.processes = Processes(elevated=self.is_elevated)

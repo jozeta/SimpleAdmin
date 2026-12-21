@@ -1,0 +1,10 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {"version": [7, 4], "svn_revision": "5530", "platform_info": "x86_64-linux-6.8.0", "exit_status": 0},
+  "device": {"name": "/dev/nvme0", "info_name": "/dev/nvme0", "type": "nvme", "protocol": "NVMe"},
+  "smart_status": {"passed": true, "nvme": {"value": 0}},
+  "nvme_smart_health_information_log": {"critical_warning": 0, "temperature": 38, "power_on_hours": 5123},
+  "temperature": {"current": 38},
+  "power_cycle_count": 812,
+  "power_on_time": {"hours": 5123}
+}
