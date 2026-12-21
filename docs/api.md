@@ -382,7 +382,8 @@ empty.
   installed one systemd has unloaded (from `list-unit-files`, `stopped` with `detail` `not loaded`;
   masked units, aliases, templates, instances (`name@x`) and units others pull in (`static` and the
   like) left out, and so are systemd's own instances (`systemd-cryptsetup@…`, `systemd-fsck@…`, `systemd-coredump@…`,
-  …) even when loaded, apart from containers (`systemd-nspawn@…`) and journal namespaces; a
+  …) even when loaded and even while one runs, apart from containers (`systemd-nspawn@…`), virtual
+  machines (`systemd-vmspawn@…`) and journal namespaces (to stop a stuck one, use the Terminal); a
   masked unit stays listed only while it runs, with `detail` `masked`, so it can be stopped: it
   can't be started or restarted, and the page offers Stop only).
   Units that power off, reboot, suspend, switch to rescue or emergency mode or open the debug

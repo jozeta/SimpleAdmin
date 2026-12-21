@@ -23,6 +23,7 @@ masked-running.service               masked    active   running Masked while run
 masked-failed.service                masked    failed   failed  Masked after it failed
 systemd-cryptsetup@home.service      loaded    active   exited  Cryptography Setup for home
 systemd-nspawn@web.service           loaded    active   running Container web
+systemd-vmspawn@vm1.service          loaded    active   running Virtual machine vm1
 systemd-zram-setup@zram0.service     loaded    active   exited  Create swap on /dev/zram0
 systemd-coredump@0-1234-0.service    loaded    inactive dead    Process Core Dump
 debug-shell.service                  loaded    inactive dead    Early root shell
@@ -200,6 +201,7 @@ class SystemdTests(unittest.TestCase):
         self.assertEqual((by["masked-running.service"]["state"],
                           by["masked-running.service"]["detail"]), ("running", "masked"))
         self.assertEqual(by["systemd-nspawn@web.service"]["state"], "running")  # a container
+        self.assertEqual(by["systemd-vmspawn@vm1.service"]["state"], "running")  # a VM
         for real in ("legacy-init.service", "uuidd.service"):  # SysV scripts, socket-activated
             self.assertEqual(by[real]["state"], "stopped")
         # A unit with a broken file keeps its real state, not "stopped, not loaded".

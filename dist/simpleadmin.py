@@ -20484,8 +20484,10 @@ _NOT_STARTABLE = ("masked", "masked-runtime", "alias")
 # it isn't listed. Generated (SysV scripts) and indirect (socket-activated) units are services.
 _PULLED_IN = ("static", "transient")
 # systemd's own instances (systemd-cryptsetup@, fsck@, zram-setup@, coredump@, ...) are plumbing
-# per device, crash or connection, not services: left out, apart from the ones that are.
-_SYSTEMD_INSTANCE_SERVICES = ("systemd-nspawn@", "systemd-journald@")
+# per device, crash or connection, not services: left out, apart from the ones that are
+# (containers, virtual machines, journal namespaces). Decided after review: hiding by default is
+# the safer mistake; a stuck instance can still be stopped from the Terminal.
+_SYSTEMD_INSTANCE_SERVICES = ("systemd-nspawn@", "systemd-vmspawn@", "systemd-journald@")
 
 
 def _plumbing(name):
