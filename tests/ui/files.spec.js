@@ -167,6 +167,103 @@ test("closing with unsaved changes asks, also on Esc", async ({ page, server }) 
   expect(fs.readFileSync(path.join(ROOT, HOSTILE), "utf8")).toBe("x");
 });
 
+test.describe("editor colours and position", () => {
+  async function openFile(page, server, name, body) {
+    fs.writeFileSync(path.join(ROOT, name), body);
+    await openFiles(page, server);
+    await rowOf(page, name).locator(".sa-file-name").click();
+    const editor = page.locator("dialog.sa-editor");
+    await expect(editor.locator("textarea")).toHaveValue(body);
+    return editor;
+  }
+  const hl = (editor, kind) => editor.locator(`.sa-ed-hl .sa-hl-${kind}`);
+
+  test("a Python file is coloured under the text, and the colours follow typing", async ({ page, server, cspErrors }) => {
+    const body = "# note\ndef f(x):\n    return \"hi\" + 42  # end\n";
+    const editor = await openFile(page, server, "tool.py", body);
+    await expect(hl(editor, "comment").first()).toHaveText("# note");
+    await expect(hl(editor, "keyword")).toContainText(["def", "return"]);
+    await expect(hl(editor, "string")).toHaveText(['"hi"']);
+    await expect(hl(editor, "number")).toHaveText(["42"]);
+    await expect(editor.locator(".sa-ed-hl")).toHaveText(body);
+    await editor.locator("textarea").type("import os\n");
+    await expect(hl(editor, "keyword").first()).toHaveText("import");
+    await expect(editor.locator(".sa-ed-hl")).toHaveText("import os\n" + body);
+    expect(cspErrors).toEqual([]);
+  });
+
+  test("text from the file is only ever text in the colour layer", async ({ page, server }) => {
+    const body = '<img src=x onerror="window.pwned=1"><script>window.pwned=2</script>\n';
+    const editor = await openFile(page, server, "page.html", body);
+    await expect(hl(editor, "tag").first()).toBeVisible();
+    await expect(editor.locator(".sa-ed-hl img, .sa-ed-hl script")).toHaveCount(0);
+    expect(await page.evaluate(() => window.pwned)).toBeUndefined();
+  });
+
+  test("a file of no known kind stays plain", async ({ page, server }) => {
+    const editor = await openFile(page, server, "notes.weird", "def x = 1 # not code\n");
+    await expect(editor.locator(".sa-ed-hl [class^='sa-hl-']")).toHaveCount(0);
+  });
+
+  test("a script without an extension is told by its first line", async ({ page, server }) => {
+    const editor = await openFile(page, server, "run", "#!/bin/bash\necho \"$HOME\"\n");
+    await expect(hl(editor, "variable")).toHaveText(["$HOME"]);
+  });
+
+  test("the status says the line and column", async ({ page, server }) => {
+    const editor = await openFile(page, server, "conf.ini", "[main]\nkey = value\nother = 1\n");
+    const where = editor.locator(".sa-ed-where");
+    await expect(where).toHaveText("Line 1 of 4, column 1");
+    await editor.locator("textarea").press("ArrowDown");
+    for (let i = 0; i < 3; i += 1) await editor.locator("textarea").press("ArrowRight");
+    await expect(where).toHaveText("Line 2 of 4, column 4");
+    await expect(hl(editor, "key")).toContainText(["key", "other"]);
+  });
+
+  test("a big file is shown without colours and says so", async ({ page, server }) => {
+    const editor = await openFile(page, server, "big.js", "let a = 1;\n".repeat(25000));
+    await expect(editor.getByText("Colours are off for files over 200 KB")).toBeVisible();
+    await expect(editor.locator(".sa-ed-hl [class^='sa-hl-']")).toHaveCount(0);
+  });
+});
+
+test("the colouring returns the text exactly, for every language", async ({ page, server }) => {
+  await login(page, server);
+  const result = await page.evaluate(async () => {
+    const { languageFor, tokens } = await import("/assets/js/highlight.js");
+    const samples = {
+      "a.py": "x = 'it''s' \"\"\"doc\n\"\"\" # c\n@dec\nclass A: pass",
+      "a.ts": "const x = `t${1}` // c\n/* b */ let y = /re/g; true",
+      "a.json": '{"k": [1, -2.5e3, true, null, "s\\"q"]}',
+      "a.sh": "for f in *; do echo \"$f\" ${HOME} # c\ndone",
+      "a.ps1": "$x = Get-Item 'a' # c\n<# block #>\nif ($x) { Write-Host \"$x\" }",
+      "a.yaml": "key: value # c\n- item: 'q'\nn: 12\n",
+      "a.toml": "[t]\nk = \"v\" # c\nn = 1_000\n",
+      "a.ini": "; c\n[s]\nk=v\n",
+      "a.md": "# Title\nsome `code` and\n```\nblock\n```\n",
+      "a.css": ".a > b { color: #fff; /* c */ }",
+      "a.sql": "SELECT 'x' FROM t -- c\nWHERE n = 3;",
+      "a.xml": "<?xml version=\"1.0\"?><a b='c'><!-- c --></a>",
+      "unterminated.py": "s = 'never closed\n\"\"\" also open",
+    };
+    const out = {};
+    for (const [name, text] of Object.entries(samples)) {
+      const lang = languageFor(name, text.split("\n")[0]);
+      out[name] = { lang, same: tokens(text, lang).map((t) => t[1]).join("") === text };
+    }
+    out.none = languageFor("a.bin", "x");
+    out.shebang = languageFor("tool", "#!/usr/bin/env python3");
+    return out;
+  });
+  for (const [name, r] of Object.entries(result)) {
+    if (name === "none" || name === "shebang") continue;
+    expect(r.lang, name).toBeTruthy();
+    expect(r.same, name).toBe(true);
+  }
+  expect(result.none).toBeNull();
+  expect(result.shebang).toBe("python");
+});
+
 test("a binary file can't be edited and offers a download", async ({ page, server }) => {
   await openFiles(page, server);
   await rowOf(page, "photo.bin").locator(".sa-file-name").click();
