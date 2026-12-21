@@ -113,6 +113,16 @@ export function mountUpdates(page) {
     last = body;
     again.disabled = !!body.checking || installing();
     const sources = Array.isArray(body.sources) ? body.sources : [];
+    // keep only what is still listed: a ticked update that went away can't be unticked
+    for (const [id, set] of selected) {
+      const s = sources.find((x) => x.id === id);
+      if (!s) {
+        if (!body.checking) selected.delete(id);
+        continue;
+      }
+      const listed = new Set(s.updates.map((u) => u.id));
+      for (const u of set) if (!listed.has(u)) set.delete(u);
+    }
     const checked = sources.filter((s) => !s.error && !s.skipped);
     const waiting = checked.reduce((n, s) => n + s.updates.length, 0);
     const when = typeof body.checked_at === "number" ? `Checked ${timeFmt.format(new Date(body.checked_at * 1000))}` : "";
@@ -190,6 +200,11 @@ export function mountUpdates(page) {
     const text = [h("p", { class: "sa-modal-text", text: "It keeps running if you close this page. Restarting, shutting down and stopping SimpleAdmin wait until it's done." })];
     if (chosen.some((u) => u.restart)) text.push(h("p", { class: "sa-modal-text", text: "Some of these need a restart of the computer to finish." }));
     if (!s.can_select) text.push(h("p", { class: "sa-modal-text lg-muted", text: "This upgrades every package on the system at once." }));
+    const asks = {
+      softwareupdate: "An update that asks for a password or a licence (macOS updates on Apple silicon can) fails here: install it in System Settings → General → Software Update.",
+      zypper: "An update with a licence to accept fails here: SimpleAdmin doesn't accept licences for you. Install it with zypper in Terminal.",
+    }[s.id];
+    if (asks) text.push(h("p", { class: "sa-modal-text lg-muted", text: asks }));
     const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button" } });
     const ok = h("button", { class: "lg-btn lg-btn-primary", text: "Install", attrs: { type: "button" } });
     const dialog = h("dialog", { class: "lg-modal sa-proc-modal", attrs: { "aria-labelledby": id } }, [

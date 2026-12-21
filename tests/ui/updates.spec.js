@@ -205,6 +205,23 @@ test("installs the selected updates after a confirmation, and shows the output a
   expect(cspErrors).toEqual([]);
 });
 
+test("a ticked update gone from a new check is no longer selected", async ({ page, server }) => {
+  const posts = await fakeInstall(page, { steps: [{ job: job({ state: "done", code: 0 }), lines: [], next: 0, dropped: 0 }] });
+  const after = { ...INSTALLABLE, sources: INSTALLABLE.sources.map((s) => (s.id === "brew" ? { ...s, updates: s.updates.filter((u) => u.id !== "bash") } : s)) };
+  await page.route("**/api/updates/check", (route) => route.fulfill({ status: 202, json: after }));
+  await openUpdates(page, server);
+  const brew = page.locator('[data-source="brew"]');
+  await brew.getByRole("checkbox", { name: "bash" }).check();
+  await brew.getByRole("checkbox", { name: "git" }).check();
+  await expect(brew.getByRole("button", { name: /Install selected/ })).toHaveText("Install selected (2)");
+  await page.getByRole("button", { name: "Check again" }).click();
+  await expect(brew.getByRole("checkbox", { name: "bash" })).toHaveCount(0);
+  await expect(brew.getByRole("button", { name: /Install selected/ })).toHaveText("Install selected (1)");
+  await brew.getByRole("button", { name: /Install selected/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Install" }).click();
+  await expect.poll(() => posts).toEqual([{ source: "brew", ids: ["git"] }]);
+});
+
 test("Install all asks first, and Cancel installs nothing", async ({ page, server }) => {
   const posts = await fakeInstall(page);
   await openUpdates(page, server);

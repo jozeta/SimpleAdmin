@@ -180,8 +180,10 @@ terminals, log file) once it is merged.
   appears as it comes. The install keeps running if you close the page or the browser, and the
   page picks it up again when you come back; restarting, shutting down and **Stop SimpleAdmin**
   wait until it's done, and so does the idle timeout, for 4 hours at most. There is no cancel: stopping a package tool halfway can
-  break the system. apt keeps your changed configuration files rather than asking. Afterwards
-  SimpleAdmin checks again by itself.
+  break the system. apt keeps your changed configuration files rather than asking. Nothing is
+  accepted for you: an update that asks for a licence (zypper) or a password (macOS updates on
+  Apple silicon can) fails; install it with the tool itself. Afterwards SimpleAdmin checks again
+  by itself.
 - **Restart or shut down the computer:** open **Power** (SimpleAdmin must run as root, with
   `sudo`). Each action asks first and names the computer, so the right machine goes down. The page
   shows the command it runs (`systemctl reboot` / `poweroff`, or `shutdown -r` / `-h now`). It

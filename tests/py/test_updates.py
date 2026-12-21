@@ -546,6 +546,42 @@ class InstallTests(unittest.TestCase):
         self.assertTrue(self.said)
         self.assertFalse(any("\n" in s for s in self.said), self.said)
 
+    def test_a_second_install_doesnt_count_the_first_ones_lines_as_dropped(self):
+        u = self.updates(text="one\ntwo\nthree\n")
+        u.install("apt", [])
+        u.install("apt", [])
+        got = u.job_since(0)
+        self.assertEqual(got["job"]["id"], 2)
+        self.assertEqual((len(got["lines"]), got["dropped"]), (3, 0))
+
+    def test_the_job_ends_and_the_check_starts_in_one_step(self):
+        seen = []
+        u = None
+
+        def say(line):  # runs after the job is marked done: a page asking now sees this
+            if "installed" in line:
+                body = u.state()
+                seen.append((body["job"]["state"], body["checking"]))
+        u = self.updates(say=say)
+        started = []
+
+        class JobInlineCheckLater:  # the install runs at once; the check after it is held
+            def __init__(self, target, daemon=None, name=None):
+                self.target, self.name = target, name
+
+            def start(self):
+                if self.name == "updates-install":
+                    self.target()
+                else:
+                    started.append(self.name)
+        u._thread = JobInlineCheckLater
+        u.install("apt", [])
+        body = u.state()
+        self.assertEqual(body["job"]["state"], "done")
+        self.assertTrue(body["checking"])
+        self.assertEqual(seen, [("done", True)])  # never "done" and not checking: the page stops
+        self.assertEqual(started, ["updates-check"])
+
     def test_no_job_yet(self):
         u = self.updates()
         self.assertEqual(u.job_since(0), {"job": None, "lines": [], "next": 0, "dropped": 0})

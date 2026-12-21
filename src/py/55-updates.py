@@ -374,6 +374,7 @@ class Updates:
         self._jobs = 0
         self._lines = collections.deque(maxlen=UPDATES_JOB_LINES)  # [{seq, text}]
         self._seq = 0
+        self._job_first = 1
 
     def state(self):
         """The last result (checked_at None: never checked). Nothing starts a check but
@@ -399,14 +400,17 @@ class Updates:
             else:
                 self._checking, self._partial, start = True, [], True
         if start:
-            try:
-                t = self._thread(target=self._check, daemon=True, name="updates-check")
-                t.start()
-            except Exception:
-                with self._lock:
-                    self._checking = False
-                raise
+            self._start_check()
         return self.state()
+
+    def _start_check(self):
+        """Starts the check thread for a check already marked as running."""
+        try:
+            self._thread(target=self._check, daemon=True, name="updates-check").start()
+        except Exception:
+            with self._lock:
+                self._checking = False
+            raise
 
     def _check(self):
         results, defs = [], {}
@@ -490,6 +494,7 @@ class Updates:
                          "ids": ids, "state": "running", "started": self._clock(),
                          "ended": None, "code": None}
             self._lines.clear()
+            self._job_first = self._seq + 1  # the first line number of this job
             job = dict(self._job)
         # Claimed first, then Power asked (it does the same the other way round): of an
         # install and a restart asked for at once, at least one sees the other.
@@ -523,7 +528,9 @@ class Updates:
                 self._seq += 1
                 self._lines.append({"seq": self._seq, "text": text[i:i + UPDATES_LINE_MAX]})
 
-    def _finish(self, code, why=None):
+    def _finish(self, code, why=None, then_check=False):
+        """Ends the job. then_check: a check is marked as running in the same step (a page
+        asking in between never sees the job done and no check), and started after."""
         if why:
             self._add(why)
         with self._lock:
@@ -531,11 +538,20 @@ class Updates:
             job["code"] = code
             job["state"] = "done" if code == 0 else "failed"
             job["ended"] = self._clock()
+            if then_check:
+                then_check = not self._checking
+                if then_check:
+                    self._checking, self._partial = True, []
         if code == 0:
             self._log("Updates from %s installed." % job["name"])
         else:
             self._log("Error: installing updates from %s failed (%s)." % (
                 job["name"], "exit code %d" % code if code is not None else why or "not run"))
+        if then_check:
+            try:
+                self._start_check()  # the list changed
+            except Exception:  # noqa: BLE001 (the check is marked as not running again)
+                pass
 
     def _run_job(self, argv, env):
         code, why = None, None
@@ -584,11 +600,7 @@ class Updates:
         except Exception as exc:  # never leave the job running for ever
             why = why or "The install couldn't be followed: %s" % exc
         finally:
-            self._finish(code, why)
-            try:
-                self.check()  # the list changed
-            except Exception:
-                pass
+            self._finish(code, why, then_check=True)
 
     def job_since(self, since):
         """The job and its output lines after line `since`; dropped: lines after `since`
@@ -596,6 +608,8 @@ class Updates:
         with self._lock:
             lines = [dict(x) for x in self._lines if x["seq"] > since]
             first = lines[0]["seq"] if lines else self._seq + 1
+            # only this job's lines count: those of an earlier one aren't dropped
+            since = max(since, self._job_first - 1)
             return {"job": dict(self._job) if self._job else None, "lines": lines,
                     "next": self._seq, "dropped": max(0, first - since - 1)}
 

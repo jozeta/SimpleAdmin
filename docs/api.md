@@ -702,7 +702,10 @@ Dpkg::Options::=--force-confold` (a changed configuration file is kept, never as
 Every command is an argument list with no input, in its own session, writing to a file that is
 already deleted from its folder rather than to a pipe: Ctrl+C at SimpleAdmin's console doesn't
 reach it, and if SimpleAdmin stops anyway the install goes on (its output is then lost). There
-is no cancel and no time limit: stopping a package tool halfway can break the system.
+is no cancel and no time limit: stopping a package tool halfway can break the system. Nothing
+is accepted on the user's behalf: no `--auto-agree-with-licenses` for zypper, no
+`--agree-to-license` or password for `softwareupdate` (macOS updates on Apple silicon can ask
+for the owner's password). An update that asks fails, and the confirmation says so.
 
 `GET /api/updates/job?since=N` gives the job and its output lines after line `N` (`next` is
 the number of the newest line; the newest 5000 are kept, `dropped` counts lines after `N` no
