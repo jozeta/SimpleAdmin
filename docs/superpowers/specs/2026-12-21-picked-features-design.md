@@ -225,6 +225,17 @@ F. Scheduled tasks, read-only (10).
 - UI: a "Commands" menu button above the terminal: click pastes the command into the shell
   through xterm's paste (bracketed paste, **no Enter**: the user runs it); "Edit commands…" opens
   a list editor. A gear button opens font size and cursor style.
+- As built (each (my call)): one list for everyone who signs in, as the file is one per
+  `STATE_DIR`. Lengths are counted in Unicode code points; a name or command of only spaces is
+  refused; the page trims the name and sends the command as typed; duplicate names are allowed.
+  A damaged or unreadable file reads as an empty list at version 0 and the next save replaces it;
+  a link in its place is never followed (opened with `O_NOFOLLOW`, replaced by rename). A folder
+  that can't be written answers `500 save_failed`. The editor loads the list again when it opens;
+  on `409 stale` it says so and offers **Load the current list**, which drops the edits. The
+  editor reorders with up/down buttons (no drag), and the Commands menu shows each command under
+  its name. While no shell is running the commands in the menu are greyed with "Start a shell to
+  paste a command." Preferences live under the `localStorage` key `sa-terminal-prefs`; a stored
+  value out of range falls back to the default. The code is in `src/ui/js/term-tools.js`.
 
 ## E1. Temperatures and fans (item 16)
 

@@ -35,6 +35,8 @@ BODY_DEADLINE_S = 15.0
 MAX_CONNECTIONS = 64
 MAX_JSON_BODY = 64 * 1024
 # The editor's save: 1 MiB of text, each byte at most 6 once JSON-escaped (\u0001), plus room.
+# a full list of saved commands, every character escaped (\uXXXX), with room for the JSON around it
+MAX_COMMANDS_JSON_BODY = COMMANDS_MAX * (COMMAND_NAME_MAX + COMMAND_TEXT_MAX) * 6 + 64 * 1024
 MAX_TEXT_JSON_BODY = 6 * MAX_TEXT_BYTES + 64 * 1024
 TEXT_BODY_DEADLINE_S = 60.0
 UPLOAD_STALL_S = 30.0  # an upload that sends nothing for this long is cut off
@@ -49,7 +51,7 @@ BAD_HOST_TEXT = ("This address isn't allowed. Open one of the addresses SimpleAd
 # Paths that belong to one FEATURES switch; the rest are always on.
 FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard",
                  "/api/security": "security", "/ws/terminal": "terminal", "/ws/logs": "logs",
-                 "/api/power": "power"}
+                 "/api/terminal/commands": "terminal", "/api/power": "power"}
 WS_PATHS = ("/ws/stats", "/ws/terminal", "/ws/logs")
 # ?auto=1 on these: a page refreshing itself, not activity
 AUTO_REFRESH_PATHS = ("/api/processes", "/api/processes/ports", "/api/updates",
@@ -816,6 +818,8 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/api/stop"): self._api_stop,
             ("GET", "/api/sessions"): self._api_sessions,
             ("POST", "/api/sessions/end"): self._api_sessions_end,
+            ("GET", "/api/terminal/commands"): self._api_terminal_commands,
+            ("POST", "/api/terminal/commands"): self._api_terminal_commands_save,
             ("GET", "/ws/stats"): self._ws_stats,
             ("GET", "/ws/terminal"): self._ws_terminal,
             ("GET", "/ws/logs"): self._ws_logs,
@@ -1538,6 +1542,24 @@ class Handler(BaseHTTPRequestHandler):
         except (ConnectionError, OSError):
             return
 
+    def _api_terminal_commands(self, token):
+        self._json(200, self.server.commands.read())
+
+    def _api_terminal_commands_save(self, token):
+        body = self._read_json(limit=MAX_COMMANDS_JSON_BODY)
+        if not (isinstance(body, dict) and set(body) == {"version", "commands"}
+                and type(body["version"]) is int):
+            raise _BadRequest(400, "bad_request",
+                              'Send {"version": N, "commands": [...]} with the version you read.')
+        try:
+            saved = self.server.commands.replace(body["version"], body["commands"])
+        except TerminalError as exc:
+            self._error(exc.status, exc.code, exc.message)
+            return
+        say("Saved terminal commands changed: %d now (from %s)"
+            % (len(saved["commands"]), _printable(self._client_ip())))
+        self._json(200, saved)
+
     def _ws_terminal(self):
         token = self._ws_checks()
         if token is None:
@@ -1694,6 +1716,7 @@ class Server(ThreadingHTTPServer):
         self._accounts_factory = accounts_factory or \
             (lambda: make_accounts(state_dir=settings.state_dir))
         self._accounts = None
+        self.commands = CommandStore(settings.state_dir)
         self._accounts_made = False
         self._accounts_lock = threading.Lock()
         self._users_lock = threading.Lock()

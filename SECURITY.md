@@ -29,6 +29,9 @@ The design limits who can reach the login, protects the session, and keeps each 
 - The TLS private key: macOS/Linux keep it in `STATE_DIR` (folder `0700`); Windows keeps it,
   non-exportable, in the current user's certificate store.
 - `STATE_DIR/account-locks.json` (Linux): the expiry each locked account had before, `0600`.
+- `STATE_DIR/terminal-commands.json` (macOS/Linux): the Terminal's saved commands, `0600`. They
+  are pasted into the shell only when someone picks one, never run by SimpleAdmin, and can't
+  carry a line break, so a changed file can't press Enter for you.
 
 ### Untrusted input
 

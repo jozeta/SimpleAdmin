@@ -6,11 +6,16 @@ import os
 import pwd
 import re
 import signal
+import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
+import threading
 import time
+import unicodedata
+from pathlib import Path
 
 TERMINAL_MAX_PENDING = 1024 * 1024  # input waiting for a shell that isn't reading
 # Runs in the child: the pty (stdin) becomes the controlling terminal of the new session, then
@@ -240,3 +245,118 @@ class PtySession:
                     self._proc.send_signal(sig)
                 except ProcessLookupError:
                     pass
+
+
+# ---- Saved commands: a short list kept in STATE_DIR, pasted into the shell from the page.
+COMMANDS_FILE = "terminal-commands.json"
+COMMANDS_MAX = 50
+COMMAND_NAME_MAX = 60
+COMMAND_TEXT_MAX = 2000
+
+
+def _has_control(text):
+    """True if text holds a control character other than tab (newlines included: a saved command
+    is pasted, never run, so it can't carry its own Enter)."""
+    return any(ch != "\t" and unicodedata.category(ch) == "Cc" for ch in text)
+
+
+def check_commands(commands):
+    """The list of {"name", "command"} as sent, or TerminalError 400 saying what is wrong."""
+    def bad(message):
+        return TerminalError(400, "bad_request", message)
+
+    if not isinstance(commands, list):
+        raise bad("Send commands as a list.")
+    if len(commands) > COMMANDS_MAX:
+        raise bad("At most %d commands can be saved." % COMMANDS_MAX)
+    out = []
+    for n, entry in enumerate(commands, 1):
+        if not (isinstance(entry, dict) and set(entry) == {"name", "command"}
+                and isinstance(entry["name"], str) and isinstance(entry["command"], str)):
+            raise bad("Command %d: send it as {\"name\": ..., \"command\": ...}." % n)
+        name, command = entry["name"], entry["command"]
+        if not name.strip() or len(name) > COMMAND_NAME_MAX:
+            raise bad("Command %d: the name is 1 to %d characters." % (n, COMMAND_NAME_MAX))
+        if not command.strip() or len(command) > COMMAND_TEXT_MAX:
+            raise bad("Command %d: the command is 1 to %d characters." % (n, COMMAND_TEXT_MAX))
+        if _has_control(name) or _has_control(command):
+            raise bad("Command %d: control characters (such as a line break) can't be saved; "
+                      "a tab can." % n)
+        out.append({"name": name, "command": command})
+    return out
+
+
+class CommandStore:
+    """STATE_DIR/terminal-commands.json, {"version": N, "commands": [...]}. Every save replaces
+    the whole list and needs the version it was based on, so a page with an old copy can't undo
+    another page's change. The file is written owner-only and swapped in at once, as the
+    certificate is, and never read through a link."""
+
+    def __init__(self, state_dir):
+        self.state_dir = Path(state_dir)
+        self._lock = threading.Lock()
+
+    @property
+    def path(self):
+        return self.state_dir / COMMANDS_FILE
+
+    def _load(self):
+        empty = {"version": 0, "commands": []}
+        try:
+            fd = os.open(str(self.path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                         | getattr(os, "O_NONBLOCK", 0))
+        except OSError:
+            return empty
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return empty
+            with os.fdopen(fd, "r", encoding="utf-8") as f:
+                fd = None
+                data = json.load(f)
+            version = data["version"]
+            if type(version) is not int or version < 0:
+                return empty
+            return {"version": version, "commands": check_commands(data["commands"])}
+        except (OSError, ValueError, KeyError, TypeError, TerminalError):
+            # Damaged (edited by hand): read as empty, and the next save replaces it.
+            return empty
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    def read(self):
+        with self._lock:
+            return self._load()
+
+    def replace(self, version, commands):
+        """Save commands in place of the list at `version`; the new {"version", "commands"}."""
+        commands = check_commands(commands)
+        with self._lock:
+            current = self._load()
+            if version != current["version"]:
+                raise TerminalError(409, "stale", "The saved commands were changed on another "
+                                    "page. Load them again, then make your change.")
+            saved = {"version": current["version"] + 1, "commands": commands}
+            try:
+                self._write(saved)
+            except OSError as exc:
+                raise TerminalError(500, "save_failed", "The commands could not be saved in %s "
+                                    "(%s)." % (self.state_dir, exc.strerror or exc)) from None
+            return saved
+
+    def _write(self, data):
+        self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(str(self.state_dir), 0o700)
+        fd, tmp = tempfile.mkstemp(prefix="commands-", suffix=".tmp", dir=str(self.state_dir))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:  # mkstemp makes it 0600
+                json.dump(data, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, str(self.path))  # replaces a link itself, never what it points to
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise

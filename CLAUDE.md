@@ -69,7 +69,8 @@ src/py/NN-*.py     macOS/Linux backend, in numbered parts joined in order by bui
                    asked (POST /api/updates/check), and installed as one job at a time whose
                    output goes to an unlinked file, so it survives the page and SimpleAdmin;
                    56-terminal: the
-                   shell in a pseudo-terminal for WS /ws/terminal; 57-power: restart and shut
+                   shell in a pseudo-terminal for WS /ws/terminal, and the saved commands
+                   (STATE_DIR/terminal-commands.json, whole-list replace with a version); 57-power: restart and shut
                    down, run a second after the answer; 58-services: systemd units
                    and launchd jobs, ids checked against the listing before any tool runs;
                    59-logs: journald, the macOS unified log, syslog files and SimpleAdmin's own

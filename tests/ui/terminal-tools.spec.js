@@ -1,0 +1,190 @@
+// Browser tests for the Terminal's tools (design D): preferences and saved commands. The shell is a
+// stand-in (page.routeWebSocket) that records what the page sends; the commands API is the real one.
+import { test, expect, login } from "./fixtures.js";
+
+// A stand-in for /ws/terminal: `sent` collects the input the page sends (binary frames, as text).
+async function fakeShell(page) {
+  const shell = { sent: [], socket: null };
+  await page.routeWebSocket(/\/ws\/terminal/, (ws) => {
+    shell.socket = ws;
+    ws.onMessage((msg) => {
+      if (typeof msg !== "string") shell.sent.push(msg.toString("utf8"));
+    });
+    ws.send(Buffer.from("$ "));
+  });
+  shell.typed = () => shell.sent.join("");
+  return shell;
+}
+
+async function openTerminal(page, server) {
+  await login(page, server);
+  await page.getByRole("link", { name: "Terminal" }).first().click();
+  await expect(page.getByRole("heading", { name: "Terminal", level: 1 })).toBeVisible();
+  await expect(page.locator(".sa-term-status")).toHaveText(/^Connected/, { timeout: 10000 });
+}
+
+const commandsMenu = (page) => page.getByRole("menu", { name: "Saved commands" });
+
+async function saveCommands(page, list) {
+  await page.getByRole("button", { name: "Commands" }).click();
+  await commandsMenu(page).getByRole("menuitem", { name: "Edit commands…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Saved commands" });
+  await expect(dialog.getByRole("button", { name: "Add a command" })).toBeVisible();
+  for (const [name, command] of list) {
+    await dialog.getByRole("button", { name: "Add a command" }).click();
+    await dialog.getByLabel("Name", { exact: true }).last().fill(name);
+    await dialog.getByLabel("Command", { exact: true }).last().fill(command);
+  }
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toHaveCount(0);
+}
+
+test("font size and cursor style change the terminal and stay in this browser", async ({ page, server, cspErrors }) => {
+  await fakeShell(page);
+  await openTerminal(page, server);
+  const rows = page.locator(".sa-term-host .xterm-rows");
+  await expect(rows).toHaveCSS("font-size", "13px");
+  await page.getByRole("button", { name: "Terminal settings" }).click();
+  const size = page.getByLabel("Font size");
+  await expect(size).toBeFocused();
+  await size.selectOption("18");
+  await page.getByLabel("Cursor").selectOption("bar");
+  await expect(rows).toHaveCSS("font-size", "18px");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Terminal settings" })).toBeFocused();
+  await page.locator(".sa-term-host").click();
+  await expect(page.locator(".sa-term-host .xterm-cursor-bar")).toHaveCount(1);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("sa-terminal-prefs")))).toEqual({ fontSize: 18, cursorStyle: "bar" });
+  // A new page in the same browser starts with them.
+  await page.reload();
+  await page.getByRole("link", { name: "Terminal" }).first().click();
+  await expect(page.locator(".sa-term-status")).toHaveText(/^Connected/, { timeout: 10000 });
+  await expect(rows).toHaveCSS("font-size", "18px");
+  // Damaged storage falls back to the defaults.
+  await page.evaluate(() => localStorage.setItem("sa-terminal-prefs", '{"fontSize": 99, "cursorStyle": "<b>"}'));
+  expect(await page.evaluate(async () => (await import("/assets/js/term-tools.js")).readPrefs())).toEqual({ fontSize: 13, cursorStyle: "block" });
+  expect(cspErrors).toEqual([]);
+});
+
+test("saved commands are pasted into the shell without Enter, bracketed when the shell asks", async ({ page, server, cspErrors }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  await page.getByRole("button", { name: "Commands" }).click();
+  await expect(commandsMenu(page)).toContainText("No saved commands yet.");
+  await page.keyboard.press("Escape");
+  await saveCommands(page, [["Disk use", "df -h /"], ["<b>Mark</b>", "echo '<img src=x>'"]]);
+  await expect(page.locator(".lg-toast", { hasText: "Commands saved" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Commands" }).click();
+  const items = commandsMenu(page).getByRole("menuitem");
+  await expect(items).toHaveCount(3);
+  // Names and commands are text, never markup.
+  await expect(commandsMenu(page).locator("b, img")).toHaveCount(0);
+  await expect(items.nth(1)).toContainText("<b>Mark</b>");
+  shell.sent.length = 0;
+  await commandsMenu(page).getByRole("menuitem", { name: /Disk use/ }).click();
+  await expect.poll(() => shell.typed()).toBe("df -h /");
+  await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+
+  // The shell turns bracketed paste on: the next paste comes wrapped, still without Enter.
+  shell.socket.send(Buffer.from("\x1b[?2004h"));
+  shell.sent.length = 0;
+  await page.getByRole("button", { name: "Commands" }).click();
+  await commandsMenu(page).getByRole("menuitem", { name: /Mark/ }).click();
+  await expect.poll(() => shell.typed()).toBe("\x1b[200~echo '<img src=x>'\x1b[201~");
+
+  // Kept on the server: another page sees them.
+  const other = await page.context().newPage();
+  await other.goto(server.base_url + "/");
+  const data = await other.evaluate(async () => (await fetch("/api/terminal/commands", { headers: { "X-SimpleAdmin": "1" } })).json());
+  expect(data).toEqual({ version: 1, commands: [{ name: "Disk use", command: "df -h /" }, { name: "<b>Mark</b>", command: "echo '<img src=x>'" }] });
+  expect(cspErrors).toEqual([]);
+});
+
+test("the editor reorders, removes, checks and refuses a stale list", async ({ page, server }) => {
+  await fakeShell(page);
+  await openTerminal(page, server);
+  await saveCommands(page, [["One", "echo 1"], ["Two", "echo 2"], ["Three", "echo 3"]]);
+  await page.getByRole("button", { name: "Commands" }).click();
+  await commandsMenu(page).getByRole("menuitem", { name: "Edit commands…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Saved commands" });
+  await dialog.getByRole("button", { name: "Move Three up" }).click();
+  await expect(dialog.getByRole("button", { name: "Move Three up" })).toBeFocused();
+  await dialog.getByRole("button", { name: "Remove One" }).click();
+  await expect(dialog.getByLabel("Name", { exact: true })).toHaveCount(2);
+  // A row without a name is refused here, before anything is sent.
+  await dialog.getByRole("button", { name: "Add a command" }).click();
+  await dialog.getByLabel("Command", { exact: true }).last().fill("uptime");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog.getByText("Give it a name.")).toBeVisible();
+  await expect(dialog.getByLabel("Name", { exact: true }).last()).toBeFocused();
+  await expect(dialog.getByLabel("Name", { exact: true }).last()).toHaveAttribute("aria-invalid", "true");
+  await dialog.getByLabel("Name", { exact: true }).last().fill("Up");
+
+  // Meanwhile another page saves: this one's copy is stale.
+  await page.evaluate(async () => {
+    await fetch("/api/terminal/commands", { method: "POST", headers: { "X-SimpleAdmin": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ version: 1, commands: [{ name: "Elsewhere", command: "id" }] }) });
+  });
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("changed on another page");
+  await dialog.getByRole("button", { name: "Load the current list" }).click();
+  await expect(dialog.getByLabel("Name", { exact: true })).toHaveCount(1);
+  await expect(dialog.getByLabel("Name", { exact: true })).toHaveValue("Elsewhere");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Commands" }).click();
+  await expect(commandsMenu(page).getByRole("menuitem")).toHaveText([/Elsewhere/, "Edit commands…"]);
+
+  // The client check matches the server's limits.
+  const check = await page.evaluate(async () => {
+    const { checkCommand } = await import("/assets/js/term-tools.js");
+    return [checkCommand("a", "ls\nrm"), checkCommand("a", "ls\tx"), checkCommand("x".repeat(61), "ls"), checkCommand("a", "y".repeat(2001)), checkCommand("a", " ")];
+  });
+  expect(check.map(Boolean)).toEqual([true, false, true, true, true]);
+});
+
+test("the menu says when the commands can't be loaded, and when there is no shell", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  let fail = true;
+  await page.route("**/api/terminal/commands", (route) => (fail && route.request().method() === "GET"
+    ? route.fulfill({ status: 500, json: { error: "x", message: "Broken here." } }) : route.fallback()));
+  await openTerminal(page, server);
+  await page.getByRole("button", { name: "Commands" }).click();
+  await expect(commandsMenu(page)).toContainText("The saved commands couldn't be loaded.");
+  await expect(commandsMenu(page)).toContainText("Broken here.");
+  fail = false;
+  await commandsMenu(page).getByRole("menuitem", { name: "Try again" }).click();
+  await page.getByRole("button", { name: "Commands" }).click();
+  await expect(commandsMenu(page)).toContainText("No saved commands yet.");
+  await page.keyboard.press("Escape");
+  await saveCommands(page, [["Who", "whoami"]]);
+  // The shell ends: commands can't be pasted until a new one starts.
+  shell.socket.send(JSON.stringify({ type: "exit", code: 0 }));
+  await shell.socket.close();
+  await expect(page.locator(".sa-term-status")).toHaveText(/ended/);
+  await page.getByRole("button", { name: "Commands" }).click();
+  await expect(commandsMenu(page)).toContainText("Start a shell to paste a command.");
+  await expect(commandsMenu(page).getByRole("menuitem", { name: /Who/ })).toHaveAttribute("aria-disabled", "true");
+});
+
+test("on a phone the tools fit and are big enough to touch", async ({ page, server }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await fakeShell(page);
+  await openTerminal(page, server);
+  for (const name of ["Commands", "Terminal settings"]) {
+    const box = await page.getByRole("button", { name }).boundingBox();
+    expect(box.height).toBeGreaterThanOrEqual(43.9);
+    expect(box.width).toBeGreaterThanOrEqual(43.9);
+  }
+  await saveCommands(page, [["A long name for a command that is long", "x".repeat(300)]]);
+  await page.getByRole("button", { name: "Commands" }).click();
+  await commandsMenu(page).getByRole("menuitem", { name: "Edit commands…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Saved commands" });
+  await expect(dialog.getByLabel("Name", { exact: true })).toHaveCount(1);
+  for (const b of await dialog.locator(".sa-term-edit-body button, .lg-modal-actions button").evaluateAll((els) => els.map((e) => [e.textContent || e.getAttribute("aria-label"), e.offsetHeight]))) {
+    expect(b[1], b[0]).toBeGreaterThanOrEqual(43.9);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  const right = await dialog.evaluate((d) => d.offsetLeft + d.offsetWidth);
+  expect(right).toBeLessThanOrEqual(375);
+});
