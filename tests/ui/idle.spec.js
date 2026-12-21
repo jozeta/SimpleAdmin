@@ -51,3 +51,17 @@ test("the countdown leaves the focus in a text field someone is typing in", asyn
   await expect(page.locator(".sa-idle-toast")).toBeVisible({ timeout: 15_000 });
   await expect(search).toBeFocused();
 });
+
+test("the focus comes back to the same control after a list was redrawn under the countdown", async ({ page, server }) => {
+  await login(page, server);
+  await page.locator(".sa-sidebar").getByRole("link", { name: "Processes" }).click();
+  const sort = page.locator("th.sa-proc-pid").getByRole("button");
+  await sort.focus();
+  const button = page.locator(".sa-idle-toast").getByRole("button", { name: "Keep running" });
+  await expect(button).toBeFocused({ timeout: 15_000 });
+  // the list is redrawn every 3 s, which replaces the control that had the focus
+  await page.waitForTimeout(3500);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".sa-idle-toast")).toBeHidden({ timeout: 3000 });
+  await expect(sort).toBeFocused();
+});

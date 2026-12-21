@@ -57,7 +57,14 @@ export function startIdleWatch(getRemaining, onKeepRunning) {
     const hadFocus = toast.contains(document.activeElement) || document.activeElement === document.body;
     toast.remove();
     toast = timeEl = live = button = null;
-    if (hadFocus && before && before.isConnected && before !== document.body) before.focus();
+    if (hadFocus && before && before !== document.body) {
+      // A list redrawn meanwhile has replaced the control: find its successor by its focus key,
+      // or else go to the page itself (never the top of the document).
+      const key = before.dataset && before.dataset.focusKey;
+      const again = before.isConnected ? before
+        : (key && document.querySelector(`[data-focus-key="${CSS.escape(key)}"]`)) || document.getElementById("main");
+      if (again) again.focus();
+    }
     before = null;
   }
 
