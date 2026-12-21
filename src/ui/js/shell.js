@@ -1,5 +1,7 @@
 // The signed-in app: sidebar (bottom bar on phones), the current section, and the footer with the
-// version, hostname, privilege badge, Log out and Stop SimpleAdmin.
+// version, hostname, privilege badge, Sessions, Log out and Stop SimpleAdmin. In read-only mode
+// (READ_ONLY) a banner above the section says so, rights.js locks every change control and the
+// Terminal shows why it is off.
 //   startShell(root, {onLoggedOut(notice?), onStopped()})
 // The shell owns the one /ws/stats stream: it keeps the last 150 frames for the dashboard, feeds
 // the idle countdown, and when the socket closes without a logout it asks /api/session whether the
@@ -20,6 +22,8 @@ import { mountPower } from "./power.js";
 import { mountUpdates } from "./updates.js";
 import { mountLogs } from "./logs.js";
 import { createTerminal } from "./terminal.js";
+import { openSessions } from "./sessions.js";
+import { READ_ONLY_TEXT, setReadOnly } from "./rights.js";
 
 // The graphs keep 5 minutes, whatever DASHBOARD_REFRESH_SECONDS is (150 frames at the default 2 s).
 const HISTORY_S = 300;
@@ -57,6 +61,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   let view = null;              // the mounted section: {destroy()}
   let reveal = null;            // a file for Files to open at and mark (from Go to file)
   let terminal = null;          // the Terminal, kept while the page is open so its shell lives on
+  let sessionsDialog = null;    // the open Sessions dialog: {close()}
   const frames = [];
   const listeners = new Set();
   const streamState = { error: false };
@@ -78,6 +83,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       retry.focus();
       return undefined;
     }
+    setReadOnly(system.read_only === true);
     // Loading /api/system was activity: start the estimate here, frames refine it.
     if (system.idle_timeout_s > 0) idleEstimate = { value: system.idle_timeout_s, at: performance.now() };
     if (system.session_timeout_s > 0) sessionEstimate = { value: system.session_timeout_s, at: performance.now() };
@@ -131,6 +137,8 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       if (idle) idle.stop();
       if (terminal) terminal.destroy();
       terminal = null;
+      if (sessionsDialog) sessionsDialog.close();
+      sessionsDialog = null;
       window.removeEventListener("hashchange", route);
       root.replaceChildren(h("main", { class: "sa-boot", attrs: { id: "main" } }, [
         state({ kind: "empty", title: "Your session ended", text: "Copy your unsaved changes from the editor, then log in again." }),
@@ -215,6 +223,8 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     if (view) view.destroy();
     if (terminal) terminal.destroy();
     terminal = null;
+    if (sessionsDialog) sessionsDialog.close();
+    sessionsDialog = null;
     onActivity(null);
     window.removeEventListener("hashchange", route);
     return next();
@@ -293,6 +303,10 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     logoutBtn.addEventListener("click", () => logout(logoutBtn));
     const stopBtn = h("button", { class: "lg-btn lg-btn-danger sa-footer-btn", attrs: { type: "button" } }, [icon("power"), "Stop SimpleAdmin"]);
     stopBtn.addEventListener("click", () => stop(stopBtn));
+    const sessionsBtn = h("button", { class: "lg-btn lg-btn-ghost sa-footer-btn", attrs: { type: "button", "aria-haspopup": "dialog" } }, [icon("key"), "Sessions"]);
+    sessionsBtn.addEventListener("click", () => {
+      sessionsDialog = openSessions(sessionsBtn);
+    });
 
     sectionHost = h("div", { class: "sa-section" });
     const sidebar = h("aside", { class: "lg-sidebar sa-sidebar" }, [
@@ -309,9 +323,15 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
           ? h("span", { class: "lg-badge lg-badge-warn sa-role", text: "Administrator" })
           : h("span", { class: "lg-badge sa-role", text: "Standard user" }),
       ]),
-      h("div", { class: "sa-footer-actions" }, [logoutBtn, stopBtn]),
+      h("div", { class: "sa-footer-actions" }, [sessionsBtn, logoutBtn, stopBtn]),
     ]);
-    const main = h("main", { class: "sa-main", attrs: { id: "main", tabindex: "-1" } }, [sectionHost]);
+    const banner = system.read_only === true
+      ? h("div", { class: "lg-alert lg-alert-info sa-read-only-banner", attrs: { role: "note" } }, [
+        icon("lock"),
+        h("p", {}, [h("strong", { text: "Read-only mode" }), "You can look but not change anything. READ_ONLY in SimpleAdmin's settings turns it off."]),
+      ])
+      : null;
+    const main = h("main", { class: "sa-main", attrs: { id: "main", tabindex: "-1" } }, [banner, sectionHost]);
     const skip = h("a", { class: "sa-skip lg-btn", text: "Skip to content", attrs: { href: "#main" } });
     skip.addEventListener("click", (event) => {
       event.preventDefault();
@@ -382,10 +402,18 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       view = mountLogs(page, { params: new URLSearchParams(location.hash.split("?").slice(1).join("?")) });
     } else if (sec.id === "processes") {
       view = mountProcesses(page, {
-        canStart: !(system && system.features && system.features.terminal === false),
+        // Starting a command is as strong as the terminal: off with it, and in read-only mode.
+        canStart: !(system && system.features && system.features.terminal === false) && system.read_only !== true,
         refreshMs: ((system && system.refresh && system.refresh.processes_s) || 3) * 1000,
         goToFile: visibleSections().some((s) => s.id === "files") ? goToFile : null,
       });
+    } else if (sec.id === "terminal" && system.read_only === true) {
+      page.append(
+        h("header", { class: "sa-page-head" }, [h("h1", { class: "sa-page-title", text: sec.label })]),
+        h("section", { class: "lg-card sa-later" }, [
+          state({ kind: "empty", iconName: "lock", title: "The terminal is off in read-only mode", text: READ_ONLY_TEXT }),
+        ]),
+      );
     } else if (sec.id === "terminal") {
       if (!terminal) terminal = createTerminal();
       terminal.attach(page);

@@ -229,9 +229,10 @@ class Sessions:
 
     def end(self, session_id):
         """End the session with this id; its token, or None if there is no such session."""
+        wanted = str(session_id).encode("utf-8", "surrogatepass")
         with self._lock:
             for token, session in list(self._tokens.items()):
-                if hmac.compare_digest(session.id, str(session_id)):
+                if hmac.compare_digest(session.id.encode("ascii"), wanted):
                     del self._tokens[token]
                     return token
         return None

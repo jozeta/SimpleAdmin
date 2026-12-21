@@ -7,6 +7,7 @@ import { ApiError, filesApi } from "./api.js";
 import { bytes, h, icon, state } from "./dom.js";
 import { openEditor, MAX_TEXT_BYTES } from "./editor.js";
 import { rowMenu } from "./rowmenu.js";
+import { lockForReadOnly } from "./rights.js";
 
 const toast = (title, opts) => LadaGlass.toast(title, opts);
 let counter = 0;
@@ -84,6 +85,7 @@ export function mountFiles(page, { editor = true, reveal = null } = {}) {
   folderBtn.addEventListener("click", () => newFolder(folderBtn));
   const fileBtn = button({ label: "New file", iconName: "file" });
   fileBtn.addEventListener("click", () => newFile(fileBtn));
+  for (const btn of [uploadBtn, folderBtn, fileBtn]) lockForReadOnly(btn);
   // What was cut or copied ({mode: "cut" | "copy", path, name, type}), for this page only.
   let held = null;
   const pasteHost = h("span", { class: "sa-paste" });

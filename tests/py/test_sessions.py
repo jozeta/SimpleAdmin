@@ -97,6 +97,7 @@ class SessionListTests(unittest.TestCase):
         self.assertTrue(s.valid(b))
         self.assertIsNone(s.end(sid))
         self.assertIsNone(s.end("nope"))
+        self.assertIsNone(s.end("ünïcode \ud800"))
         self.assertEqual(s.describe(b)["ip"], "10.0.0.2")
 
     def test_end_others_and_all(self):

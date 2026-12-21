@@ -5,7 +5,7 @@
 // Names, descriptions and paths come from the computer: they are only ever set as text.
 import { ApiError, servicesApi } from "./api.js";
 import { h, icon, state } from "./dom.js";
-import { NEEDS_ADMIN } from "./rights.js";
+import { NEEDS_ADMIN, lockForReadOnly } from "./rights.js";
 
 const toast = (title, opts) => LadaGlass.toast(title, opts);
 let counter = 0;
@@ -148,7 +148,7 @@ export function mountServices(page) {
       if (locked) toast(NEEDS_ADMIN, { type: "bad" });
       else confirmAction(s, action, btn);  // Start too: a unit can do anything when it starts
     });
-    return btn;
+    return lockForReadOnly(btn);
   }
 
   function row(s) {

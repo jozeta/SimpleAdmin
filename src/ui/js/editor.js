@@ -9,6 +9,7 @@
 // (highlight.js; off over COLOUR_LIMIT). The footer says where the cursor is.
 import { ApiError, filesApi, noteTyping } from "./api.js";
 import { h, icon, state } from "./dom.js";
+import { isReadOnly, lockForReadOnly } from "./rights.js";
 import { languageFor, tokens } from "./highlight.js";
 
 export const MAX_TEXT_BYTES = 1024 * 1024;
@@ -55,6 +56,11 @@ export function openEditor({ path, name, trigger, onSaved }) {
   let lang = null;
   let painting = 0;
   const area = h("textarea", { class: "sa-ed-text", attrs: { spellcheck: "false", autocapitalize: "off", autocomplete: "off", wrap: "off", "aria-label": `Contents of ${name}` } });
+  // Read-only mode: the text can be read and copied, Save is locked with the reason.
+  if (isReadOnly()) {
+    area.readOnly = true;
+    lockForReadOnly(save);
+  }
   const body = h("div", { class: "sa-ed-body" }, [state({ kind: "loading", title: "Opening…" })]);
   const dialog = h("dialog", { class: "lg-modal sa-editor", attrs: { "aria-labelledby": titleId, "data-lg-static": true } }, [
     h("header", { class: "sa-ed-head" }, [
@@ -90,8 +96,8 @@ export function openEditor({ path, name, trigger, onSaved }) {
   };
   openEditors.add(handle);
   function refresh() {
-    save.disabled = !dirty() || saving || loggedOut;
-    status.textContent = saving ? "Saving…" : dirty() ? "Unsaved changes" : expect ? "Saved" : "";
+    save.disabled = !isReadOnly() && (!dirty() || saving || loggedOut);
+    status.textContent = isReadOnly() ? "Read-only mode" : saving ? "Saving…" : dirty() ? "Unsaved changes" : expect ? "Saved" : "";
   }
   let lineCount = 1;
   function numbers() {
@@ -155,7 +161,7 @@ export function openEditor({ path, name, trigger, onSaved }) {
   area.addEventListener("keydown", (event) => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
       event.preventDefault();
-      if (!save.disabled) doSave(expect);
+      if (!save.disabled && !isReadOnly()) doSave(expect);
     }
   });
   save.addEventListener("click", () => doSave(expect));
