@@ -211,6 +211,13 @@ F. Scheduled tasks, read-only (10).
 - Both through folder descriptors; symlinks are never changed or followed (skipped in recursion
   and refused at the top). Recursive walks reuse the depth and count limits of copy and report
   how many items changed and how many were skipped.
+- Hard links (my call, after review): running as root, a regular file with `st_nlink > 1` is
+  refused at the top (`409 hard_link`) and skipped inside a recursive change (counted in
+  `skipped` and in `hard_links`, so the page can say how many were left as they were): it may be
+  a system file a user linked into their folder. Checked on the descriptor that is changed
+  (Linux `O_PATH`, else an open without following links). Without root, no such rule.
+- Wildcards are matched by a linear two-pointer matcher (repeated `*` collapsed), never a regular
+  expression, so one name check can't outlast the 20 s limit. (my call, after review)
 - Recursive is behind a confirmation ("Change 1,204 items inside …?"). Changing a path SimpleAdmin
   flags as a system file asks for confirmation as editing does.
 

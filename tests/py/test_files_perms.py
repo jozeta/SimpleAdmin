@@ -10,6 +10,10 @@ from unittest import mock
 from tests.py.test_files import Tree, sa
 
 
+def counts(changed, skipped=0, hard_links=0):
+    return {"changed": changed, "skipped": skipped, "hard_links": hard_links}
+
+
 def mode(path):
     return stat.S_IMODE(os.lstat(path).st_mode)
 
@@ -17,7 +21,7 @@ def mode(path):
 class ChmodTests(Tree):
     def test_changes_a_file(self):
         path = os.path.join(self.root, "docs", "a.txt")
-        self.assertEqual(self.area.chmod("docs/a.txt", "0640", False), {"changed": 1, "skipped": 0})
+        self.assertEqual(self.area.chmod("docs/a.txt", "0640", False), counts(1))
         self.assertEqual(mode(path), 0o640)
         self.area.chmod("docs/a.txt", "755", False)  # three digits work too
         self.assertEqual(mode(path), 0o755)
@@ -63,7 +67,7 @@ class ChmodTests(Tree):
         before = mode(os.path.join(self.outside, "secret.txt"))
         result = self.area.chmod("docs", "0700", True)
         # docs, a.txt, deep, x.txt changed; the link and the FIFO skipped
-        self.assertEqual(result, {"changed": 4, "skipped": 2})
+        self.assertEqual(result, {"changed": 4, "skipped": 2, "hard_links": 0})
         for rel in ("docs", "docs/a.txt", "docs/deep", "docs/deep/x.txt"):
             self.assertEqual(mode(os.path.join(self.root, rel)), 0o700, rel)
         self.assertEqual(mode(os.path.join(self.outside, "secret.txt")), before)
@@ -104,7 +108,42 @@ class ChmodTests(Tree):
         self.assertGreaterEqual(result["skipped"], 1)
 
     def test_a_file_with_recursive_is_just_the_file(self):
-        self.assertEqual(self.area.chmod("docs/a.txt", "0600", True), {"changed": 1, "skipped": 0})
+        self.assertEqual(self.area.chmod("docs/a.txt", "0600", True), counts(1))
+
+
+class HardLinkTests(Tree):
+    """As root, a file with other names (hard links) could be a system file a user linked into
+    their own folder: it is refused at the top and skipped inside, never changed."""
+
+    def setUp(self):
+        super().setUp()
+        os.link(os.path.join(self.root, "docs", "a.txt"), os.path.join(self.root, "docs", "twin"))
+        os.chmod(os.path.join(self.root, "docs", "a.txt"), 0o644)
+
+    def as_root(self):
+        return mock.patch.object(sa.os, "geteuid", return_value=0)
+
+    def test_refused_at_the_top_as_root(self):
+        with self.as_root():
+            err = self.refused(self.area.chmod, "docs/a.txt", "0600", False, codes=("hard_link",))
+            self.refused(self.area.chown, "docs/twin", "", grp.getgrgid(os.getgid()).gr_name,
+                         False, codes=("hard_link",))
+        self.assertEqual(err.status, 409)
+        self.assertEqual(mode(os.path.join(self.root, "docs", "a.txt")), 0o644)
+
+    def test_skipped_inside_as_root(self):
+        with self.as_root():
+            result = self.area.chmod("docs", "0700", True)
+        self.assertEqual(result, {"changed": 2, "skipped": 2, "hard_links": 2})  # docs, deep
+        self.assertEqual(mode(os.path.join(self.root, "docs", "a.txt")), 0o644)
+        self.assertEqual(mode(os.path.join(self.root, "docs", "deep")), 0o700)
+
+    def test_no_restriction_without_root(self):
+        if os.geteuid() == 0:
+            self.skipTest("runs as root")
+        self.area.chmod("docs/a.txt", "0600", False)
+        self.assertEqual(mode(os.path.join(self.root, "docs", "a.txt")), 0o600)
+        self.assertEqual(self.area.chmod("docs", "0700", True)["hard_links"], 0)
 
 
 class ChownTests(Tree):
@@ -149,7 +188,7 @@ class ChownTests(Tree):
                 mock.patch.object(sa.os, "chown", side_effect=chown):
             result = self.area.chown("docs", me, "", True)
             self.refused(self.area.chown, "out-link", me, "", False, codes=("is_link",))
-        self.assertEqual(result, {"changed": 3, "skipped": 1})  # docs, a.txt, deep; link s
+        self.assertEqual(result, counts(3, 1))  # docs a.txt deep; link
         for _args, kw in calls:
             self.assertFalse(kw.get("follow_symlinks", True))
 

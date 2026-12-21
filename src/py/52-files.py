@@ -757,7 +757,9 @@ class FileArea:
         """Sets the permission bits of the entry rel (and, with recursive, of every file and
         folder in it). mode is 3-4 octal digits whose special bits (setuid, setgid, sticky)
         must be the entry's own: they are never changed here. A link is refused at the top and
-        skipped inside, never followed. -> {changed, skipped}"""
+        skipped inside, never followed. Running as root, a file with other names (hard links)
+        is refused at the top and skipped inside: it could be a system file linked into a
+        user's folder. -> {changed, skipped, hard_links}"""
         new = _parse_mode(mode)
         sfd, name, st = self._source(rel, "change its permissions")
         try:
@@ -768,7 +770,7 @@ class FileArea:
             perm = new & 0o777
             return _change_tree(
                 sfd, name, st, recursive,
-                lambda fd, cur: os.fchmod(fd, (cur & 0o7000) | perm),
+                lambda fd, cur: _fd_apply(fd, os.fchmod, os.chmod, (cur & 0o7000) | perm),
                 lambda dfd, n, cur: _chmod_entry(dfd, n, (cur & 0o7000) | perm),
                 "change its permissions")
         finally:
@@ -776,7 +778,8 @@ class FileArea:
 
     def chown(self, rel, owner, group, recursive):
         """Gives the entry rel (and, with recursive, everything in it) to owner and/or group
-        (names, or numbers; "" keeps it). Root only. Links as chmod. -> {changed, skipped}"""
+        (names, or numbers; "" keeps it). Root only. Links and hard links as chmod.
+        -> {changed, skipped, hard_links}"""
         if os.geteuid() != 0:
             raise FilesError(403, "not_elevated", CHOWN_NOT_ELEVATED_TEXT)
         uid, gid = owner_ids(owner, group)
@@ -785,7 +788,7 @@ class FileArea:
             _changeable(st)
             return _change_tree(
                 sfd, name, st, recursive,
-                lambda fd, cur: os.fchown(fd, uid, gid),
+                lambda fd, cur: _fd_apply(fd, os.fchown, os.chown, uid, gid),
                 lambda dfd, n, cur: os.chown(n, uid, gid, dir_fd=dfd, follow_symlinks=False),
                 "change its owner")
         finally:
@@ -868,10 +871,33 @@ def _name_matcher(q):
                                              "line." % MAX_SEARCH_QUERY)
     want = _fold(q)
     if "*" in want or "?" in want:
-        pattern = re.compile("".join(".*" if ch == "*" else "." if ch == "?" else re.escape(ch)
-                                     for ch in want), re.S)
-        return lambda name: pattern.fullmatch(_fold(name)) is not None
+        while "**" in want:
+            want = want.replace("**", "*")
+        return lambda name: glob_match(want, _fold(name))
     return lambda name: want in _fold(name)
+
+
+def glob_match(pattern, name):
+    """True when name matches pattern as a whole, with * (any run) and ? (any one character)
+    and nothing else special. Two pointers, going back only to the last *: at most
+    len(pattern) * len(name) steps, never the exponential backtracking of a regex."""
+    p = n = 0
+    star, mark = -1, 0
+    while n < len(name):
+        if p < len(pattern) and pattern[p] == "*":
+            star, mark = p, n
+            p += 1
+        elif p < len(pattern) and (pattern[p] == "?" or pattern[p] == name[n]):
+            p += 1
+            n += 1
+        elif star >= 0:
+            p, mark = star + 1, mark + 1
+            n = mark
+        else:
+            return False
+    while p < len(pattern) and pattern[p] == "*":
+        p += 1
+    return p == len(pattern)
 
 
 def _find_in_file(dfd, name, needle):
@@ -980,12 +1006,65 @@ def _chmod_entry(dfd, name, mode):
         os.close(fd)
 
 
+class _HardLink(Exception):
+    """A regular file with other names, met while running as root."""
+
+
+def _hard_link_refused():
+    return FilesError(409, "hard_link", "This file has other names (hard links), so it may be "
+                                        "a file elsewhere on the system. Running as root, "
+                                        "SimpleAdmin doesn't change it; use the terminal if you "
+                                        "are sure.")
+
+
+def _fd_apply(fd, by_fd, by_path, *args):
+    """fchmod/fchown on fd, or, for a Linux O_PATH descriptor (which those refuse), the same
+    through /proc/self/fd: still the open object, never a name that could have changed."""
+    try:
+        by_fd(fd, *args)
+    except OSError as exc:
+        if exc.errno != errno.EBADF or not getattr(os, "O_PATH", 0):
+            raise
+        by_path("/proc/self/fd/%d" % fd, *args)
+
+
+def _change_entry(dfd, name, mode, on_fd, on_entry):
+    """Changes the file or folder name in dfd through a descriptor of it (Linux O_PATH, which
+    needs no read permission, else a plain open without following links), so what is checked is
+    what is changed. As root a regular file with st_nlink > 1 raises _HardLink. Where it can't
+    be opened (macOS, a file its owner can't read) on_entry changes it by name, never through a
+    link: only for someone not root, whom the kernel lets change only their own files."""
+    o_path = getattr(os, "O_PATH", 0)
+    flags = (o_path | _O_NOFOLLOW) if o_path else (os.O_RDONLY | os.O_NONBLOCK | _O_NOFOLLOW)
+    root = os.geteuid() == 0
+    try:
+        fd = os.open(name, flags, dir_fd=dfd)
+    except PermissionError:
+        if root:
+            raise
+        on_entry(dfd, name, mode)
+        return
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:  # a link swapped in
+            raise FilesError(409, "changed", "It changed while this was being done.") from None
+        raise
+    try:
+        st = os.fstat(fd)
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise FilesError(409, "changed", "It changed while this was being done.")
+        if root and stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+            raise _HardLink()
+        on_fd(fd, st.st_mode)
+    finally:
+        os.close(fd)
+
+
 def _change_tree(dfd, name, st, recursive, on_fd, on_entry, doing):
     """Runs a permission or owner change on name in dfd (lstat st) and, with recursive, first on
     everything in it: on_fd(fd, mode) for a folder it holds open, on_entry(dfd, name, mode)
     for anything else. A bigger tree than copy takes is refused before anything changes; links
     and special files inside are skipped, as is what can't be changed. -> {changed, skipped}"""
-    counts = {"changed": 0, "skipped": 0}
+    counts = {"changed": 0, "skipped": 0, "hard_links": 0}
     if recursive and stat.S_ISDIR(st.st_mode):
         deadline = time.monotonic() + COPY_COUNT_SECONDS
         seen, _, partial = _tree_count(dfd, name, deadline, MAX_COPY_ENTRIES)
@@ -995,6 +1074,8 @@ def _change_tree(dfd, name, st, recursive, on_fd, on_entry, doing):
                              % MAX_COPY_ENTRIES)
     try:
         _change_at(dfd, name, st, recursive, on_fd, on_entry, 0, counts)
+    except _HardLink:
+        raise _hard_link_refused() from None
     except FileNotFoundError:
         raise _not_found() from None
     except PermissionError:
@@ -1004,7 +1085,7 @@ def _change_tree(dfd, name, st, recursive, on_fd, on_entry, doing):
 
 def _change_at(dfd, name, st, recursive, on_fd, on_entry, depth, counts):
     if not (recursive and stat.S_ISDIR(st.st_mode)):
-        on_entry(dfd, name, st.st_mode)
+        _change_entry(dfd, name, st.st_mode, on_fd, on_entry)
         counts["changed"] += 1
         return
     # A folder: its contents first, then itself through its open descriptor, so a mode that
@@ -1037,6 +1118,9 @@ def _change_at(dfd, name, st, recursive, on_fd, on_entry, depth, counts):
                     _change_at(cfd, child, cst, True, on_fd, on_entry, depth + 1, counts)
                 except (PermissionError, FileNotFoundError):
                     counts["skipped"] += 1
+                except _HardLink:
+                    counts["skipped"] += 1
+                    counts["hard_links"] += 1
                 except FilesError as exc:
                     if exc.code != "changed":
                         raise

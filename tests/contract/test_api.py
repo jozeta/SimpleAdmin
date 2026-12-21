@@ -70,6 +70,10 @@ def read_response(sock):
     return int(lines[0].split()[1]), headers, body[:length]
 
 
+def counts(changed, skipped=0, hard_links=0):
+    return {"changed": changed, "skipped": skipped, "hard_links": hard_links}
+
+
 class ContractCase(unittest.TestCase):
     def start(self, **overrides):
         running = harness.start_server(KIND, overrides)
@@ -587,13 +591,13 @@ class FilesTests(ContractCase):
         path = os.path.join(self.root, "docs", "a.txt")
         resp = client.post("/api/files/chmod", {"path": "docs/a.txt", "mode": "0600",
                                                 "recursive": False})
-        self.assertEqual((resp.status, resp.json()), (200, {"changed": 1, "skipped": 0}))
+        self.assertEqual((resp.status, resp.json()), (200, counts(1)))
         self.assertEqual(os.stat(path).st_mode & 0o7777, 0o600)
         info = client.get(self.q("/api/files/info", path="docs/a.txt")).json()
         self.assertEqual((info["mode_octal"], info["system"]), ("0600", False))
         resp = client.post("/api/files/chmod", {"path": "docs", "mode": "0755",
                                                 "recursive": True})
-        self.assertEqual((resp.status, resp.json()), (200, {"changed": 2, "skipped": 0}))
+        self.assertEqual((resp.status, resp.json()), (200, counts(2)))
         for body, status, code in (
                 ({"path": "docs/a.txt", "mode": "4755", "recursive": False}, 400, "special_bits"),
                 ({"path": "docs/a.txt", "mode": "999", "recursive": False}, 400, "bad_mode"),

@@ -33,6 +33,18 @@ class SearchTests(Tree):
         self.write("docs/[x].txt", "")
         self.assertEqual(self.paths(self.area.search("", "[x]*", False)), ["docs/[x].txt"])
 
+    def test_wildcards_take_linear_time(self):
+        import time
+        match = sa._name_matcher("*a*a*a*a*a*a*a*a*a*a*b")
+        started = time.monotonic()
+        self.assertFalse(match("a" * 250))
+        self.assertFalse(sa.glob_match("*a*a*a*a*a*a*a*a*a*a*b", "a" * 5000))
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertTrue(sa.glob_match("**a***b?", "xxaYYbz"))
+        self.assertTrue(sa.glob_match("*", ""))
+        self.assertFalse(sa.glob_match("a?", "a"))
+        self.assertTrue(sa.glob_match("a*", "a"))
+
     def test_folders_match_too_and_the_search_starts_below_path(self):
         body = self.area.search("docs", "deep", False)
         self.assertEqual(self.paths(body), ["docs/deep"])
