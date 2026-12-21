@@ -5950,78 +5950,78 @@ ASSETS = {
             "ZGVzdHJveWVkKSByZXR1cm47CiAgICBhZ2Fpbi5kaXNhYmxlZCA9ICEhYm9keS5jaGVja2luZzsK"
             "ICAgIGNvbnN0IHNvdXJjZXMgPSBBcnJheS5pc0FycmF5KGJvZHkuc291cmNlcykgPyBib2R5LnNv"
             "dXJjZXMgOiBbXTsKICAgIGNvbnN0IGNoZWNrZWQgPSBzb3VyY2VzLmZpbHRlcigocykgPT4gIXMu"
-            "ZXJyb3IgJiYgIXMuc2tpcHBlZCk7CiAgICBjb25zdCBmYWlsZWQgPSBzb3VyY2VzLmZpbHRlcigo"
-            "cykgPT4gcy5lcnJvcik7CiAgICBjb25zdCB3YWl0aW5nID0gY2hlY2tlZC5yZWR1Y2UoKG4sIHMp"
-            "ID0+IG4gKyBzLnVwZGF0ZXMubGVuZ3RoLCAwKTsKICAgIGNvbnN0IHdoZW4gPSB0eXBlb2YgYm9k"
-            "eS5jaGVja2VkX2F0ID09PSAibnVtYmVyIiA/IGBDaGVja2VkICR7dGltZUZtdC5mb3JtYXQobmV3"
-            "IERhdGUoYm9keS5jaGVja2VkX2F0ICogMTAwMCkpfWAgOiAiIjsKICAgIGxldCBmb3VuZCA9ICIi"
-            "OwogICAgaWYgKHdhaXRpbmcpIGZvdW5kID0gYCR7d2FpdGluZ30gdXBkYXRlJHt3YWl0aW5nID09"
-            "PSAxID8gIiIgOiAicyJ9IHdhaXRpbmdgOwogICAgZWxzZSBpZiAoY2hlY2tlZC5sZW5ndGgpIGZv"
-            "dW5kID0gIlVwIHRvIGRhdGUiOwogICAgZWxzZSBpZiAoc291cmNlcy5sZW5ndGgpIGZvdW5kID0g"
-            "IkNvdWxkbid0IGJlIGNoZWNrZWQiOwogICAgY29uc3Qgbm90Q2hlY2tlZCA9IGZhaWxlZC5sZW5n"
-            "dGggJiYgY2hlY2tlZC5sZW5ndGggPyBgJHtmYWlsZWQubWFwKChzKSA9PiBzLm5hbWUpLmpvaW4o"
-            "IiwgIil9IGNvdWxkbid0IGJlIGNoZWNrZWRgIDogIiI7CiAgICBzdW1tYXJ5LnRleHRDb250ZW50"
-            "ID0gYm9keS5jaGVja2luZwogICAgICA/IGBDaGVja2luZyBmb3IgdXBkYXRlc+KApiR7d2hlbiA/"
-            "IGAgwrcgTGFzdCAke3doZW4udG9Mb3dlckNhc2UoKX1gIDogIiJ9YAogICAgICA6IFtmb3VuZCwg"
-            "bm90Q2hlY2tlZCwgd2hlbl0uZmlsdGVyKEJvb2xlYW4pLmpvaW4oIiDCtyAiKTsKCiAgICBpZiAo"
-            "Ym9keS5jaGVja2VkX2F0ID09PSBudWxsICYmIGJvZHkuY2hlY2tpbmcgJiYgIXNvdXJjZXMubGVu"
-            "Z3RoKSB7CiAgICAgIGhvc3QucmVwbGFjZUNoaWxkcmVuKGgoInNlY3Rpb24iLCB7IGNsYXNzOiAi"
-            "bGctY2FyZCIgfSwgW3N0YXRlKHsga2luZDogImxvYWRpbmciLCB0aXRsZTogIkNoZWNraW5nIGZv"
-            "ciB1cGRhdGVz4oCmIiwgdGV4dDogIkVhY2ggcGFja2FnZSB0b29sIGlzIGFza2VkIGluIHR1cm47"
-            "IEFwcGxlJ3MgU29mdHdhcmUgVXBkYXRlIGNhbiB0YWtlIGEgbWludXRlLiIgfSldKSk7CiAgICAg"
-            "IHJldHVybjsKICAgIH0KICAgIGNvbnN0IHBhcnRzID0gW107CiAgICBpZiAoYm9keS5yZXN0YXJ0"
-            "X25lZWRlZCkgewogICAgICBwYXJ0cy5wdXNoKGgoImRpdiIsIHsgY2xhc3M6ICJsZy1hbGVydCBs"
-            "Zy1hbGVydC13YXJuIiwgYXR0cnM6IHsgcm9sZTogIm5vdGUiIH0gfSwgWwogICAgICAgIGljb24o"
-            "InBvd2VyIiksCiAgICAgICAgaCgicCIsIHt9LCBbaCgic3BhbiIsIHsgdGV4dDogIkEgcmVzdGFy"
-            "dCBpcyBuZWVkZWQgdG8gZmluaXNoIGluc3RhbGxpbmcgdXBkYXRlcy4gIiB9KSwgaCgiYSIsIHsg"
-            "aHJlZjogIiMvcG93ZXIiLCB0ZXh0OiAiUG93ZXIiIH0pXSksCiAgICAgIF0pKTsKICAgIH0KICAg"
-            "IGlmICghc291cmNlcy5sZW5ndGgpIHsKICAgICAgcGFydHMucHVzaChoKCJzZWN0aW9uIiwgeyBj"
-            "bGFzczogImxnLWNhcmQiIH0sIFtzdGF0ZSh7IGtpbmQ6ICJlbXB0eSIsIGljb25OYW1lOiAiZG93"
-            "bmxvYWQiLCB0aXRsZTogIk5vIHVwZGF0ZSB0b29sIGZvdW5kIiwgdGV4dDogIlNpbXBsZUFkbWlu"
-            "IGtub3dzIGFwdCwgZG5mLCBwYWNtYW4sIHp5cHBlciwgQXBwbGUncyBTb2Z0d2FyZSBVcGRhdGUg"
-            "YW5kIEhvbWVicmV3OyBub25lIG9mIHRoZW0gd2FzIGZvdW5kIGhlcmUuIiB9KV0pKTsKICAgIH0K"
-            "ICAgIGZvciAoY29uc3QgcyBvZiBzb3VyY2VzKSBwYXJ0cy5wdXNoKGNhcmQocykpOwogICAgaG9z"
-            "dC5yZXBsYWNlQ2hpbGRyZW4oLi4ucGFydHMpOwogICAgcmVuZGVyZWQgPSB0cnVlOwogIH0KCiAg"
-            "ZnVuY3Rpb24gY2FyZChzKSB7CiAgICBjb25zdCBoZWFkID0gaCgiZGl2IiwgeyBjbGFzczogInNh"
-            "LXVwZC1oZWFkIiB9LCBbCiAgICAgIGgoImgyIiwgeyBjbGFzczogInNhLXVwZC10aXRsZSIsIHRl"
-            "eHQ6IFN0cmluZyhzLm5hbWUpIH0pLAogICAgICBzLmVycm9yID8gbnVsbAogICAgICAgIDogcy5z"
-            "a2lwcGVkID8gaCgic3BhbiIsIHsgY2xhc3M6ICJsZy1iYWRnZSIsIHRleHQ6ICJOb3QgY2hlY2tl"
-            "ZCIgfSkKICAgICAgICAgIDogaCgic3BhbiIsIHsgY2xhc3M6IGBsZy1iYWRnZSAke3MudXBkYXRl"
-            "cy5sZW5ndGggPyAibGctYmFkZ2Utd2FybiIgOiAibGctYmFkZ2Utb2sifWAsIHRleHQ6IHMudXBk"
-            "YXRlcy5sZW5ndGggPyBgJHtzLnVwZGF0ZXMubGVuZ3RofSB3YWl0aW5nYCA6ICJVcCB0byBkYXRl"
-            "IiB9KSwKICAgIF0pOwogICAgY29uc3QgYm9keSA9IFtoZWFkXTsKICAgIGlmIChzLm5vdGUpIGJv"
-            "ZHkucHVzaChoKCJwIiwgeyBjbGFzczogImxnLXNtYWxsIGxnLW11dGVkIiwgdGV4dDogU3RyaW5n"
-            "KHMubm90ZSkgfSkpOwogICAgaWYgKHMuZXJyb3IpIHsKICAgICAgYm9keS5wdXNoKHN0YXRlKHsg"
-            "a2luZDogImVycm9yIiwgdGl0bGU6ICJDb3VsZG4ndCBiZSBjaGVja2VkIiwgdGV4dDogU3RyaW5n"
-            "KHMuZXJyb3IpIH0pKTsKICAgIH0gZWxzZSBpZiAocy51cGRhdGVzLmxlbmd0aCkgewogICAgICBj"
-            "b25zdCBhbGwgPSBleHBhbmRlZC5oYXMocy5pZCk7CiAgICAgIGNvbnN0IHNob3duID0gYWxsID8g"
-            "cy51cGRhdGVzIDogcy51cGRhdGVzLnNsaWNlKDAsIFNIT1dfRklSU1QpOwogICAgICBib2R5LnB1"
-            "c2goaCgidWwiLCB7IGNsYXNzOiAic2EtdXBkLWxpc3QiIH0sIHNob3duLm1hcChyb3cpKSk7CiAg"
-            "ICAgIGlmICghYWxsICYmIHMudXBkYXRlcy5sZW5ndGggPiBTSE9XX0ZJUlNUKSB7CiAgICAgICAg"
-            "Y29uc3QgbW9yZSA9IGgoImJ1dHRvbiIsIHsgY2xhc3M6ICJsZy1idG4gbGctYnRuLWdob3N0Iiwg"
-            "dGV4dDogYFNob3cgYWxsICR7cy51cGRhdGVzLmxlbmd0aH1gLCBhdHRyczogeyB0eXBlOiAiYnV0"
-            "dG9uIiB9IH0pOwogICAgICAgIG1vcmUuYWRkRXZlbnRMaXN0ZW5lcigiY2xpY2siLCAoKSA9PiB7"
-            "CiAgICAgICAgICBleHBhbmRlZC5hZGQocy5pZCk7CiAgICAgICAgICBjb25zdCBsaXN0ID0gaCgi"
-            "dWwiLCB7IGNsYXNzOiAic2EtdXBkLWxpc3QiIH0sIHMudXBkYXRlcy5tYXAocm93KSk7CiAgICAg"
-            "ICAgICBtb3JlLnByZXZpb3VzU2libGluZy5yZXBsYWNlV2l0aChsaXN0KTsKICAgICAgICAgIG1v"
-            "cmUucmVtb3ZlKCk7CiAgICAgICAgfSk7CiAgICAgICAgYm9keS5wdXNoKG1vcmUpOwogICAgICB9"
-            "CiAgICB9CiAgICByZXR1cm4gaCgic2VjdGlvbiIsIHsgY2xhc3M6ICJsZy1jYXJkIHNhLXVwZC1j"
-            "YXJkIiwgYXR0cnM6IHsgImRhdGEtc291cmNlIjogU3RyaW5nKHMuaWQpIH0gfSwgYm9keSk7CiAg"
-            "fQoKICBmdW5jdGlvbiByb3codSkgewogICAgY29uc3QgdmVyc2lvbiA9IHUuY3VycmVudCAmJiB1"
-            "LmF2YWlsYWJsZSA/IGAke3UuY3VycmVudH0g4oaSICR7dS5hdmFpbGFibGV9YCA6ICh1LmF2YWls"
-            "YWJsZSB8fCAiIik7CiAgICBjb25zdCBiYWRnZXMgPSBbXTsKICAgIGlmICh1LnNlY3VyaXR5KSBi"
-            "YWRnZXMucHVzaChoKCJzcGFuIiwgeyBjbGFzczogImxnLWJhZGdlIGxnLWJhZGdlLWJhZCIsIHRl"
-            "eHQ6ICJTZWN1cml0eSIgfSkpOwogICAgaWYgKHUucmVzdGFydCkgYmFkZ2VzLnB1c2goaCgic3Bh"
-            "biIsIHsgY2xhc3M6ICJsZy1iYWRnZSIsIHRleHQ6ICJSZXN0YXJ0cyIgfSkpOwogICAgcmV0dXJu"
-            "IGgoImxpIiwgeyBjbGFzczogInNhLXVwZC1yb3ciIH0sIFsKICAgICAgaCgic3BhbiIsIHsgY2xh"
-            "c3M6ICJzYS11cGQtbmFtZSIsIHRleHQ6IFN0cmluZyh1Lm5hbWUpIH0pLAogICAgICBoKCJzcGFu"
-            "IiwgeyBjbGFzczogInNhLXVwZC12ZXJzaW9uIGxnLW11dGVkIiwgdGV4dDogU3RyaW5nKHZlcnNp"
-            "b24pIH0pLAogICAgICBiYWRnZXMubGVuZ3RoID8gaCgic3BhbiIsIHsgY2xhc3M6ICJzYS11cGQt"
-            "YmFkZ2VzIiB9LCBiYWRnZXMpIDogbnVsbCwKICAgIF0pOwogIH0KCiAgaG9zdC5yZXBsYWNlQ2hp"
-            "bGRyZW4oaCgic2VjdGlvbiIsIHsgY2xhc3M6ICJsZy1jYXJkIiB9LCBbc3RhdGUoeyBraW5kOiAi"
-            "bG9hZGluZyIsIHRpdGxlOiAiTG9hZGluZ+KApiIgfSldKSk7CiAgbG9hZCgpOwogIHJldHVybiB7"
-            "CiAgICBkZXN0cm95KCkgewogICAgICBkZXN0cm95ZWQgPSB0cnVlOwogICAgICBjbGVhclRpbWVv"
-            "dXQodGltZXIpOwogICAgfSwKICB9Owp9Cg=="
+            "ZXJyb3IgJiYgIXMuc2tpcHBlZCk7CiAgICBjb25zdCB3YWl0aW5nID0gY2hlY2tlZC5yZWR1Y2Uo"
+            "KG4sIHMpID0+IG4gKyBzLnVwZGF0ZXMubGVuZ3RoLCAwKTsKICAgIGNvbnN0IHdoZW4gPSB0eXBl"
+            "b2YgYm9keS5jaGVja2VkX2F0ID09PSAibnVtYmVyIiA/IGBDaGVja2VkICR7dGltZUZtdC5mb3Jt"
+            "YXQobmV3IERhdGUoYm9keS5jaGVja2VkX2F0ICogMTAwMCkpfWAgOiAiIjsKICAgIGxldCBmb3Vu"
+            "ZCA9ICIiOwogICAgaWYgKHdhaXRpbmcpIGZvdW5kID0gYCR7d2FpdGluZ30gdXBkYXRlJHt3YWl0"
+            "aW5nID09PSAxID8gIiIgOiAicyJ9IHdhaXRpbmdgOwogICAgZWxzZSBpZiAoY2hlY2tlZC5sZW5n"
+            "dGgpIGZvdW5kID0gIlVwIHRvIGRhdGUiOwogICAgZWxzZSBpZiAoc291cmNlcy5sZW5ndGgpIGZv"
+            "dW5kID0gIkNvdWxkbid0IGJlIGNoZWNrZWQiOwogICAgY29uc3QgbWlzc2VkID0gc291cmNlcy5m"
+            "aWx0ZXIoKHMpID0+IHMuZXJyb3IgfHwgcy5za2lwcGVkKTsKICAgIGNvbnN0IG5vdENoZWNrZWQg"
+            "PSBtaXNzZWQubGVuZ3RoICYmIGNoZWNrZWQubGVuZ3RoID8gYCR7bWlzc2VkLm1hcCgocykgPT4g"
+            "cy5uYW1lKS5qb2luKCIsICIpfSBjb3VsZG4ndCBiZSBjaGVja2VkYCA6ICIiOwogICAgc3VtbWFy"
+            "eS50ZXh0Q29udGVudCA9IGJvZHkuY2hlY2tpbmcKICAgICAgPyBgQ2hlY2tpbmcgZm9yIHVwZGF0"
+            "ZXPigKYke3doZW4gPyBgIMK3IExhc3QgJHt3aGVuLnRvTG93ZXJDYXNlKCl9YCA6ICIifWAKICAg"
+            "ICAgOiBbZm91bmQsIG5vdENoZWNrZWQsIHdoZW5dLmZpbHRlcihCb29sZWFuKS5qb2luKCIgwrcg"
+            "Iik7CgogICAgaWYgKGJvZHkuY2hlY2tlZF9hdCA9PT0gbnVsbCAmJiBib2R5LmNoZWNraW5nICYm"
+            "ICFzb3VyY2VzLmxlbmd0aCkgewogICAgICBob3N0LnJlcGxhY2VDaGlsZHJlbihoKCJzZWN0aW9u"
+            "IiwgeyBjbGFzczogImxnLWNhcmQiIH0sIFtzdGF0ZSh7IGtpbmQ6ICJsb2FkaW5nIiwgdGl0bGU6"
+            "ICJDaGVja2luZyBmb3IgdXBkYXRlc+KApiIsIHRleHQ6ICJFYWNoIHBhY2thZ2UgdG9vbCBpcyBh"
+            "c2tlZCBpbiB0dXJuOyBBcHBsZSdzIFNvZnR3YXJlIFVwZGF0ZSBjYW4gdGFrZSBhIG1pbnV0ZS4i"
+            "IH0pXSkpOwogICAgICByZXR1cm47CiAgICB9CiAgICBjb25zdCBwYXJ0cyA9IFtdOwogICAgaWYg"
+            "KGJvZHkucmVzdGFydF9uZWVkZWQpIHsKICAgICAgcGFydHMucHVzaChoKCJkaXYiLCB7IGNsYXNz"
+            "OiAibGctYWxlcnQgbGctYWxlcnQtd2FybiIsIGF0dHJzOiB7IHJvbGU6ICJub3RlIiB9IH0sIFsK"
+            "ICAgICAgICBpY29uKCJwb3dlciIpLAogICAgICAgIGgoInAiLCB7fSwgW2goInNwYW4iLCB7IHRl"
+            "eHQ6ICJBIHJlc3RhcnQgaXMgbmVlZGVkIHRvIGZpbmlzaCBpbnN0YWxsaW5nIHVwZGF0ZXMuICIg"
+            "fSksIGgoImEiLCB7IGhyZWY6ICIjL3Bvd2VyIiwgdGV4dDogIlBvd2VyIiB9KV0pLAogICAgICBd"
+            "KSk7CiAgICB9CiAgICBpZiAoIXNvdXJjZXMubGVuZ3RoKSB7CiAgICAgIHBhcnRzLnB1c2goaCgi"
+            "c2VjdGlvbiIsIHsgY2xhc3M6ICJsZy1jYXJkIiB9LCBbc3RhdGUoeyBraW5kOiAiZW1wdHkiLCBp"
+            "Y29uTmFtZTogImRvd25sb2FkIiwgdGl0bGU6ICJObyB1cGRhdGUgdG9vbCBmb3VuZCIsIHRleHQ6"
+            "ICJTaW1wbGVBZG1pbiBrbm93cyBhcHQsIGRuZiwgcGFjbWFuLCB6eXBwZXIsIEFwcGxlJ3MgU29m"
+            "dHdhcmUgVXBkYXRlIGFuZCBIb21lYnJldzsgbm9uZSBvZiB0aGVtIHdhcyBmb3VuZCBoZXJlLiIg"
+            "fSldKSk7CiAgICB9CiAgICBmb3IgKGNvbnN0IHMgb2Ygc291cmNlcykgcGFydHMucHVzaChjYXJk"
+            "KHMpKTsKICAgIGhvc3QucmVwbGFjZUNoaWxkcmVuKC4uLnBhcnRzKTsKICAgIHJlbmRlcmVkID0g"
+            "dHJ1ZTsKICB9CgogIGZ1bmN0aW9uIGNhcmQocykgewogICAgY29uc3QgaGVhZCA9IGgoImRpdiIs"
+            "IHsgY2xhc3M6ICJzYS11cGQtaGVhZCIgfSwgWwogICAgICBoKCJoMiIsIHsgY2xhc3M6ICJzYS11"
+            "cGQtdGl0bGUiLCB0ZXh0OiBTdHJpbmcocy5uYW1lKSB9KSwKICAgICAgcy5lcnJvciA/IG51bGwK"
+            "ICAgICAgICA6IHMuc2tpcHBlZCA/IGgoInNwYW4iLCB7IGNsYXNzOiAibGctYmFkZ2UiLCB0ZXh0"
+            "OiAiTm90IGNoZWNrZWQiIH0pCiAgICAgICAgICA6IGgoInNwYW4iLCB7IGNsYXNzOiBgbGctYmFk"
+            "Z2UgJHtzLnVwZGF0ZXMubGVuZ3RoID8gImxnLWJhZGdlLXdhcm4iIDogImxnLWJhZGdlLW9rIn1g"
+            "LCB0ZXh0OiBzLnVwZGF0ZXMubGVuZ3RoID8gYCR7cy51cGRhdGVzLmxlbmd0aH0gd2FpdGluZ2Ag"
+            "OiAiVXAgdG8gZGF0ZSIgfSksCiAgICBdKTsKICAgIGNvbnN0IGJvZHkgPSBbaGVhZF07CiAgICBp"
+            "ZiAocy5ub3RlKSBib2R5LnB1c2goaCgicCIsIHsgY2xhc3M6ICJsZy1zbWFsbCBsZy1tdXRlZCIs"
+            "IHRleHQ6IFN0cmluZyhzLm5vdGUpIH0pKTsKICAgIGlmIChzLmVycm9yKSB7CiAgICAgIGJvZHku"
+            "cHVzaChzdGF0ZSh7IGtpbmQ6ICJlcnJvciIsIHRpdGxlOiAiQ291bGRuJ3QgYmUgY2hlY2tlZCIs"
+            "IHRleHQ6IFN0cmluZyhzLmVycm9yKSB9KSk7CiAgICB9IGVsc2UgaWYgKHMudXBkYXRlcy5sZW5n"
+            "dGgpIHsKICAgICAgY29uc3QgYWxsID0gZXhwYW5kZWQuaGFzKHMuaWQpOwogICAgICBjb25zdCBz"
+            "aG93biA9IGFsbCA/IHMudXBkYXRlcyA6IHMudXBkYXRlcy5zbGljZSgwLCBTSE9XX0ZJUlNUKTsK"
+            "ICAgICAgYm9keS5wdXNoKGgoInVsIiwgeyBjbGFzczogInNhLXVwZC1saXN0IiB9LCBzaG93bi5t"
+            "YXAocm93KSkpOwogICAgICBpZiAoIWFsbCAmJiBzLnVwZGF0ZXMubGVuZ3RoID4gU0hPV19GSVJT"
+            "VCkgewogICAgICAgIGNvbnN0IG1vcmUgPSBoKCJidXR0b24iLCB7IGNsYXNzOiAibGctYnRuIGxn"
+            "LWJ0bi1naG9zdCIsIHRleHQ6IGBTaG93IGFsbCAke3MudXBkYXRlcy5sZW5ndGh9YCwgYXR0cnM6"
+            "IHsgdHlwZTogImJ1dHRvbiIgfSB9KTsKICAgICAgICBtb3JlLmFkZEV2ZW50TGlzdGVuZXIoImNs"
+            "aWNrIiwgKCkgPT4gewogICAgICAgICAgZXhwYW5kZWQuYWRkKHMuaWQpOwogICAgICAgICAgY29u"
+            "c3QgbGlzdCA9IGgoInVsIiwgeyBjbGFzczogInNhLXVwZC1saXN0IiB9LCBzLnVwZGF0ZXMubWFw"
+            "KHJvdykpOwogICAgICAgICAgbW9yZS5wcmV2aW91c1NpYmxpbmcucmVwbGFjZVdpdGgobGlzdCk7"
+            "CiAgICAgICAgICBtb3JlLnJlbW92ZSgpOwogICAgICAgIH0pOwogICAgICAgIGJvZHkucHVzaCht"
+            "b3JlKTsKICAgICAgfQogICAgfQogICAgcmV0dXJuIGgoInNlY3Rpb24iLCB7IGNsYXNzOiAibGct"
+            "Y2FyZCBzYS11cGQtY2FyZCIsIGF0dHJzOiB7ICJkYXRhLXNvdXJjZSI6IFN0cmluZyhzLmlkKSB9"
+            "IH0sIGJvZHkpOwogIH0KCiAgZnVuY3Rpb24gcm93KHUpIHsKICAgIGNvbnN0IHZlcnNpb24gPSB1"
+            "LmN1cnJlbnQgJiYgdS5hdmFpbGFibGUgPyBgJHt1LmN1cnJlbnR9IOKGkiAke3UuYXZhaWxhYmxl"
+            "fWAgOiAodS5hdmFpbGFibGUgfHwgIiIpOwogICAgY29uc3QgYmFkZ2VzID0gW107CiAgICBpZiAo"
+            "dS5zZWN1cml0eSkgYmFkZ2VzLnB1c2goaCgic3BhbiIsIHsgY2xhc3M6ICJsZy1iYWRnZSBsZy1i"
+            "YWRnZS1iYWQiLCB0ZXh0OiAiU2VjdXJpdHkiIH0pKTsKICAgIGlmICh1LnJlc3RhcnQpIGJhZGdl"
+            "cy5wdXNoKGgoInNwYW4iLCB7IGNsYXNzOiAibGctYmFkZ2UiLCB0ZXh0OiAiUmVzdGFydHMiIH0p"
+            "KTsKICAgIHJldHVybiBoKCJsaSIsIHsgY2xhc3M6ICJzYS11cGQtcm93IiB9LCBbCiAgICAgIGgo"
+            "InNwYW4iLCB7IGNsYXNzOiAic2EtdXBkLW5hbWUiLCB0ZXh0OiBTdHJpbmcodS5uYW1lKSB9KSwK"
+            "ICAgICAgaCgic3BhbiIsIHsgY2xhc3M6ICJzYS11cGQtdmVyc2lvbiBsZy1tdXRlZCIsIHRleHQ6"
+            "IFN0cmluZyh2ZXJzaW9uKSB9KSwKICAgICAgYmFkZ2VzLmxlbmd0aCA/IGgoInNwYW4iLCB7IGNs"
+            "YXNzOiAic2EtdXBkLWJhZGdlcyIgfSwgYmFkZ2VzKSA6IG51bGwsCiAgICBdKTsKICB9CgogIGhv"
+            "c3QucmVwbGFjZUNoaWxkcmVuKGgoInNlY3Rpb24iLCB7IGNsYXNzOiAibGctY2FyZCIgfSwgW3N0"
+            "YXRlKHsga2luZDogImxvYWRpbmciLCB0aXRsZTogIkxvYWRpbmfigKYiIH0pXSkpOwogIGxvYWQo"
+            "KTsKICByZXR1cm4gewogICAgZGVzdHJveSgpIHsKICAgICAgZGVzdHJveWVkID0gdHJ1ZTsKICAg"
+            "ICAgY2xlYXJUaW1lb3V0KHRpbWVyKTsKICAgIH0sCiAgfTsKfQo="
         ),
     ),
     '/assets/js/users.js': (
@@ -22431,25 +22431,30 @@ def update_sources(platform, elevated, which, home, owner=lambda path: os.stat(p
         if which("zypper"):
             out.append({"id": "zypper", "name": "zypper packages", "refresh": None,
                         "list": ["zypper", "--non-interactive", "--quiet", "list-updates"],
-                        # 100-106 are information (106: a repository was skipped), not failure
-                        "ok": (0, 100, 101, 102, 103, 104, 105, 106),
+                        # 100-104 and 106 are information (106: a repository was skipped);
+                        # 105 means a signal stopped it
+                        "ok": (0, 100, 101, 102, 103, 104, 106),
                         "parse": parse_zypper, "env": env, "note": None})
-    brew = next((path for path in _BREWS if which(path)), None)
+    brews = [path for path in _BREWS if which(path)]
+    me = os.geteuid() if uid is None else uid
+
+    def mine(path):
+        try:
+            return owner(path) == me
+        except OSError:
+            return False
+    # Running another user's brew would run their code (its Ruby) as this user: the first one
+    # this user owns, or none.
+    brew = next((path for path in brews if mine(path)), brews[0] if brews else None)
     if brew:
         note, skip = None, elevated
         if elevated:
             note = ("Homebrew refuses to run as root, so it isn't checked while SimpleAdmin "
                     "runs as root.")
-        else:
-            # Running another user's brew would run their code (its Ruby) as this user.
-            try:
-                theirs = owner(brew) != (os.geteuid() if uid is None else uid)
-            except OSError:
-                theirs = True
-            if theirs:
-                skip = True
-                note = ("Homebrew here belongs to another user, so it isn't checked: run "
-                        "SimpleAdmin as that user to see its updates.")
+        elif not mine(brew):
+            skip = True
+            note = ("Homebrew here belongs to another user, so it isn't checked: run "
+                    "SimpleAdmin as that user to see its updates.")
         brew_env = {"LC_ALL": "C", "PATH": os.path.dirname(brew) + ":" + UPDATES_PATH,
                     "HOME": home or "/", "HOMEBREW_NO_AUTO_UPDATE": "1",
                     "HOMEBREW_NO_ENV_HINTS": "1", "HOMEBREW_NO_ANALYTICS": "1",
@@ -22627,7 +22632,8 @@ class Updates:
         elif body["restart_needed"]:
             how = "Restart this computer (Power) when it suits."
         return {"id": "updates", "title": title, "how": how,
-                "state": "attention" if attention else ("unknown" if failed else "ok"),
+                "state": "attention" if attention else ("unknown" if failed or skipped
+                                                        else "ok"),
                 "detail": " ".join(parts)}
 
 # Terminal: the account's shell in a real pseudo-terminal, driven over a WebSocket by the server.

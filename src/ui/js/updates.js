@@ -90,14 +90,14 @@ export function mountUpdates(page) {
     again.disabled = !!body.checking;
     const sources = Array.isArray(body.sources) ? body.sources : [];
     const checked = sources.filter((s) => !s.error && !s.skipped);
-    const failed = sources.filter((s) => s.error);
     const waiting = checked.reduce((n, s) => n + s.updates.length, 0);
     const when = typeof body.checked_at === "number" ? `Checked ${timeFmt.format(new Date(body.checked_at * 1000))}` : "";
     let found = "";
     if (waiting) found = `${waiting} update${waiting === 1 ? "" : "s"} waiting`;
     else if (checked.length) found = "Up to date";
     else if (sources.length) found = "Couldn't be checked";
-    const notChecked = failed.length && checked.length ? `${failed.map((s) => s.name).join(", ")} couldn't be checked` : "";
+    const missed = sources.filter((s) => s.error || s.skipped);
+    const notChecked = missed.length && checked.length ? `${missed.map((s) => s.name).join(", ")} couldn't be checked` : "";
     summary.textContent = body.checking
       ? `Checking for updates…${when ? ` · Last ${when.toLowerCase()}` : ""}`
       : [found, notChecked, when].filter(Boolean).join(" · ");

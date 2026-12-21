@@ -142,6 +142,14 @@ class SourceTests(unittest.TestCase):
         self.assertTrue(got[0]["skip"])
         self.assertIn("another user", got[0]["note"])
 
+    def test_this_users_homebrew_is_found_after_another_users(self):
+        have = {"/opt/homebrew/bin/brew", "/usr/local/bin/brew"}
+        got = sa.update_sources("darwin", False, lambda n: n if n in have else None, "/Users/b",
+                                owner=lambda path: 501 if path.startswith("/opt") else 502,
+                                uid=502)
+        self.assertFalse(got[0]["skip"])
+        self.assertEqual(got[0]["list"][0], "/usr/local/bin/brew")
+
     def test_mac_sources_and_brew(self):
         have = {"softwareupdate", "/opt/homebrew/bin/brew"}
         got = sa.update_sources("darwin", False, lambda n: n if n in have else None, "/Users/me",
@@ -196,6 +204,8 @@ class CheckTests(unittest.TestCase):
         self.assertIsNone(none.state()["sources"][0]["error"])
         qu = self.updates({"pacman -Qu": (1, "", "")}, have=("pacman",))
         self.assertIsNone(qu.state()["sources"][0]["error"])  # -Qu: 1 is "nothing to list"
+        cut = self.updates({"zypper --non-interactive": (105, "", "")}, have=("zypper",))
+        self.assertIsNotNone(cut.state()["sources"][0]["error"])  # 105: stopped by a signal
         z = self.updates({"zypper --non-interactive": (106, ZYPPER, "Repository 'x' is out of"
                                                        " date")}, have=("zypper",))
         self.assertIsNone(z.state()["sources"][0]["error"])
@@ -284,6 +294,14 @@ class SecurityItemTests(CheckTests):
         item = u.summary_check()
         self.assertEqual(item["state"], "unknown")
         self.assertIn("Checking for updates", item["detail"])
+
+    def test_a_skipped_tool_keeps_up_to_date_from_being_ok(self):
+        u = self.updates({"softwareupdate -l": (0, "No new software available.\n", "")},
+                         platform="darwin", have=("softwareupdate", "/opt/homebrew/bin/brew"),
+                         elevated=True)
+        item = u.summary_check()
+        self.assertEqual(item["state"], "unknown")
+        self.assertIn("Homebrew couldn't be checked", item["detail"])
 
     def test_no_tool(self):
         item = self.updates({}, have=()).summary_check()

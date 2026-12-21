@@ -196,25 +196,30 @@ def update_sources(platform, elevated, which, home, owner=lambda path: os.stat(p
         if which("zypper"):
             out.append({"id": "zypper", "name": "zypper packages", "refresh": None,
                         "list": ["zypper", "--non-interactive", "--quiet", "list-updates"],
-                        # 100-106 are information (106: a repository was skipped), not failure
-                        "ok": (0, 100, 101, 102, 103, 104, 105, 106),
+                        # 100-104 and 106 are information (106: a repository was skipped);
+                        # 105 means a signal stopped it
+                        "ok": (0, 100, 101, 102, 103, 104, 106),
                         "parse": parse_zypper, "env": env, "note": None})
-    brew = next((path for path in _BREWS if which(path)), None)
+    brews = [path for path in _BREWS if which(path)]
+    me = os.geteuid() if uid is None else uid
+
+    def mine(path):
+        try:
+            return owner(path) == me
+        except OSError:
+            return False
+    # Running another user's brew would run their code (its Ruby) as this user: the first one
+    # this user owns, or none.
+    brew = next((path for path in brews if mine(path)), brews[0] if brews else None)
     if brew:
         note, skip = None, elevated
         if elevated:
             note = ("Homebrew refuses to run as root, so it isn't checked while SimpleAdmin "
                     "runs as root.")
-        else:
-            # Running another user's brew would run their code (its Ruby) as this user.
-            try:
-                theirs = owner(brew) != (os.geteuid() if uid is None else uid)
-            except OSError:
-                theirs = True
-            if theirs:
-                skip = True
-                note = ("Homebrew here belongs to another user, so it isn't checked: run "
-                        "SimpleAdmin as that user to see its updates.")
+        elif not mine(brew):
+            skip = True
+            note = ("Homebrew here belongs to another user, so it isn't checked: run "
+                    "SimpleAdmin as that user to see its updates.")
         brew_env = {"LC_ALL": "C", "PATH": os.path.dirname(brew) + ":" + UPDATES_PATH,
                     "HOME": home or "/", "HOMEBREW_NO_AUTO_UPDATE": "1",
                     "HOMEBREW_NO_ENV_HINTS": "1", "HOMEBREW_NO_ANALYTICS": "1",
@@ -392,5 +397,6 @@ class Updates:
         elif body["restart_needed"]:
             how = "Restart this computer (Power) when it suits."
         return {"id": "updates", "title": title, "how": how,
-                "state": "attention" if attention else ("unknown" if failed else "ok"),
+                "state": "attention" if attention else ("unknown" if failed or skipped
+                                                        else "ok"),
                 "detail": " ".join(parts)}

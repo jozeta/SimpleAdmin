@@ -642,7 +642,8 @@ background, one at a time, and `GET /api/updates` gives the last result:
 `{checking, checked_at (Unix seconds, null: never), elevated, restart_needed, sources:
 [{id, name, note, error, skipped, updates: [{id, name, current, available, restart,
 security}]}]}`. While a check runs, `sources` holds the ones done so far. A `skipped` source
-wasn't asked (its `note` says why) and doesn't count as up to date. The pages look again every
+wasn't asked (its `note` says why): it doesn't count as up to date, and with nothing waiting
+the Security item is `unknown`. The pages look again every
 3 s while a check runs, with `?auto=1` on `GET /api/updates` and `GET /api/security`, which
 doesn't count as activity. Opening Updates or Security for the first time, or **Check again**
 on either, starts a check; as root on Debian or Ubuntu that runs `apt-get update`, and
@@ -651,11 +652,11 @@ Homebrew's check runs `brew update`, which updates Homebrew itself (not the pack
 | source | lists with | refreshes first |
 | --- | --- | --- |
 | `softwareupdate` (macOS) | `softwareupdate -l` (`Action: restart` → `restart`) | — |
-| `brew` (macOS, Linux) | `brew outdated --json=v2` as the user, pinned left out | `brew update`; `skipped` as root (Homebrew refuses) and when `brew` belongs to another user (it would run their code) |
+| `brew` (macOS, Linux) | `brew outdated --json=v2` as the user, pinned left out | `brew update`; the first `brew` this user owns; `skipped` as root (Homebrew refuses) or when every `brew` belongs to another user (it would run their code) |
 | `apt` | `apt list --upgradable` (`-security` suite → `security`) | `apt-get update` as root; otherwise `note` says the lists weren't refreshed |
 | `dnf` | `dnf -q check-update` (exit 100: updates) | dnf refreshes by itself |
 | `pacman` | `checkupdates` (pacman-contrib; exit 2: none, 1: failed), else `pacman -Qu` with a `note` | — |
-| `zypper` | `zypper --non-interactive --quiet list-updates` (exit 100–106 are information) | — |
+| `zypper` | `zypper --non-interactive --quiet list-updates` (exit 100–104 and 106 are information; 105, a signal, is a failure) | — |
 
 A refresh that fails, hangs or can't start is a `note` and the listing still runs; a failed
 listing is that source's `error` (the tool's first line,

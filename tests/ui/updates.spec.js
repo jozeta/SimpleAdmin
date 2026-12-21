@@ -137,3 +137,12 @@ test("looking again while a check runs is marked as the page's own (not activity
   expect(urls[0]).not.toContain("auto=1");
   for (const url of urls.slice(1)) expect(url).toContain("auto=1");
 });
+
+test("a skipped tool is named in the summary, not counted as up to date", async ({ page, server }) => {
+  await fake(page, { first: { ...CHECKED, sources: [
+    { id: "softwareupdate", name: "macOS (Software Update)", note: null, error: null, updates: [] },
+    { id: "brew", name: "Homebrew", note: "Homebrew refuses to run as root.", error: null, skipped: true, updates: [] },
+  ] } });
+  await openUpdates(page, server);
+  await expect(page.locator(".sa-upd-summary")).toHaveText(/^Up to date · Homebrew couldn't be checked · Checked \d{2}:\d{2}$/);
+});
