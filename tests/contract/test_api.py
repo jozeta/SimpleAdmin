@@ -1318,3 +1318,69 @@ class ProcessPathTests(ContractCase):
         self.assertIsNone(self.server_row(running, client)["files_path"])
         running, client = self.logged_in(FEATURES={"files": False})
         self.assertIsNone(self.server_row(running, client)["files_path"])
+
+
+class LogsTests(ContractCase):
+    KEYS = {"source", "kind", "entries", "more", "next", "partial", "partial_reason", "elevated",
+            "notes", "since", "until", "reached"}
+
+    def test_system_log(self):
+        _, client = self.logged_in()
+        resp = client.get("/api/logs?limit=5")
+        self.assertEqual(resp.status, 200)
+        body = resp.json()
+        self.assertEqual(set(body), self.KEYS)
+        self.assertEqual(body["source"], "system")
+        self.assertIn(body["kind"], ("journald", "unified", "file", None))
+        self.assertLessEqual(len(body["entries"]), 5)
+        for e in body["entries"]:
+            self.assertEqual(set(e), {"id", "time", "level", "source", "pid", "user", "uid",
+                                      "unit", "message", "fields"})
+            self.assertIn(e["level"], ("critical", "error", "warning"))
+        times = [e["time"] for e in body["entries"]]
+        self.assertEqual(times, sorted(times, reverse=True))
+
+    def test_refusals(self):
+        _, client = self.logged_in()
+        for q in ("source=kernel", "levels=loud", "mode=regex&q=(", "since=10&until=5",
+                  "limit=0", "pid=x", "q=a&q=b", "q=a%0Ab", "q=a%00", "mode=regex&q=(a%2B)%2B",
+                  "last=900&since=5", "last=0"):
+            resp = client.get("/api/logs?" + q)
+            self.assertEqual((resp.status, resp.json()["error"]), (400, "bad_request"), q)
+
+    def test_last_seconds_on_the_servers_clock(self):
+        _, client = self.logged_in()
+        before = time.time()
+        body = client.get("/api/logs?source=simpleadmin&last=60").json()
+        self.assertAlmostEqual(body["until"] - body["since"], 60, places=3)
+        self.assertGreaterEqual(body["until"], before - 1)
+
+    def test_simpleadmin_record_has_logins_and_file_changes(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        running, client = self.logged_in(FILE_ROOT=str(root))
+        stranger = running.client()
+        for _ in range(3):  # a burst from one address is one line (then counted), not three
+            self.assertIn(stranger.login(password="not it").status, (401, 429))
+        self.assertEqual(client.post("/api/files/new", {"path": "", "name": "a.txt"}).status,
+                         201)
+        resp = client.get("/api/logs?source=simpleadmin&levels=critical,error,warning,info,debug"
+                          "&since=0")
+        self.assertEqual(resp.status, 200)
+        body = resp.json()
+        self.assertEqual(body["kind"], "simpleadmin")
+        lines = [e["message"] for e in body["entries"]]
+        self.assertTrue(any(m.startswith("Logged in (from ") for m in lines), lines)
+        self.assertTrue(any(m.startswith("Login failed: wrong password (from ") for m in lines))
+        self.assertTrue(any(m.startswith("Created file ") and "a.txt" in m for m in lines), lines)
+        self.assertEqual(sum(1 for m in lines if m.startswith("Login")), 1, lines)  # one burst
+        failed = next(e for e in body["entries"] if e["message"].startswith("Login failed"))
+        self.assertEqual(failed["level"], "warning")
+        # newest first
+        self.assertLess(lines.index(next(m for m in lines if m.startswith("Created file"))),
+                        lines.index(next(m for m in lines if m.startswith("Logged in"))))
+
+    def test_feature_off(self):
+        _, client = self.logged_in(FEATURES={"logs": False})
+        resp = client.get("/api/logs")
+        self.assertEqual((resp.status, resp.json()["error"]), (403, "feature_off"))

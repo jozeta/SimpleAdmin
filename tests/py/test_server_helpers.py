@@ -91,12 +91,68 @@ class RefusalLogTests(unittest.TestCase):
         clock.t += 61
         self.assertEqual(log.note("10.1.1.1"), line)
 
+    def test_other_wording_is_counted_on_its_own(self):
+        clock = Clock()
+        log = sa.RefusalLog(now=clock)
+        failed = "Login failed: wrong password (from %s)"
+        self.assertEqual(log.note("10.1.1.1", failed),
+                         "Login failed: wrong password (from 10.1.1.1)")
+        self.assertIsNone(log.note("10.1.1.1", failed))
+        self.assertIsNotNone(log.note("10.1.1.1"))  # a different kind of line
+        clock.t += 61
+        self.assertEqual(log.note("10.1.1.1", failed),
+                         "Login failed: wrong password (from 10.1.1.1) (1 more)")
+
+    def test_a_new_address_after_a_cleanup_is_still_collapsed(self):
+        clock = Clock()
+        log = sa.RefusalLog(now=clock)
+        for i in range(sa.RefusalLog.MAX_IPS):
+            log.note(f"10.0.{i // 256}.{i % 256}")
+        clock.t += 61  # every entry is stale: the next new address clears them out first
+        self.assertIsNotNone(log.note("10.9.9.9"))
+        self.assertIsNone(log.note("10.9.9.9"))
+
+    def test_ipv6_devices_apart_then_per_network(self):
+        clock = Clock()
+        log = sa.RefusalLog(now=clock)
+        for i in range(1, 5):  # a few devices on one network are each named
+            self.assertIn(f"fd00:1:2:3::{i}", log.note(f"fd00:1:2:3::{i}"))
+        line = log.note("fd00:1:2:3::99")  # one machine taking address after address
+        self.assertIn("fd00:1:2:3::/64", line)
+        self.assertIsNone(log.note("fd00:1:2:3::100"))  # the network is counted now
+        self.assertIsNone(log.note("fd00:1:2:3::1"))  # known ones still collapse
+        self.assertIsNotNone(log.note("fd00:1:2:4::1"))
+        self.assertIn("fe80::2", log.note("fe80::2%en0"))
+
+    def test_each_wording_has_its_own_table(self):
+        clock = Clock()
+        log = sa.RefusalLog(now=clock)
+        for i in range(sa.RefusalLog.MAX_IPS):
+            log.note(f"10.0.{i // 256}.{i % 256}")  # refused connections fill theirs
+        self.assertEqual(log.note("10.9.9.9", "Login failed (from %s)"),
+                         "Login failed (from 10.9.9.9)")
+
+    def test_a_full_table_keeps_counting_and_says_so_once_a_minute(self):
+        clock = Clock()
+        log = sa.RefusalLog(now=clock)
+        for i in range(sa.RefusalLog.MAX_IPS):
+            log.note(f"10.0.{i // 256}.{i % 256}")
+        line = log.note("10.9.9.9")  # every entry is fresh: nothing to make room
+        self.assertIn("10.9.9.9", line)
+        self.assertIn("too many addresses at once", line)
+        self.assertIsNone(log.note("10.9.9.10"))  # held back for the rest of the minute
+        self.assertIsNone(log.note("10.9.9.11"))
+        self.assertIsNone(log.note("10.0.0.0"))  # and the known ones are still collapsed
+
     def test_memory_is_bounded(self):
         clock = Clock()
         log = sa.RefusalLog(now=clock)
         for i in range(sa.RefusalLog.MAX_IPS * 2):
             log.note(f"10.0.{i // 256}.{i % 256}")
-        self.assertLessEqual(len(log._seen), sa.RefusalLog.MAX_IPS)
+            log.note(f"fd00:{i:x}::1")  # a new network each time
+        table = log._tables[sa.REFUSED_TEXT]
+        self.assertLessEqual(len(table["seen"]), sa.RefusalLog.MAX_IPS)
+        self.assertLessEqual(len(table["nets"]), sa.RefusalLog.MAX_IPS)
 
 
 class WatchdogTests(unittest.TestCase):

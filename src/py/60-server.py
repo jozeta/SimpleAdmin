@@ -74,12 +74,18 @@ def set_log_file(path):
         _log_file = path
 
 
+def _joined(folder, name):
+    """A folder and a name as one path, for log lines."""
+    return (folder.rstrip("/") + "/" + name) if folder else name
+
+
 def say(line):
     """One console line, and the same line with the date and time in LOG_FILE if set; safe from
     any thread. A log file that can't be written is reported once and then left alone."""
     global _log_file
     with _print_lock:
         print(line, flush=True)
+        activity_record.add(line)  # the Logs section's "SimpleAdmin" source
         if _log_file is None:
             return
         # Written under the lock, so a slow disk holds up other log lines for that moment. Never
@@ -137,6 +143,8 @@ def feature_for(path):
         return "processes"
     if path == "/api/services" or path.startswith("/api/services/"):
         return "services"
+    if path == "/api/logs":
+        return "logs"
     return FEATURE_PATHS.get(path)
 
 
@@ -363,35 +371,96 @@ def origin_ok(origin, host_header, allowed, port, scheme):
                                    == _with_port(split_host(host_header), scheme))
 
 
-class RefusalLog:
-    """At most one "Refused connection" line per address per WINDOW seconds.
+REFUSED_TEXT = "Refused connection from %s (not in ALLOWED_NETWORKS)"
 
-    The next line for that address says how many refusals were not printed.
+
+class RefusalLog:
+    """At most one line of each wording per address per WINDOW seconds: refused connections,
+    failed and refused logins. Those come from people who aren't logged in, so a burst of them
+    must not flood the console, LOG_FILE or SimpleAdmin's record.
+
+    The next line for that address says how many were not printed. Each wording has its own
+    table, so refused connections from outside can't crowd out failed logins. An IPv6 network
+    (/64) gets PER_NET addresses of its own; past that, one machine may be taking address after
+    address, and the network is counted as one. A full table holds new addresses back to one
+    line a minute, which says so, rather than forgetting an address it is counting.
     """
 
     WINDOW = 60.0
     MAX_IPS = 1024
+    PER_NET = 4
+    FULL_TEXT = " (too many addresses at once: lines from new ones are held back to one a minute%s)"
 
     def __init__(self, now=time.monotonic):
         self._now = now
         self._lock = threading.Lock()
-        self._seen = {}  # ip -> [time of the last printed line, refusals since]
+        self._tables = {}  # text -> {"seen": {key: [time, count]}, "nets": {net: {ip: time}},
+        #                            "full": [time of the last held-back line, held back since]}
 
-    def note(self, ip):
+    @staticmethod
+    def _net(ip):
+        """(address without a scope, its /64) for IPv6, else (ip, None)."""
+        try:
+            addr = ipaddress.ip_address(ip.split("%", 1)[0])
+        except ValueError:
+            return ip, None
+        if addr.version == 6 and addr.ipv4_mapped is None:
+            return str(addr), str(ipaddress.ip_network("%s/64" % addr, strict=False))
+        return ip, None
+
+    def note(self, ip, text=REFUSED_TEXT):
+        """The line to print for this address (text with %s for it), or None to stay quiet."""
         with self._lock:
             now = self._now()
-            entry = self._seen.get(ip)
+            table = self._tables.setdefault(text, {"seen": {}, "nets": {}, "full": [None, 0],
+                                                   "pruned": {"seen": None, "nets": None}})
+            # Clearing out old entries walks a whole table: each at most once a minute, as it
+            # runs in the accept loop for every refused connection.
+            pruned = table["pruned"]
+
+            def may_prune(name):
+                if pruned[name] is not None and now - pruned[name] < self.WINDOW:
+                    return False
+                pruned[name] = now
+                return True
+            seen, nets = table["seen"], table["nets"]
+            shown, key = ip, ip
+            addr, net = self._net(ip)
+            if net is not None and net not in nets and len(nets) >= self.MAX_IPS \
+                    and may_prune("nets"):
+                for n in [n for n, m in nets.items()
+                          if all(now - t >= self.WINDOW for t in m.values())]:
+                    del nets[n]
+            if net is not None and net not in nets and len(nets) >= self.MAX_IPS:
+                key = shown = net  # no room to tell its devices apart
+            elif net is not None:
+                members = nets.setdefault(net, {})
+                for old in [a for a, t in members.items() if now - t >= self.WINDOW]:
+                    del members[old]
+                if addr in members or len(members) < self.PER_NET:
+                    members[addr] = now
+                    key = addr
+                else:
+                    key = shown = net
+            entry = seen.get(key)
             if entry and now - entry[0] < self.WINDOW:
                 entry[1] += 1
                 return None
             more = entry[1] if entry else 0
-            if entry is None and len(self._seen) >= self.MAX_IPS:
-                for key in [k for k, e in self._seen.items() if now - e[0] >= self.WINDOW]:
-                    del self._seen[key]
-                while len(self._seen) >= self.MAX_IPS:
-                    del self._seen[min(self._seen, key=lambda k: self._seen[k][0])]
-            self._seen[ip] = [now, 0]
-        line = "Refused connection from %s (not in ALLOWED_NETWORKS)" % ip
+            if entry is None and len(seen) >= self.MAX_IPS and may_prune("seen"):
+                for stale in [k for k, e in seen.items() if now - e[0] >= self.WINDOW]:
+                    del seen[stale]
+                for n in [n for n, m in nets.items() if not m]:
+                    del nets[n]
+            if entry is None and len(seen) >= self.MAX_IPS:
+                full = table["full"]
+                if full[0] is not None and now - full[0] < self.WINDOW:
+                    full[1] += 1
+                    return None
+                held, table["full"] = full[1], [now, 0]
+                return text % shown + self.FULL_TEXT % ("; %d not shown" % held if held else "")
+            seen[key] = [now, 0]
+        line = text % shown
         return line + (" (%d more)" % more if more else "")
 
 
@@ -683,6 +752,7 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", "/api/services"): self._api_services,
             ("GET", "/api/services/info"): self._api_services_info,
             ("POST", "/api/services/action"): self._api_services_action,
+            ("GET", "/api/logs"): self._api_logs,
             ("POST", "/api/keepalive"): self._api_keepalive,
             ("POST", "/api/stop"): self._api_stop,
             ("GET", "/ws/stats"): self._ws_stats,
@@ -765,21 +835,31 @@ class Handler(BaseHTTPRequestHandler):
         wait = self.server.limiter.attempt(ip)
         if wait > 0:
             retry = max(1, int(math.ceil(wait)))
+            self._say_once("Login refused: too many attempts (from %s)")
             self._json(429, {"error": "too_many_attempts", "retry_after": retry,
                              "message": "Too many attempts. Try again in %d seconds." % retry},
                        headers=[("Retry-After", str(retry))])
             return
         if not passwords_match(password, self.server.settings.password):
+            self._say_once("Login failed: wrong password (from %s)")
             self._error(401, "wrong_password", "Wrong password.")
             return
         self.server.limiter.succeeded(ip)
         self.server.idle.touch()
         token = self.server.sessions.create()
+        say("Logged in (from %s)" % _printable(self._client_ip()))
         self._json(200, {"ok": True}, headers=[self._cookie(token)])
+
+    def _say_once(self, text):
+        """A line about someone not logged in, at most once a minute per address (RefusalLog)."""
+        line = self.server.refusals.note(_printable(self._client_ip()), text)
+        if line:
+            say(line)
 
     def _api_logout(self, token):
         self.server.sessions.drop(token)
         self.server.cut_terminals(token)
+        say("Logged out (from %s)" % _printable(self._client_ip()))
         self._respond(204, headers=[self._cookie("", max_age=0)])
 
     def _api_system(self, token):
@@ -888,28 +968,54 @@ class Handler(BaseHTTPRequestHandler):
         result = self._files_call(self.server.files.write_text, body["path"], body["text"],
                                   body.get("expect"))
         if result is not _FAILED:
+            self._file_said("Saved %s", body["path"])
             self._json(200, result)
 
     def _api_files_mkdir(self, token):
         body = self._body_fields("path", "name")
         if self._files_call(self.server.files.mkdir, body["path"], body["name"]) is not _FAILED:
+            self._file_said("Created folder %s", _joined(body["path"], body["name"]))
             self._respond(201)
 
     def _api_files_rename(self, token):
         body = self._body_fields("path", "name")
         if self._files_call(self.server.files.rename, body["path"], body["name"]) is not _FAILED:
+            self._file_said("Renamed %s to %s", body["path"], body["name"])
             self._respond(204)
 
     def _api_files_delete(self, token):
         body = self._body_fields("path")
         if self._files_call(self.server.files.delete, body["path"]) is not _FAILED:
+            self._file_said("Deleted %s", body["path"])
             self._respond(204)
 
     def _api_files_new(self, token):
         body = self._body_fields("path", "name")
         if self._files_call(self.server.files.new_file, body["path"], body["name"]) \
                 is not _FAILED:
+            self._file_said("Created file %s", _joined(body["path"], body["name"]))
             self._respond(201)
+
+    def _file_said(self, text, *paths):
+        """One line in the console and SimpleAdmin's record for a change in Files."""
+        say((text % tuple(_printable(p, 200) for p in paths))
+            + " (from %s)" % _printable(self._client_ip()))
+
+    def _api_logs(self, token):
+        try:
+            q = parse_log_query(self._query())
+            if q["source"] == "simpleadmin":
+                result = activity_record.search(q)
+            else:
+                result = self.server.logs.search(q)
+        except LogsError as exc:
+            self._error(exc.status, exc.code, exc.message)
+            return
+        except OSError as exc:
+            self._error(502, "failed", "The log couldn't be read: %s." % (
+                _printable(exc.strerror or exc, 200)))
+            return
+        self._json(200, result)
 
     def _process_call(self, fn, *args):
         try:
@@ -996,6 +1102,7 @@ class Handler(BaseHTTPRequestHandler):
     def _api_files_move(self, token):
         src, to, name = self._move_or_copy_fields()
         if self._files_call(self.server.files.move, src, to, name) is not _FAILED:
+            self._file_said("Moved %s to %s", src, _joined(to, name) if name else to)
             self._respond(204)
 
     def _api_files_copy(self, token):
@@ -1003,6 +1110,7 @@ class Handler(BaseHTTPRequestHandler):
         # each file copied counts as activity, so a long copy isn't cut off by the idle timeout
         if self._files_call(self.server.files.copy, src, to, name,
                             self._activity) is not _FAILED:
+            self._file_said("Copied %s to %s", src, _joined(to, name) if name else to)
             self._respond(201)
 
     def _api_files_info(self, token):
@@ -1044,6 +1152,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True  # the body may be partly unread
             return
         self._body_read = True
+        self._file_said("Uploaded %s", _joined(query.get("path", ""), query.get("name", "")))
         self._respond(201)
 
     def _api_users(self, token):
@@ -1368,6 +1477,7 @@ class Server(ThreadingHTTPServer):
         self.processes = Processes(elevated=self.is_elevated)
         self.services = Services(elevated=self.is_elevated)
         self._real_paths = {}  # program path -> resolved path, for files_path()
+        self.logs = Logs(elevated=self.is_elevated)
         self.address_family = socket.AF_INET6 if ":" in settings.bind else socket.AF_INET
         super().__init__((settings.bind, settings.port), Handler)
 

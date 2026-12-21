@@ -16,6 +16,7 @@ import { mountSecurity } from "./security.js";
 import { mountFiles } from "./files.js";
 import { mountProcesses } from "./processes.js";
 import { mountServices } from "./services.js";
+import { mountLogs } from "./logs.js";
 import { createTerminal } from "./terminal.js";
 
 // The graphs keep 5 minutes, whatever DASHBOARD_REFRESH_SECONDS is (150 frames at the default 2 s).
@@ -31,7 +32,7 @@ const SECTIONS = [
   { id: "services", label: "Services", icon: "service", feature: "services",
     text: "Start, stop and restart system services, and see whether each one is running." },
   { id: "logs", label: "Logs", icon: "file", feature: "logs",
-    text: "Read and follow the system logs, with search." },
+    text: "Search the system log and SimpleAdmin's own record." },
   { id: "users", label: "Users", icon: "users", feature: "users" },
   { id: "security", label: "Security", icon: "shield", feature: "security" },
   { id: "updates", label: "Updates", icon: "download", feature: "updates",
@@ -371,6 +372,8 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       view = mountSecurity(page);
     } else if (sec.id === "services") {
       view = mountServices(page);
+    } else if (sec.id === "logs") {
+      view = mountLogs(page);
     } else if (sec.id === "processes") {
       view = mountProcesses(page, {
         canStart: !(system && system.features && system.features.terminal === false),

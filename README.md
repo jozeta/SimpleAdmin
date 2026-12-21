@@ -21,6 +21,10 @@ will be in version 1.0. The [milestones](#roadmap) show what exists so far.
   won't overwrite changes made elsewhere. Icons by
   file type, hidden files only when you ask for them, and a right-click menu with new file, cut,
   copy, paste, move to, copy to and properties. See [How to](#how-to).
+- **Logs** (macOS and Linux): search the system log or SimpleAdmin's own record of logins and
+  changes, by text, whole word or regular expression, level, time and source; highlight terms in
+  their own colours, open an entry for every field and the minutes around it, and export what you
+  found. See [How to](#how-to).
 - **Services** (macOS and Linux): every systemd service or launchd job with whether it is running,
   stopped or failed; start, stop and restart (each after a confirmation), and details of each. See
   [How to](#how-to).
@@ -61,7 +65,7 @@ Linux, and runs only while you need it.
 | Processes | Every process with name, PID, user, CPU and memory, sortable and searchable and refreshed every 3 s; end or force-end a process after a confirmation; start a command (macOS and Linux; Windows follows) |
 | Terminal | A real terminal (bash/zsh, or PowerShell on Windows) with colours and full-screen programs |
 | Services | Every service with its state; start, stop or restart one (systemd and launchd built; Windows services follow) |
-| Logs | Read system logs with a filter, a time range and live follow |
+| Logs | Search the system log (journald, the macOS unified log or syslog) and SimpleAdmin's own record of who did what: text, whole word or regular expression, levels, a time range, source, PID, user and terms to leave out; matches and up to five highlight terms marked; every field of an entry and the minutes around it; export as CSV or JSON (macOS and Linux; Windows follows) |
 | Updates | See pending OS and package updates and apply all or some of them |
 | Power | Restart or shut down the machine |
 | Security | Read-only checks of the firewall, disk encryption, automatic updates and other basic protections, and of SimpleAdmin's own settings, each with what to change (macOS and Linux; Windows follows) |
@@ -141,6 +145,17 @@ terminals, log file) once it is merged.
   elevated and explains when an action needs it.
 - **Reach it through the Windows firewall:** run it as administrator. It then adds a temporary
   firewall rule for its port and removes it when it stops.
+- **Find something in the logs:** open **Logs**. It shows critical, error and warning entries of
+  the last 15 minutes, newest first. Type in the search box (Text finds the words anywhere, Word
+  only whole words, Regex a regular expression; **Match case** for exact case), pick levels, a time
+  range (or Custom, typed as `YYYY-MM-DD HH:MM`, 24-hour) and **Search**. **More filters** narrows
+  to a program, PID or user, leaves out noisy terms, and **Highlight** marks up to five terms (an
+  IP address, a user name) in their own colours without filtering. Click an entry for all its
+  fields, **Copy**, **Filter to this source** or **Show surrounding entries** (two minutes either
+  side, every level). **Load older** goes further back; a search that took over 20 seconds says how
+  far back it got and offers **Search further back**. **CSV** and **JSON** export the loaded
+  entries; **UTC** switches the times. Choose the **SimpleAdmin** source for who logged in, failed
+  to, and what was changed from where. Run as administrator / root to see every entry.
 - **Use the terminal:** open **Terminal** for your login shell (or `SHELL` from the settings), in
   your home folder, as the account SimpleAdmin runs as. Colours, `top`, `vim` and `less` work, and
   it follows the size of the window. The shell keeps running while you look at other sections; it

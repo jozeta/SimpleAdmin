@@ -1,0 +1,555 @@
+// The Logs section (docs/superpowers/specs/2026-12-21-logs-design.md): search the system log or
+// SimpleAdmin's own record, newest first, with levels, a time range and more filters; matches and
+// up to five highlight terms are marked; a row opens every field with Copy, Filter to this source
+// and Show surrounding entries; the loaded rows export as CSV or JSON.
+//   mountLogs(page) -> {destroy()}
+// Log text comes from the computer: it is only ever set as text, and marks are built from text
+// nodes and <mark> elements.
+import { ApiError, logsApi } from "./api.js";
+import { h, icon, state } from "./dom.js";
+
+const toast = (title, opts) => LadaGlass.toast(title, opts);
+let counter = 0;
+const uid = (prefix) => `${prefix}-${++counter}`;
+
+export const LEVELS = [
+  { id: "critical", word: "Critical", badge: "lg-badge-bad", iconName: "alert" },
+  { id: "error", word: "Error", badge: "lg-badge-bad", iconName: "alert" },
+  { id: "warning", word: "Warning", badge: "lg-badge-warn", iconName: "alert" },
+  { id: "info", word: "Info", badge: "", iconName: "info" },
+  { id: "debug", word: "Debug", badge: "", iconName: "code" },
+];
+const LEVEL = Object.fromEntries(LEVELS.map((l) => [l.id, l]));
+const RANGES = [
+  { value: "900", label: "Last 15 minutes" },
+  { value: "3600", label: "Last hour" },
+  { value: "21600", label: "Last 6 hours" },
+  { value: "86400", label: "Last 24 hours" },
+  { value: "604800", label: "Last 7 days" },
+  { value: "custom", label: "Custom…" },
+];
+const MAX_HIGHLIGHTS = 5;
+const AROUND_S = 120;
+const AROUND_LIMIT = 1000;  // per side
+const REGEX_SCAN = 4096;
+
+const pad = (n, w = 2) => String(n).padStart(w, "0");
+
+// "2026-12-21 14:05:09" in local time or UTC; parts are picked out so the clock is always 24-hour.
+export function stamp(t, utc, withDate = true, withMs = false) {
+  const d = new Date(t * 1000);
+  const get = utc
+    ? [d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds()]
+    : [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds()];
+  const [y, mo, da, hh, mi, ss, ms] = get;
+  const time = `${pad(hh)}:${pad(mi)}:${pad(ss)}${withMs ? `.${pad(ms, 3)}` : ""}`;
+  return withDate ? `${y}-${pad(mo)}-${pad(da)} ${time}` : time;
+}
+
+// "YYYY-MM-DD HH:MM" (or with :SS) as Unix seconds, in local time or UTC; null when it doesn't parse.
+export function parseStamp(text, utc) {
+  const m = /^\s*(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/.exec(text);
+  if (!m) return null;
+  const [y, mo, d, hh, mi, ss] = m.slice(1).map((v) => Number(v || 0));
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || hh > 23 || mi > 59 || ss > 59) return null;
+  const ms = utc ? Date.UTC(y, mo - 1, d, hh, mi, ss) : new Date(y, mo - 1, d, hh, mi, ss).getTime();
+  return Number.isFinite(ms) ? ms / 1000 : null;
+}
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// A RegExp that finds what the search finds (text, word or regex mode), or null.
+export function searchRegExp(q, mode, matchCase) {
+  if (!q) return null;
+  const flags = matchCase ? "g" : "gi";
+  try {
+    if (mode === "regex") return new RegExp(q, flags);
+    if (mode === "word") return new RegExp(`\\b${escapeRe(q)}\\b`, flags);
+    return new RegExp(escapeRe(q), flags);
+  } catch {
+    return null;  // Python's syntax and the browser's differ a little: then nothing is marked
+  }
+}
+
+// Text split into text nodes and <mark>s: each finder is {re, cls, title}; earlier finders win
+// where marks would overlap.
+export function marked(text, finders) {
+  const spans = [];
+  for (const f of finders) {
+    if (!f.re) continue;
+    f.re.lastIndex = 0;
+    const subject = f.scan ? text.slice(0, f.scan) : text;
+    let m;
+    let guard = 0;
+    while ((m = f.re.exec(subject)) && guard++ < 1000) {
+      if (m[0] === "") {
+        f.re.lastIndex += 1;
+        continue;
+      }
+      const a = m.index;
+      const b = a + m[0].length;
+      if (!spans.some((s) => a < s.b && b > s.a)) spans.push({ a, b, f });
+    }
+  }
+  spans.sort((x, y) => x.a - y.a);
+  const frag = document.createDocumentFragment();
+  let at = 0;
+  for (const s of spans) {
+    if (s.a > at) frag.append(document.createTextNode(text.slice(at, s.a)));
+    frag.append(h("mark", { class: s.f.cls, text: text.slice(s.a, s.b), attrs: s.f.title ? { title: s.f.title } : {} }));
+    at = s.b;
+  }
+  if (at < text.length) frag.append(document.createTextNode(text.slice(at)));
+  return frag;
+}
+
+// Every cell quoted (Excel set to split on ";" would otherwise split an unquoted message into
+// cells of its own), and one that starts like a formula gets a ' first.
+const csvCell = (v) => {
+  const s = v === null || v === undefined ? "" : String(v);
+  return `"${(/^[\s=+\-@]/.test(s) ? "'" : "") + s.replace(/"/g, '""')}"`;
+};
+
+export function toCsv(entries, utc) {
+  const head = ["time", "level", "source", "unit", "pid", "user", "message"];  // plain words: no quotes needed
+  const rows = entries.map((e) => [stamp(e.time, utc, true, true), e.level, e.source, e.unit, e.pid, e.user, e.message].map(csvCell).join(","));
+  return [head.join(","), ...rows].join("\r\n") + "\r\n";
+}
+
+function describe(err) {
+  return err instanceof ApiError ? err.message : "Something went wrong.";
+}
+
+export function mountLogs(page) {
+  let destroyed = false;
+  let seq = 0;
+  let utc = false;
+  let result = null;       // the last answer, with entries growing as older ones load
+  let asked = null;        // the query that answer is for
+  let around = null;       // {entry, saved}: showing the minutes around one entry
+  const overlays = new Set();
+
+  // ---- controls
+  const searchBox = h("input", { class: "lg-input", attrs: { type: "search", placeholder: "Search messages and sources", "aria-label": "Search the log", autocomplete: "off", spellcheck: "false", maxlength: "300" } });
+  const modeId = uid("sa-lmode");
+  const modes = h("div", { class: "lg-segmented sa-log-modes", attrs: { role: "radiogroup", "aria-label": "Search as" } },
+    [["text", "Text"], ["word", "Word"], ["regex", "Regex"]].flatMap(([value, label], i) => {
+      const input = h("input", { attrs: { type: "radio", name: modeId, value, id: `${modeId}-${value}`, ...(i === 0 ? { checked: true } : {}) } });
+      return [input, h("label", { class: "sa-log-mode", text: label, attrs: { for: input.id } })];
+    }));
+  const caseBox = h("input", { class: "lg-check", attrs: { type: "checkbox", id: uid("sa-lcase") } });
+  const caseField = h("label", { class: "sa-check sa-log-case", attrs: { for: caseBox.id, title: "Match upper and lower case exactly" } }, [caseBox, h("span", { text: "Match case" })]);
+  const sourceId = uid("sa-lsrc");
+  const sourceSel = h("select", { class: "lg-select", attrs: { id: sourceId } }, [
+    h("option", { text: "System log", attrs: { value: "system" } }),
+    h("option", { text: "SimpleAdmin", attrs: { value: "simpleadmin" } }),
+  ]);
+  const rangeId = uid("sa-lrange");
+  const rangeSel = h("select", { class: "lg-select", attrs: { id: rangeId } }, RANGES.map((r) => h("option", { text: r.label, attrs: { value: r.value } })));
+  const fromBox = h("input", { class: "lg-input sa-log-when", attrs: { type: "text", placeholder: "YYYY-MM-DD HH:MM", "aria-label": "From", inputmode: "numeric", autocomplete: "off" } });
+  const toBox = h("input", { class: "lg-input sa-log-when", attrs: { type: "text", placeholder: "YYYY-MM-DD HH:MM (empty: now)", "aria-label": "To", inputmode: "numeric", autocomplete: "off" } });
+  const custom = h("div", { class: "sa-log-custom", attrs: { hidden: true } }, [
+    h("label", { text: "From" }), fromBox, h("label", { text: "To" }), toBox,
+  ]);
+  const go = h("button", { class: "lg-btn lg-btn-primary", attrs: { type: "submit" } }, [icon("search"), h("span", { text: "Search" })]);
+
+  const levelBoxes = new Map();
+  const levelChips = h("fieldset", { class: "sa-log-levels" }, [
+    h("legend", { class: "lg-sr-only", text: "Levels" }),
+    ...LEVELS.map((l) => {
+      const box = h("input", { attrs: { type: "checkbox", id: uid("sa-llev"), value: l.id, ...(["critical", "error", "warning"].includes(l.id) ? { checked: true } : {}) } });
+      levelBoxes.set(l.id, box);
+      return h("label", { class: `sa-log-chip sa-log-chip-${l.id}`, attrs: { for: box.id } }, [box, icon(l.iconName), h("span", { text: l.word })]);
+    }),
+  ]);
+
+  const unitBox = h("input", { class: "lg-input", attrs: { type: "text", autocomplete: "off", spellcheck: "false", maxlength: "200", id: uid("sa-lunit") } });
+  const pidBox = h("input", { class: "lg-input", attrs: { type: "text", inputmode: "numeric", autocomplete: "off", maxlength: "10", id: uid("sa-lpid") } });
+  const userBox = h("input", { class: "lg-input", attrs: { type: "text", autocomplete: "off", spellcheck: "false", maxlength: "64", id: uid("sa-luser") } });
+  const excludeBox = h("textarea", { class: "lg-input sa-log-terms", attrs: { rows: "3", spellcheck: "false", id: uid("sa-lexcl"), placeholder: "One term per line" } });
+  const highlightBox = h("textarea", { class: "lg-input sa-log-terms", attrs: { rows: "3", spellcheck: "false", id: uid("sa-lhl"), placeholder: "One term per line, up to 5" } });
+  const field = (label, input, hint) => h("div", { class: "sa-log-field" }, [
+    h("label", { text: label, attrs: { for: input.id } }), input, hint ? h("span", { class: "lg-muted lg-small", text: hint }) : null,
+  ].filter(Boolean));
+  const more = h("details", { class: "sa-log-more" }, [
+    h("summary", { text: "More filters" }),
+    h("div", { class: "sa-log-more-grid" }, [
+      field("Source name", unitBox, "Exact program or unit, e.g. sshd"),
+      field("PID", pidBox),
+      field("User", userBox, "Name or number"),
+      field("Leave out entries with", excludeBox),
+      field("Highlight", highlightBox, "Marks without filtering"),
+    ]),
+  ]);
+
+  const form = h("form", { class: "sa-log-form", attrs: { role: "search", "aria-label": "Log search" } }, [
+    h("div", { class: "sa-log-row" }, [
+      h("div", { class: "lg-search sa-log-search" }, [h("span", { class: "lg-icon sa-i sa-i-search", attrs: { "aria-hidden": "true" } }), searchBox]),
+      modes,
+      caseField,
+    ]),
+    h("div", { class: "sa-log-row" }, [
+      h("div", { class: "sa-log-pick" }, [h("label", { text: "Source", attrs: { for: sourceId } }), sourceSel]),
+      h("div", { class: "sa-log-pick" }, [h("label", { text: "Time", attrs: { for: rangeId } }), rangeSel]),
+      custom,
+      go,
+    ]),
+    levelChips,
+    more,
+  ]);
+
+  const utcBox = h("input", { class: "lg-check", attrs: { type: "checkbox", id: uid("sa-lutc") } });
+  const utcField = h("label", { class: "sa-check", attrs: { for: utcBox.id } }, [utcBox, h("span", { text: "UTC" })]);
+  const csvBtn = h("button", { class: "lg-btn", attrs: { type: "button", disabled: true } }, [icon("download"), h("span", { text: "CSV" })]);
+  const jsonBtn = h("button", { class: "lg-btn", attrs: { type: "button", disabled: true } }, [icon("download"), h("span", { text: "JSON" })]);
+  const summary = h("p", { class: "sa-log-summary lg-small", attrs: { "aria-live": "polite" } });
+  const key = h("p", { class: "sa-log-key lg-small", attrs: { hidden: true } });
+  const notes = h("div", { class: "sa-log-notes" });
+  const aroundBar = h("div", { class: "lg-alert lg-alert-info sa-log-around", attrs: { hidden: true } });
+  const listHost = h("div", { class: "sa-log-host" });
+  const olderBtn = h("button", { class: "lg-btn sa-log-older", attrs: { type: "button", hidden: true } }, [h("span", { text: "Load older" })]);
+
+  page.classList.add("sa-log-page");
+  page.append(
+    h("header", { class: "sa-page-head" }, [h("h1", { class: "sa-page-title", text: "Logs" })]),
+    h("section", { class: "lg-card sa-log-card" }, [form]),
+    notes,
+    aroundBar,
+    h("div", { class: "sa-log-bar" }, [summary, h("div", { class: "sa-log-bar-tools" }, [utcField, csvBtn, jsonBtn])]),
+    key,
+    listHost,
+    olderBtn,
+  );
+
+  // ---- reading the controls
+  const mode = () => (form.querySelector(`input[name="${modeId}"]:checked`) || { value: "text" }).value;
+  const lines = (box) => box.value.split("\n").map((t) => t.trim()).filter(Boolean);
+  const levels = () => LEVELS.filter((l) => levelBoxes.get(l.id).checked).map((l) => l.id);
+
+  // The query for the controls, or a message saying what is wrong with them.
+  function fromControls() {
+    const lv = levels();
+    if (!lv.length) return { problem: "Choose at least one level." };
+    const pid = pidBox.value.trim();
+    if (pid && !/^[1-9]\d*$/.test(pid)) return { problem: "PID must be a whole number." };
+    const excl = lines(excludeBox);
+    if (excl.length > 10) return { problem: "Leave out at most 10 terms." };
+    const q = {
+      source: sourceSel.value, levels: lv.join(","), q: searchBox.value.trim(), mode: mode(),
+      case: caseBox.checked ? "1" : "", exclude: excl.join("\n"), unit: unitBox.value.trim(),
+      pid, user: userBox.value.trim(),
+    };
+    if (rangeSel.value === "custom") {
+      const since = parseStamp(fromBox.value, utc);
+      if (since === null) return { problem: "Type From as YYYY-MM-DD HH:MM (24-hour)." };
+      const until = toBox.value.trim() ? parseStamp(toBox.value, utc) : Date.now() / 1000;
+      if (until === null) return { problem: "Type To as YYYY-MM-DD HH:MM (24-hour), or leave it empty for now." };
+      if (since > until) return { problem: "From must be before To." };
+      Object.assign(q, { since: String(since), until: String(until) });
+    } else {
+      q.last = rangeSel.value;  // "now" is the server's clock, which this device's may not match
+    }
+    return { q };
+  }
+
+  function finders(q) {
+    const list = [];
+    // A regular expression looks at the first 4 KB of each message, as the server's does.
+    if (q && q.q) list.push({ re: searchRegExp(q.q, q.mode, q.case === "1"), cls: "sa-log-hit", title: "", scan: q.mode === "regex" ? REGEX_SCAN : 0 });
+    lines(highlightBox).slice(0, MAX_HIGHLIGHTS).forEach((term, i) => {
+      list.push({ re: searchRegExp(term, "text", false), cls: `sa-log-hl sa-log-hl-${i + 1}`, title: `Highlight ${i + 1}: ${term}` });
+    });
+    return list;
+  }
+
+  function showKey() {
+    const terms = lines(highlightBox).slice(0, MAX_HIGHLIGHTS);
+    key.hidden = !terms.length;
+    key.replaceChildren(...(terms.length ? [h("span", { class: "lg-muted", text: "Highlighted: " }),
+      ...terms.map((t, i) => h("mark", { class: `sa-log-hl sa-log-hl-${i + 1}`, text: `${i + 1} ${t}` }))] : []));
+  }
+
+  // ---- searching
+  async function search(q, { append = false } = {}) {
+    const mine = ++seq;
+    go.setAttribute("aria-busy", "true");
+    olderBtn.disabled = true;
+    if (!append) {
+      olderBtn.hidden = true;
+      listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "loading", title: "Reading the log…", text: "Big logs can take up to 20 seconds." })]));
+      summary.textContent = "";
+    }
+    let answer;
+    try {
+      answer = q.around ? await aroundPage(q.around) : await logsApi.search(q);
+    } catch (err) {
+      if (destroyed || mine !== seq) return;
+      go.removeAttribute("aria-busy");
+      olderBtn.disabled = false;
+      if (append) {
+        toast(describe(err), { type: "bad" });
+      } else {
+        result = null;
+        render();
+        listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "error", title: "The log couldn't be read", text: describe(err) })]));
+      }
+      return;
+    }
+    if (destroyed || mine !== seq) return;
+    go.removeAttribute("aria-busy");
+    olderBtn.disabled = false;
+    if (append && result) {
+      result = { ...answer, entries: result.entries.concat(answer.entries) };
+    } else {
+      result = answer;
+      asked = q;
+      // A "last …" search continues (Load older) in the range the server used.
+      if (q.last !== undefined && typeof answer.since === "number") {
+        asked = { ...q, since: String(answer.since), until: String(answer.until) };
+        delete asked.last;
+      }
+    }
+    render();
+  }
+
+  function submit() {
+    const { q, problem } = fromControls();
+    if (problem) {
+      toast(problem, { type: "bad" });
+      return;
+    }
+    around = null;
+    aroundBar.hidden = true;
+    showKey();
+    search(q);
+  }
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    submit();
+  });
+  rangeSel.addEventListener("change", () => {
+    custom.hidden = rangeSel.value !== "custom";
+    if (rangeSel.value === "custom" && !fromBox.value) {
+      fromBox.value = stamp(Date.now() / 1000 - 3600, utc).slice(0, 16);
+      fromBox.focus();
+    }
+  });
+  sourceSel.addEventListener("change", () => {
+    // SimpleAdmin's record is mostly info lines: show every level there by default.
+    if (sourceSel.value === "simpleadmin") for (const box of levelBoxes.values()) box.checked = box.value !== "debug";
+    submit();
+  });
+  olderBtn.addEventListener("click", () => {
+    if (!result || !result.next || !asked) return;
+    const next = { ...asked, until: String(result.next.until), skip: String(result.next.skip) };
+    if (result.next.before !== undefined) next.before = String(result.next.before);  // a file: by position
+    search(next, { append: true });
+  });
+  utcBox.addEventListener("change", () => {
+    utc = utcBox.checked;
+    render();
+  });
+  highlightBox.addEventListener("change", () => {
+    showKey();
+    render();
+  });
+  csvBtn.addEventListener("click", () => download("csv"));
+  jsonBtn.addEventListener("click", () => download("json"));
+
+  // ---- showing
+  function render() {
+    const entries = result ? result.entries : [];
+    csvBtn.disabled = jsonBtn.disabled = !entries.length;
+    olderBtn.hidden = !(result && result.more && result.next);
+    olderBtn.firstChild.textContent = result && result.partial ? "Search further back" : "Load older";
+    notes.replaceChildren(...(result ? result.notes : []).map((n) => h("div", { class: "lg-alert lg-alert-warn sa-log-note", attrs: { role: "note" } }, [icon("lock"), h("p", { text: n })])));
+    if (!result) return;
+    const parts = [entries.length === 1 ? "1 entry" : `${entries.length} entries`, "newest first"];
+    const reached = typeof result.reached === "number" ? result.reached : result.next && result.next.until;
+    if (result.partial && result.next) parts.push(`Searched back to ${stamp(reached, utc)} in about 20 seconds`);
+    else if (result.partial) parts.push("The search couldn't get further back in about 20 seconds: narrow the time range or the search");
+    else if (result.partial) parts.push("reading stopped after 20 seconds: narrow the search or the time range to see more");
+    else if (result.more) parts.push("older entries match too");
+    summary.textContent = parts.join(" · ");
+    if (!entries.length) {
+      listHost.replaceChildren(h("section", { class: "lg-card" }, [state(result.kind === null
+        ? { kind: "empty", iconName: "file", title: "No system log here", text: "SimpleAdmin found no log it can read on this computer." }
+        : result.partial
+          ? { kind: "empty", iconName: "search", title: "Nothing found in the part read so far", text: "Search further back to go on, or narrow the time range." }
+          : { kind: "empty", iconName: "search", title: "Nothing matches", text: "Try a longer time range, more levels or a shorter search." })]));
+      return;
+    }
+    const span = asked ? Number(asked.until) - Number(asked.since) : 0;
+    const withDate = span > 86400 || !sameDay(entries, utc);
+    const find = finders(asked);
+    const list = h("ol", { class: "sa-log-list", attrs: { "aria-label": "Log entries" } }, entries.map((e) => row(e, withDate, find)));
+    listHost.replaceChildren(h("section", { class: "lg-card sa-log-results" }, [list]));
+    const focus = around && list.querySelector(".sa-log-focus");
+    if (focus) focus.scrollIntoView({ block: "center" });
+  }
+
+  function sameDay(entries, inUtc) {
+    const first = stamp(entries[0].time, inUtc).slice(0, 10);
+    return entries.every((e) => stamp(e.time, inUtc).slice(0, 10) === first);
+  }
+
+  function row(e, withDate, find) {
+    const lv = LEVEL[e.level] || LEVEL.info;
+    const open = h("button", { class: "sa-log-open", attrs: { type: "button", "aria-label": `Details of the ${lv.word.toLowerCase()} entry at ${stamp(e.time, utc)}` } });
+    const item = h("li", { class: `sa-log-entry sa-log-${lv.id}${around && around.entry.id === e.id && around.entry.time === e.time ? " sa-log-focus" : ""}` }, [
+      h("span", { class: "sa-log-time", text: stamp(e.time, utc, withDate) }),
+      h("span", { class: `lg-badge sa-log-level ${lv.badge}` }, [icon(lv.iconName), h("span", { text: lv.word })]),
+      h("span", { class: "sa-log-src", text: e.source || "—" }),
+      h("span", { class: "sa-log-msg" }, [marked(e.message.split("\n")[0], find)]),
+      open,
+    ]);
+    open.addEventListener("click", () => details(e, open));
+    return item;
+  }
+
+  function download(kind) {
+    const entries = result ? result.entries : [];
+    if (!entries.length) return;
+    const blob = kind === "csv"
+      ? new Blob([toCsv(entries, utc)], { type: "text/csv" })
+      : new Blob([JSON.stringify(entries, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = h("a", { attrs: { href: url, download: `simpleadmin-log-${stamp(Date.now() / 1000, utc).replace(/[: ]/g, "-")}.${kind}` } });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    toast(`Exported the ${entries.length} loaded ${entries.length === 1 ? "entry" : "entries"}`, { type: "ok" });
+  }
+
+  // ---- one entry
+  function asText(e) {
+    const lv = LEVEL[e.level] || LEVEL.info;
+    const head = [stamp(e.time, utc, true, true) + (utc ? " UTC" : ""), lv.word, e.source || "", e.pid ? `[${e.pid}]` : ""].filter(Boolean).join(" ");
+    const extra = Object.entries(e.fields || {}).map(([k, v]) => `${k}=${v}`);
+    return [head, e.message, ...(e.unit ? [`unit=${e.unit}`] : []), ...(e.user ? [`user=${e.user}`] : []), ...extra].join("\n");
+  }
+
+  function details(e, trigger) {
+    const id = uid("sa-ldet");
+    const lv = LEVEL[e.level] || LEVEL.info;
+    const closeBtn = h("button", { class: "lg-btn lg-btn-icon sa-modal-x", attrs: { type: "button", "aria-label": "Close", title: "Close" } }, [icon("x")]);
+    const copyBtn = h("button", { class: "lg-btn", attrs: { type: "button" } }, [icon("copy"), h("span", { text: "Copy" })]);
+    const sourceBtn = h("button", { class: "lg-btn", attrs: { type: "button", ...(e.source ? {} : { hidden: true }) } }, [icon("search"), h("span", { text: "Filter to this source" })]);
+    const aroundBtn = h("button", { class: "lg-btn lg-btn-primary", attrs: { type: "button" } }, [icon("clock"), h("span", { text: "Show surrounding entries" })]);
+    const facts = [
+      ["Time", `${stamp(e.time, false, true, true)} local · ${stamp(e.time, true, true, true)} UTC`],
+      ["Level", lv.word],
+      ["Source", e.source],
+      ["Unit", e.unit],
+      ["PID", e.pid ? String(e.pid) : null],
+      ["User", e.user],
+      ...Object.entries(e.fields || {}),
+    ].filter(([, v]) => v !== null && v !== undefined && v !== "");
+    const dialog = h("dialog", { class: "lg-modal sa-proc-modal sa-proc-details sa-log-details", attrs: { "aria-labelledby": id } }, [
+      h("header", { class: "sa-modal-head" }, [
+        h("div", { class: "sa-modal-heading" }, [
+          h("h2", { class: "lg-modal-title", text: `${e.source || "Entry"} at ${stamp(e.time, utc, false)}`, attrs: { id } }),
+          h("p", { class: "sa-proc-sub" }, [h("span", { class: `lg-badge ${lv.badge}` }, [icon(lv.iconName), h("span", { text: lv.word })])]),
+        ]),
+        closeBtn,
+      ]),
+      h("div", { class: "lg-modal-body sa-modal-body" }, [
+        h("pre", { class: "sa-log-full" }, [marked(e.message, finders(asked))]),
+        h("dl", { class: "sa-props sa-proc-facts sa-log-facts" }, facts.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: String(v) })])),
+      ]),
+      h("div", { class: "lg-modal-actions sa-log-actions" }, [copyBtn, sourceBtn, aroundBtn]),
+    ]);
+    const close = () => LadaGlass.overlay.close(dialog, "");
+    closeBtn.addEventListener("click", close);
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(asText(e));
+        toast("Copied the entry", { type: "ok" });
+      } catch {
+        toast("The browser didn't allow copying. Select the text and copy it instead.", { type: "bad" });
+      }
+    });
+    sourceBtn.addEventListener("click", () => {
+      close();
+      unitBox.value = e.source;
+      more.open = true;
+      submit();
+    });
+    aroundBtn.addEventListener("click", () => {
+      close();
+      showAround(e);
+    });
+    document.body.append(dialog);
+    overlays.add(dialog);
+    LadaGlass.overlay.open(dialog, {
+      trigger: trigger || document.activeElement, modal: true,
+      onClose: () => {
+        overlays.delete(dialog);
+        dialog.remove();
+      },
+    });
+    closeBtn.focus();
+  }
+
+  function showAround(e) {
+    const saved = around ? around.saved : { result, asked };
+    around = { entry: e, saved };
+    const back = h("button", { class: "lg-btn", attrs: { type: "button" } }, [h("span", { text: "Back to results" })]);
+    back.addEventListener("click", () => {
+      const s = around.saved;
+      around = null;
+      aroundBar.hidden = true;
+      seq += 1;  // a search still running for the surrounding entries is dropped
+      go.removeAttribute("aria-busy");
+      result = s.result;
+      asked = s.asked;
+      render();
+    });
+    aroundBar.replaceChildren(
+      icon("clock"),
+      h("p", { text: `Every entry from 2 minutes before to up to 2 minutes after ${stamp(e.time, utc)}, with no search or filters. The entry you chose is marked.` }),
+      back,
+    );
+    aroundBar.hidden = false;
+    const source = asked && (asked.around ? asked.around.source : asked.source);
+    search({ around: { entry: e, source: source || "system" } });
+    back.focus();
+  }
+
+  // The entries after and before e, asked apart: newest first, one ask over the whole span could
+  // fill up with later entries on a busy log and never reach e. The after side narrows until all
+  // of it fits.
+  async function aroundPage({ entry: e, source }) {
+    const base = { source, levels: LEVELS.map((l) => l.id).join(","), limit: String(AROUND_LIMIT) };
+    let span = AROUND_S;
+    let after = await logsApi.search({ ...base, since: String(e.time), until: String(e.time + span) });
+    while (after.more && span > 2) {
+      span = Math.floor(span / 4);
+      after = await logsApi.search({ ...base, since: String(e.time), until: String(e.time + span) });
+    }
+    const before = await logsApi.search({ ...base, since: String(e.time - AROUND_S), until: String(e.time) });
+    const seen = new Set();
+    const entries = after.entries.concat(before.entries).filter((x) => {
+      const k = `${x.id}@${x.time}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    return {
+      ...before, entries, more: false, next: null,
+      partial: after.partial || before.partial, partial_reason: after.partial_reason || before.partial_reason,
+      notes: [...new Set([...(after.notes || []), ...(before.notes || [])])],
+    };
+  }
+
+  showKey();
+  submit();
+  return {
+    destroy() {
+      destroyed = true;
+      for (const d of overlays) d.remove();
+      overlays.clear();
+    },
+  };
+}
