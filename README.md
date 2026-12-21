@@ -373,12 +373,32 @@ See `docs/superpowers/specs/2026-12-21-remote-screen-idea.md`.
     <td width="50%"><img src="docs/screenshots/login-light-375.png" alt="Login screen on a phone, light theme"><br>Login on a phone (light theme)</td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/users-light-1280.png" alt="Users section with the account list, light theme, on a computer"><br>Users on a computer (light theme)</td>
-    <td width="50%"><img src="docs/screenshots/users-dark-1280.png" alt="Users section with the account list, dark theme, on a computer"><br>Users on a computer (dark theme)</td>
+    <td width="50%"><img src="docs/screenshots/files-dark-1280.png" alt="Files section listing folders and files with icons, dark theme"><br>Files, with icons by file type (dark theme)</td>
+    <td width="50%"><img src="docs/screenshots/editor-light-1280.png" alt="Text editor with a coloured YAML file and line numbers, light theme"><br>The editor, with colours and line numbers (light theme)</td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/users-light-375.png" alt="Users section on a phone, light theme"><br>Users on a phone (light theme)</td>
+    <td width="50%"><img src="docs/screenshots/processes-light-1280.png" alt="Processes sorted by CPU, with End buttons, light theme"><br>Processes, sorted by CPU (light theme)</td>
+    <td width="50%"><img src="docs/screenshots/terminal-dark-1280.png" alt="Terminal running a shell, dark theme"><br>A real terminal in the browser (dark theme)</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/services-dark-1280.png" alt="Services with their state, one failed, and Start, Stop and Restart buttons, dark theme"><br>Services: start, stop and restart (dark theme)</td>
+    <td width="50%"><img src="docs/screenshots/logs-light-1280.png" alt="Logs search with the overview chart, levels, top sources and matching entries, light theme"><br>Logs: search, overview and the entries (light theme)</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/security-light-1280.png" alt="Security checks, two needing attention and the rest OK, light theme"><br>Security checks (light theme)</td>
+    <td width="50%"><img src="docs/screenshots/updates-dark-1280.png" alt="Updates waiting, two selected, with the last install's output, dark theme"><br>Updates: install all or the ones you pick (dark theme)</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/power-dark-1280.png" alt="Power section with Restart and Shut down, dark theme"><br>Power: restart and shut down (dark theme)</td>
+    <td width="50%"><img src="docs/screenshots/users-light-1280.png" alt="Users section with the account list, light theme, on a computer"><br>Users on a computer (light theme)</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/logs-dark-375.png" alt="Logs search on a phone, dark theme"><br>Logs on a phone (dark theme)</td>
+    <td width="50%"><img src="docs/screenshots/updates-light-375.png" alt="Updates on a phone, light theme"><br>Updates on a phone (light theme)</td>
+  </tr>
+  <tr>
     <td width="50%"><img src="docs/screenshots/users-dark-375.png" alt="Users section on a phone, dark theme"><br>Users on a phone (dark theme)</td>
+    <td width="50%"><img src="docs/screenshots/users-dark-1280.png" alt="Users section with the account list, dark theme, on a computer"><br>Users on a computer (dark theme)</td>
   </tr>
 </table>
 

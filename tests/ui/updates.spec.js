@@ -205,6 +205,15 @@ test("installs the selected updates after a confirmation, and shows the output a
   expect(cspErrors).toEqual([]);
 });
 
+test("a checkbox sits level with its update's name", async ({ page, server }) => {
+  await fakeInstall(page);
+  await openUpdates(page, server);
+  const row = page.locator('[data-source="brew"] .sa-upd-row').first();
+  const box = await row.locator(".sa-upd-check").boundingBox();
+  const name = await row.locator(".sa-upd-name").boundingBox();
+  expect(Math.abs((box.y + box.height / 2) - (name.y + name.height / 2))).toBeLessThan(3);
+});
+
 test("a ticked update gone from a new check is no longer selected", async ({ page, server }) => {
   const posts = await fakeInstall(page, { steps: [{ job: job({ state: "done", code: 0 }), lines: [], next: 0, dropped: 0 }] });
   const after = { ...INSTALLABLE, sources: INSTALLABLE.sources.map((s) => (s.id === "brew" ? { ...s, updates: s.updates.filter((u) => u.id !== "bash") } : s)) };
