@@ -7,7 +7,7 @@
 // Closing with unsaved changes asks first, also for Esc. The text only ever goes into a textarea,
 // and, for colours, into text nodes of a layer under it whose text is transparent on top
 // (highlight.js; off over COLOUR_LIMIT). The footer says where the cursor is.
-import { ApiError, filesApi } from "./api.js";
+import { ApiError, filesApi, noteTyping } from "./api.js";
 import { h, icon, state } from "./dom.js";
 import { languageFor, tokens } from "./highlight.js";
 
@@ -18,6 +18,21 @@ let counter = 0;
 
 function describe(err) {
   return err instanceof ApiError ? err.message : "Something went wrong.";
+}
+
+// Open editors, so the shell can ask before the login ends and takes them away.
+const openEditors = new Set();
+
+// The session has ended. An editor with unsaved changes stays open saying so, with "Log in again"
+// (which calls next()); true when one did, false when nothing needs keeping.
+export function holdForUnsaved(next) {
+  for (const ed of openEditors) {
+    if (ed.dirty()) {
+      ed.sessionEnded(next);
+      return true;
+    }
+  }
+  return false;
 }
 
 export function openEditor({ path, name, trigger, onSaved }) {
@@ -53,9 +68,29 @@ export function openEditor({ path, name, trigger, onSaved }) {
     body,
   ]);
 
-  const dirty = () => expect !== null && area.value !== saved;
+  const dirty = () => !gone && expect !== null && area.value !== saved;
+  let loggedOut = false;
+  let afterLogout = null;
+  const handle = {
+    dirty,
+    sessionEnded(next) {
+      if (loggedOut) return;
+      loggedOut = true;
+      afterLogout = next;
+      save.disabled = true;
+      const again = h("button", { class: "lg-btn lg-btn-primary", text: "Log in again", attrs: { type: "button" } });
+      again.addEventListener("click", () => next());
+      const banner = h("div", { class: "sa-ed-ended", attrs: { role: "alert" } }, [
+        h("p", { text: "Your session ended. Copy your changes now (select the text and copy it): logging in again, or waiting more than 10 minutes, closes this editor without saving. The login form comes on its own within 10 minutes." }),
+        again,
+      ]);
+      dialog.querySelector(".sa-ed-head").after(banner);
+      area.focus();
+    },
+  };
+  openEditors.add(handle);
   function refresh() {
-    save.disabled = !dirty() || saving;
+    save.disabled = !dirty() || saving || loggedOut;
     status.textContent = saving ? "Saving…" : dirty() ? "Unsaved changes" : expect ? "Saved" : "";
   }
   let lineCount = 1;
@@ -106,6 +141,7 @@ export function openEditor({ path, name, trigger, onSaved }) {
     layer.scrollLeft = area.scrollLeft;
   }
   area.addEventListener("input", () => {
+    noteTyping();  // a long edit keeps the login and the server alive
     numbers();
     refresh();
     position();
@@ -141,7 +177,9 @@ export function openEditor({ path, name, trigger, onSaved }) {
   document.body.append(dialog);
   LadaGlass.overlay.open(dialog, { trigger: trigger || document.activeElement, modal: true, onClose: () => {
     gone = true;
+    openEditors.delete(handle);
     dialog.remove();
+    if (afterLogout) afterLogout();  // closed while held after the session ended: on to login
   } });
   closeBtn.focus();
   load();
@@ -274,6 +312,7 @@ export function openEditor({ path, name, trigger, onSaved }) {
     destroy() {
       if (gone) return;
       gone = true;
+      openEditors.delete(handle);
       if (painting) cancelAnimationFrame(painting);
       for (const box of boxes) box.remove();
       boxes.clear();

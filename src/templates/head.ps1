@@ -3,39 +3,68 @@
 param([switch]$Version)
 
 # ---- SimpleAdmin settings ----
+
+# ---- Signing in ----
 # Login password, in plain text. Set one.
 # If it is empty, anyone on the allowed networks can log in (a warning is printed at start).
 # It sits in single quotes, so double any ' you use (write it''s for it's).
 $PASSWORD = ''
+# Log a browser out after this many minutes without activity; it must log in again. Activity is
+# anything you do that reaches SimpleAdmin: opening sections, actions, saving, typing in the
+# terminal or editor. Graphs and lists that refresh by themselves don't count. Two minutes before,
+# the page counts down with "Stay logged in". 0 = stay logged in until the server stops (at most
+# 10080, a week).
+$SESSION_TIMEOUT_MINUTES = 30
+# Stop the whole server after this many minutes with no activity from anyone. 0 = never.
+# Two minutes before, the page shows a countdown with "Keep running".
+$IDLE_TIMEOUT_MINUTES = 30
+
+# ---- Network ----
 # Port to listen on.
 $PORT = 8443
 # Address to listen on. '0.0.0.0' = all network interfaces, '127.0.0.1' = this computer only.
 $BIND = '0.0.0.0'
-# Serve HTTPS with a self-signed certificate. Set to $false only on a network you fully trust.
-$HTTPS = $true
-# Folder where the file browser starts and is confined to. '%SystemDrive%\' = the Windows drive
-# (normally C:\). Empty = your home folder.
-$FILE_ROOT = '%SystemDrive%\'
-# Stop the server after this many minutes with no activity. 0 = never.
-$IDLE_TIMEOUT_MINUTES = 30
 # Who may connect. 'private' = this computer, home/office networks (RFC 1918),
 # link-local and IPv6 unique-local addresses. You can also list CIDRs, e.g. @('192.168.1.0/24').
 $ALLOWED_NETWORKS = @('private')
+# Serve HTTPS with a self-signed certificate. Set to $false only on a network you fully trust.
+$HTTPS = $true
+
+# ---- Sections in the menu ----
+# Set a section to $false to remove it from the menu and switch off everything behind it.
+$FEATURES = @{
+    dashboard = $true   # Dashboard: CPU, memory and GPU graphs, disks, system information
+    files     = $true   # Files: browse, upload, download, rename, move, delete
+    editor    = $true   # Files: open text files in the editor (needs files)
+    processes = $true   # Processes: list, end and start programs
+    terminal  = $true   # Terminal: PowerShell in the browser (also needed to start programs)
+    services  = $true   # Services: start, stop and restart Windows services
+    logs      = $true   # Logs: read the Windows event logs
+    users     = $true   # Users: accounts and groups
+    updates   = $true   # Updates: see and install Windows updates
+    power     = $true   # Power: restart and shut down this computer
+}
+
+# ---- Refresh ----
+# How often the dashboard graphs get new figures, in seconds (1 to 60).
+$DASHBOARD_REFRESH_SECONDS = 2
+# How often the Processes list refreshes by itself, in seconds (1 to 60).
+$PROCESSES_REFRESH_SECONDS = 3
+
+# ---- Files and terminal ----
+# Folder where the file browser starts and is confined to. '%SystemDrive%\' = the Windows drive
+# (normally C:\). Empty = your home folder.
+$FILE_ROOT = '%SystemDrive%\'
 # Shell for the terminal. Empty = powershell.exe.
 $SHELL = ''
-# Turn individual features off by setting them to $false.
-$FEATURES = @{
-    dashboard = $true
-    files     = $true
-    editor    = $true
-    processes = $true
-    terminal  = $true
-    services  = $true
-    logs      = $true
-    updates   = $true
-    power     = $true
-    users     = $true
-}
+# How many terminals may be open at once (1 to 64).
+$MAX_TERMINALS = 8
+
+# ---- Advanced ----
+# Also write the console log (start, refused connections, actions and who did them) to this file,
+# with date and time. It is only ever a regular file of this account, readable by it alone.
+# Empty = only the console. Example: '%USERPROFILE%\simpleadmin.log'.
+$LOG_FILE = ''
 # Where the generated certificate is kept. Empty = %LOCALAPPDATA%\SimpleAdmin.
 $STATE_DIR = ''
 # ---- end of settings ----

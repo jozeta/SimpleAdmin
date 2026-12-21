@@ -645,3 +645,98 @@ test("a real touch press and hold keeps the menu open after the finger lifts", a
   await expect(menu(page)).toBeVisible();
   await expect(menu(page).getByRole("menuitem", { name: "Rename" })).toBeVisible();
 });
+
+test("typing in the editor counts as activity, at most once a minute", async ({ page, server }) => {
+  await openFiles(page, server);
+  await rowOf(page, "docs").getByRole("button", { name: "Open folder docs" }).click();
+  await rowOf(page, "notes.txt").locator(".sa-file-name").click();
+  const text = page.locator("dialog.sa-editor").getByLabel("Contents of notes.txt");
+  await expect(text).toHaveValue("line one\nline two\n");
+  let keepalives = 0;
+  page.on("request", (r) => { if (r.url().endsWith("/api/keepalive") && r.method() === "POST") keepalives += 1; });
+  await text.press("End");
+  await text.type("typing for a while");
+  await page.waitForTimeout(500);
+  expect(keepalives).toBe(1);
+});
+
+test("when the session ends with unsaved changes the editor keeps them until Log in again", async ({ page, server }) => {
+  await page.clock.install();
+  await openFiles(page, server);
+  await rowOf(page, "docs").getByRole("button", { name: "Open folder docs" }).click();
+  await rowOf(page, "notes.txt").locator(".sa-file-name").click();
+  const editor = page.locator("dialog.sa-editor");
+  const text = editor.getByLabel("Contents of notes.txt");
+  await expect(text).toHaveValue("line one\nline two\n");
+  await text.press("End");
+  await text.type(" precious");
+  // The session ends: from now on every request is answered "not logged in".
+  await page.route("**/api/**", (route) => route.fulfill({ status: 401, contentType: "application/json", body: '{"error":"not_logged_in","message":"Log in first."}' }));
+  await editor.getByRole("button", { name: "Save" }).click();
+  await expect(editor.getByText("Your session ended. Copy your changes now")).toBeVisible();
+  await expect(text).toHaveValue(/precious/);
+  await expect(editor.getByText("within 10 minutes")).toBeVisible();
+  await expect(page.getByLabel("Password")).toHaveCount(0);
+  // Only the editor stays: the rest of SimpleAdmin is gone from the page behind it.
+  await expect(page.locator("nav a", { hasText: "Processes" })).toHaveCount(0);
+  await expect(page.locator(".sa-file-name")).toHaveCount(0);
+  await page.unroute("**/api/**");
+  await editor.getByRole("button", { name: "Log in again" }).click();
+  await expect(page.getByLabel("Password")).toBeVisible();
+});
+
+test("a held editor gives way to the login form after 10 minutes", async ({ page, server }) => {
+  await page.clock.install();
+  await openFiles(page, server);
+  await rowOf(page, "docs").getByRole("button", { name: "Open folder docs" }).click();
+  await rowOf(page, "notes.txt").locator(".sa-file-name").click();
+  const editor = page.locator("dialog.sa-editor");
+  const text = editor.getByLabel("Contents of notes.txt");
+  await expect(text).toHaveValue("line one\nline two\n");
+  await text.press("End");
+  await text.type(" more");
+  await page.route("**/api/**", (route) => route.fulfill({ status: 401, contentType: "application/json", body: '{"error":"not_logged_in","message":"Log in first."}' }));
+  await editor.getByRole("button", { name: "Save" }).click();
+  await expect(editor.getByText("Your session ended. Copy your changes now")).toBeVisible();
+  await page.unroute("**/api/**");
+  await page.clock.runFor(9 * 60_000);
+  await expect(editor).toBeVisible();
+  await page.clock.runFor(61_000);
+  await expect(page.getByLabel("Password")).toBeVisible();
+  await expect(editor).toHaveCount(0);
+});
+
+test("an editor closed without saving doesn't hold the page when the session later ends", async ({ page, server }) => {
+  await openFiles(page, server);
+  await rowOf(page, "docs").getByRole("button", { name: "Open folder docs" }).click();
+  await rowOf(page, "notes.txt").locator(".sa-file-name").click();
+  const editor = page.locator("dialog.sa-editor");
+  const text = editor.getByLabel("Contents of notes.txt");
+  await expect(text).toHaveValue("line one\nline two\n");
+  await text.press("End");
+  await text.type(" dropped");
+  await editor.getByRole("button", { name: "Close notes.txt" }).click();
+  await page.getByRole("button", { name: "Discard" }).click();
+  await expect(editor).toHaveCount(0);
+  await page.route("**/api/**", (route) => route.fulfill({ status: 401, contentType: "application/json", body: '{"error":"not_logged_in","message":"Log in first."}' }));
+  await page.getByRole("link", { name: "Processes" }).first().click();
+  await expect(page.getByLabel("Password")).toBeVisible();
+});
+
+test("closing a held editor goes on to the login form", async ({ page, server }) => {
+  await openFiles(page, server);
+  await rowOf(page, "docs").getByRole("button", { name: "Open folder docs" }).click();
+  await rowOf(page, "notes.txt").locator(".sa-file-name").click();
+  const editor = page.locator("dialog.sa-editor");
+  const text = editor.getByLabel("Contents of notes.txt");
+  await expect(text).toHaveValue("line one\nline two\n");
+  await text.press("End");
+  await text.type(" copied");
+  await page.route("**/api/**", (route) => route.fulfill({ status: 401, contentType: "application/json", body: '{"error":"not_logged_in","message":"Log in first."}' }));
+  await editor.getByRole("button", { name: "Save" }).click();
+  await expect(editor.getByText("Your session ended. Copy your changes now")).toBeVisible();
+  await page.unroute("**/api/**");
+  await editor.getByRole("button", { name: "Close notes.txt" }).click();
+  await page.getByRole("button", { name: "Discard" }).click();
+  await expect(page.getByLabel("Password")).toBeVisible();
+});

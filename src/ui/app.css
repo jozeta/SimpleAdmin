@@ -626,3 +626,8 @@ body { min-height: 100dvh; }
 }
 .sa-proc-tile-note[hidden], .sa-proc-meter[hidden], .sa-proc-ended[hidden] { display: none; }
 .sa-proc-ended { margin: 0 0 var(--lg-space-s); color: var(--lg-warn-text); font-weight: 600; }
+.sa-ed-ended { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lg-space-s) var(--lg-space-m); margin: 0 0 var(--lg-space-s);
+               padding: var(--lg-space-s) var(--lg-space-m); border-radius: var(--lg-radius-small); color: var(--lg-warn-text);
+               background: color-mix(in srgb, var(--lg-warn) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lg-warn) 26%, transparent); }
+.sa-ed-ended p { margin: 0; flex: 1 1 260px; }
+.sa-ed-ended .lg-btn { min-height: var(--lg-touch); }

@@ -5,10 +5,11 @@
 // the idle countdown, and when the socket closes without a logout it asks /api/session whether the
 // server is gone (stopped) or the session ended (back to login). With the dashboard turned off in
 // FEATURES there is no stream (the server refuses it); the countdown then runs from the last request.
-import { request, openStats, onActivity, ApiError } from "./api.js";
+import { request, openStats, onActivity, onSessionEnded, ApiError } from "./api.js";
 import { h, icon, state } from "./dom.js";
 import { mark } from "./graphics.js";
 import { startIdleWatch } from "./idle.js";
+import { holdForUnsaved } from "./editor.js";
 import { mountDashboard } from "./dashboard.js";
 import { mountUsers } from "./users.js";
 import { mountSecurity } from "./security.js";
@@ -17,7 +18,9 @@ import { mountProcesses } from "./processes.js";
 import { mountServices } from "./services.js";
 import { createTerminal } from "./terminal.js";
 
-export const HISTORY = 150;   // 5 minutes at one frame every 2 s
+// The graphs keep 5 minutes, whatever DASHBOARD_REFRESH_SECONDS is (150 frames at the default 2 s).
+const HISTORY_S = 300;
+const historyFrames = (sys) => Math.max(10, Math.ceil(HISTORY_S / ((sys && sys.refresh && sys.refresh.dashboard_s) || 2)));
 
 const SECTIONS = [
   { id: "dashboard", label: "Dashboard", icon: "overview", feature: "dashboard" },
@@ -46,6 +49,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   let ended = false;            // logged out, stopped or session gone: ignore late socket events
   let tries = 0;
   let reconnectTimer = null;
+  let sessionEstimate = null;   // {value, at}: this browser's login, like idleEstimate
   let idleEstimate = null;      // {value, at}: seconds left at a moment (performance.now())
   let view = null;              // the mounted section: {destroy()}
   let terminal = null;          // the Terminal, kept while the page is open so its shell lives on
@@ -72,6 +76,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     }
     // Loading /api/system was activity: start the estimate here, frames refine it.
     if (system.idle_timeout_s > 0) idleEstimate = { value: system.idle_timeout_s, at: performance.now() };
+    if (system.session_timeout_s > 0) sessionEstimate = { value: system.session_timeout_s, at: performance.now() };
     build();
     if (dashboardOn()) connect();
     idle = startIdleWatch(idleRemaining, keepRunning);
@@ -84,7 +89,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       await request("POST", "/api/keepalive");
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        end(() => onLoggedOut("Your session ended. Log in again to continue."));
+        sessionGone();
         return;
       }
       throw err;
@@ -92,17 +97,54 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   }
 
   // ---- the idle estimate --------------------------------------------------------------------
+  const left = (e) => (!e || e.value === null || e.value === undefined ? null : e.value - (performance.now() - e.at) / 1000);
+  // Whichever runs out first: the server (IDLE_TIMEOUT_MINUTES) or this browser's login.
   function idleRemaining() {
-    if (!idleEstimate || idleEstimate.value === null || idleEstimate.value === undefined) return null;
-    return idleEstimate.value - (performance.now() - idleEstimate.at) / 1000;
+    const server = left(idleEstimate);
+    const mine = left(sessionEstimate);
+    if (mine !== null && (server === null || mine < server)) return { s: mine, session: true };
+    return server;
   }
   onActivity(() => {
     // Every authenticated request restarts the server's idle timer.
     if (system && system.idle_timeout_s > 0) idleEstimate = { value: system.idle_timeout_s, at: performance.now() };
+    if (system && system.session_timeout_s > 0) sessionEstimate = { value: system.session_timeout_s, at: performance.now() };
+  });
+  // The login has ended: to the login form, unless an editor holds unsaved changes, which then
+  // stays open with "Log in again" so they can be copied first. Only the editor stays: the rest of
+  // SimpleAdmin leaves the page at once, and after HOLD_MS the login form comes anyway, so an
+  // unattended browser doesn't keep showing this computer.
+  const HOLD_MS = 10 * 60_000;
+  let holding = false;
+  function sessionGone() {
+    if (ended || holding) return undefined;
+    const go = () => end(() => onLoggedOut("Your session ended. Log in again to continue."));
+    if (holdForUnsaved(go)) {
+      holding = true;
+      clearTimeout(reconnectTimer);
+      if (stream) stream.close();
+      stream = null;
+      if (idle) idle.stop();
+      if (terminal) terminal.destroy();
+      terminal = null;
+      window.removeEventListener("hashchange", route);
+      root.replaceChildren(h("main", { class: "sa-boot", attrs: { id: "main" } }, [
+        state({ kind: "empty", title: "Your session ended", text: "Copy your unsaved changes from the editor, then log in again." }),
+      ]));
+      setTimeout(go, HOLD_MS);
+      return undefined;
+    }
+    return go();
+  }
+  // Any request answered "not logged in" (the session timed out) goes back to the login form.
+  onSessionEnded(() => {
+    // Before the shell is built (system not loaded yet), load() itself shows the login form.
+    if (!ended && system) sessionGone();
   });
 
   // ---- the stats stream ---------------------------------------------------------------------
   function connect() {
+    if (ended || holding) return;
     clearTimeout(reconnectTimer);
     if (stream) stream.close();
     stream = openStats(onFrame, onStreamClosed);
@@ -115,22 +157,25 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       for (const fn of listeners) fn({ type: "recovered" });
     }
     if ("idle_remaining_s" in frame) idleEstimate = { value: frame.idle_remaining_s, at: performance.now() };
+    if ("session_remaining_s" in frame) sessionEstimate = { value: frame.session_remaining_s, at: performance.now() };
     frames.push(frame);
-    if (frames.length > HISTORY) frames.splice(0, frames.length - HISTORY);
+    const keep = historyFrames(system);
+    if (frames.length > keep) frames.splice(0, frames.length - keep);
     for (const fn of listeners) fn({ type: "frame", frame });
   }
 
   async function onStreamClosed() {
     stream = null;
-    if (ended) return;
+    if (ended || holding) return;
     let session;
     try {
       session = await request("GET", "/api/session");
     } catch {
-      return end(onStopped);           // nobody answers: the server has stopped
+      // nobody answers: the server has stopped (but a held editor keeps its text until it's done)
+      return ended || holding ? undefined : end(onStopped);
     }
-    if (ended) return undefined;
-    if (!session || !session.authenticated) return end(() => onLoggedOut("Your session ended. Log in again to continue."));
+    if (ended || holding) return undefined;
+    if (!session || !session.authenticated) return sessionGone();
     tries += 1;
     if (tries <= RECONNECT_TRIES) {
       reconnectTimer = setTimeout(connect, 1000 * tries);
@@ -318,7 +363,10 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     } else if (sec.id === "services") {
       view = mountServices(page);
     } else if (sec.id === "processes") {
-      view = mountProcesses(page, { canStart: !(system && system.features && system.features.terminal === false) });
+      view = mountProcesses(page, {
+        canStart: !(system && system.features && system.features.terminal === false),
+        refreshMs: ((system && system.refresh && system.refresh.processes_s) || 3) * 1000,
+      });
     } else if (sec.id === "terminal") {
       if (!terminal) terminal = createTerminal();
       terminal.attach(page);

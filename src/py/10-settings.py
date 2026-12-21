@@ -1,9 +1,10 @@
 # Settings: reads the config block globals and validates them.
 import ipaddress
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 DEFAULT_STATE_DIR = "~/.simpleadmin"
 
@@ -41,6 +42,11 @@ class Settings:
     features: Dict[str, bool]
     state_dir: Path
     extra_hosts: Tuple[str, ...] = ()
+    session_timeout_s: float = 1800.0
+    dashboard_refresh_s: float = 2.0
+    processes_refresh_s: float = 3.0
+    max_terminals: int = 8
+    log_file: Optional[Path] = None
 
 
 _LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
@@ -74,6 +80,18 @@ def _need(ns, name, types, label):
     return value
 
 
+def _optional(ns, name, default, types, label, low=None, high=None):
+    """A setting newer than some config files: the default when the line is missing."""
+    if name not in ns:
+        return default
+    value = _need(ns, name, types, label)
+    number = isinstance(value, (int, float))
+    if number and (not math.isfinite(value) or (low is not None and value < low) or (
+            high is not None and value > high)):
+        raise SettingsError("%s must be %s" % (name, label))
+    return value
+
+
 def load_settings(ns):
     password = _need(ns, "PASSWORD", (str,), "text")
     port = _need(ns, "PORT", (int,), "a whole number")
@@ -83,8 +101,8 @@ def load_settings(ns):
     https = _need(ns, "HTTPS", (bool,), "true or false")
     file_root = _need(ns, "FILE_ROOT", (str,), "text")
     idle = _need(ns, "IDLE_TIMEOUT_MINUTES", (int, float), "a number")
-    if idle < 0:
-        raise SettingsError("IDLE_TIMEOUT_MINUTES must not be negative")
+    if idle < 0 or not math.isfinite(idle):
+        raise SettingsError("IDLE_TIMEOUT_MINUTES must be a number of minutes, 0 or more")
     nets_in = _need(ns, "ALLOWED_NETWORKS", (list, tuple), "a list of CIDR strings")
     shell = _need(ns, "SHELL", (str,), "text")
     feats_in = _need(ns, "FEATURES", (dict,), "a dictionary")
@@ -121,6 +139,16 @@ def load_settings(ns):
             raise SettingsError("FEATURES[%r] must be true or false" % name)
         features[name] = value
 
+    session = _optional(ns, "SESSION_TIMEOUT_MINUTES", 30, (int, float),
+                        "a number of minutes from 0 to 10080 (a week)", low=0, high=10080)
+    dash = _optional(ns, "DASHBOARD_REFRESH_SECONDS", 2, (int, float),
+                     "a number of seconds from 1 to 60", low=1, high=60)
+    procs = _optional(ns, "PROCESSES_REFRESH_SECONDS", 3, (int, float),
+                      "a number of seconds from 1 to 60", low=1, high=60)
+    terminals = _optional(ns, "MAX_TERMINALS", 8, (int,), "a whole number from 1 to 64",
+                          low=1, high=64)
+    log_file = _optional(ns, "LOG_FILE", "", (str,), "text (a file path, or empty)")
+
     return Settings(
         password=password, port=port, bind=bind, https=https,
         file_root=Path(file_root or "~").expanduser(),
@@ -128,4 +156,7 @@ def load_settings(ns):
         allowed_networks=networks, shell=shell, features=features,
         state_dir=Path(state_dir or DEFAULT_STATE_DIR).expanduser(),
         extra_hosts=tuple(extra_hosts),
+        session_timeout_s=float(session) * 60, dashboard_refresh_s=float(dash),
+        processes_refresh_s=float(procs), max_terminals=terminals,
+        log_file=Path(log_file).expanduser() if log_file else None,
     )

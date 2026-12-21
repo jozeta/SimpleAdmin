@@ -10,7 +10,7 @@ import { ApiError, processesApi } from "./api.js";
 import { bytes, h, icon, state } from "./dom.js";
 import { NEEDS_ADMIN } from "./rights.js";
 
-export const REFRESH_MS = 3000;
+export const REFRESH_MS = 3000;  // PROCESSES_REFRESH_SECONDS' default; the server says the real one
 const toast = (title, opts) => LadaGlass.toast(title, opts);
 let counter = 0;
 const uid = (prefix) => `${prefix}-${++counter}`;
@@ -36,7 +36,7 @@ const SORTS = [
   { value: "user", label: "User, A to Z", desc: false },
 ];
 
-export function mountProcesses(page, { canStart = true } = {}) {
+export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS } = {}) {
   let data = null;
   let query = "";
   let sort = { key: "cpu_pct", desc: true };
@@ -120,7 +120,7 @@ export function mountProcesses(page, { canStart = true } = {}) {
   }
   function schedule() {
     clearTimeout(timer);
-    if (!paused && !destroyed && document.visibilityState === "visible") timer = setTimeout(() => load({ quiet: true, auto: true }), REFRESH_MS);
+    if (!paused && !destroyed && document.visibilityState === "visible") timer = setTimeout(() => load({ quiet: true, auto: true }), refreshMs);
   }
   const onVisible = () => {
     if (document.visibilityState === "visible" && !paused) load({ quiet: true, auto: true });

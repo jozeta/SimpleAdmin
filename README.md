@@ -107,19 +107,28 @@ fingerprint. Stop it with Ctrl+C, with the Stop button in the UI, or let the idl
 
 ## Configuration
 
-All settings are at the top of the file, in a clearly marked block. Edit them in any text editor.
+All settings are at the top of the file, in a clearly marked block grouped into signing in,
+network, sections in the menu, refresh, files and terminal, and advanced. Edit them in any text
+editor and start SimpleAdmin again. A setting with a wrong value stops it at start with a message
+that names the setting. The Windows server reads the newer settings (session timeout, refresh,
+terminals, log file) once it is merged.
 
 | Setting | Default | What it does |
 |---|---|---|
 | `PASSWORD` | `""` (empty) | The login password, in plain text. You choose it; there are no rules. An empty password prints a warning. |
+| `SESSION_TIMEOUT_MINUTES` | `30` | Log a browser out after this long without activity; it must log in again. Activity is anything you do that reaches SimpleAdmin (opening sections, actions, saving, typing in the terminal or editor); graphs and lists that refresh by themselves don't count. Two minutes before, the page counts down with **Stay logged in**. `0` = stay logged in until the server stops; at most 10080 (a week) |
 | `PORT` | `8443` | The port to listen on (1–65535) |
 | `BIND` | `"0.0.0.0"` | The address to listen on |
 | `HTTPS` | `true` | Serve over HTTPS with a self-signed certificate made on first run. If it can't make one, it refuses to start rather than falling back to HTTP. |
 | `FILE_ROOT` | macOS/Linux: `/` (the whole disk); Windows: `%SystemDrive%\` (normally `C:\`) | Where the file browser starts; it can't go above this folder. `"~"` or empty = your home folder |
-| `IDLE_TIMEOUT_MINUTES` | `30` | Stop after this long with no activity; `0` means never |
+| `IDLE_TIMEOUT_MINUTES` | `30` | Stop the whole server after this long with no activity from anyone; `0` means never. Two minutes before, the page counts down with "Keep running" |
+| `DASHBOARD_REFRESH_SECONDS` | `2` | How often the dashboard graphs get new figures (1–60 s); the graphs always show the last 5 minutes |
+| `PROCESSES_REFRESH_SECONDS` | `3` | How often the Processes list refreshes by itself (1–60 s) |
+| `MAX_TERMINALS` | `8` | How many terminals may be open at once (1–64) |
+| `LOG_FILE` | `""` | Also write the console log (start, refused connections, actions and who did them) to this file, with date and time; empty = console only. Never written through a link, and kept readable by its owner only |
 | `ALLOWED_NETWORKS` | `["private"]` | Who may connect: `private` means this machine and private LAN addresses; or list CIDRs |
 | `SHELL` | `""` | The terminal's shell; empty means your login shell, or PowerShell on Windows |
-| `FEATURES` | all on | Turn off individual areas, such as the terminal, power, files, the editor, users and groups, or the security checks |
+| `FEATURES` | all on | One switch per menu section (`dashboard`, `files`, `editor`, `processes`, `terminal`, `services`, `logs`, `users`, `security`, `updates`, `power`). `False` removes the section from the menu and switches off everything behind it |
 | `EXTRA_HOSTS` | `[]` | Extra host names or IP addresses it answers to and puts in its certificate, such as a router DNS name (`server.home.arpa`) or a Tailscale name. Exact names only: no wildcards, ports or `https://`. List only names you control. macOS and Linux for now; Windows follows. |
 | `STATE_DIR` | `~/.simpleadmin` or `%LOCALAPPDATA%\SimpleAdmin` | Where the generated certificate is kept, and on Linux the expiry each locked account had before (`account-locks.json`) |
 
@@ -280,6 +289,10 @@ problem.
 5. **0.6 Updates and power**
 6. **0.7 Users and groups** (macOS and Linux built; Windows follows with the Windows server)
 7. **1.0** Polish, accessibility and security review, screenshots
+
+Possible later (not decided): **Remote screen**, the computer's desktop in the browser through the
+remote-desktop server it already has (VNC on macOS and Linux first, Windows Remote Desktop later).
+See `docs/superpowers/specs/2026-12-21-remote-screen-idea.md`.
 
 ## Screenshots
 

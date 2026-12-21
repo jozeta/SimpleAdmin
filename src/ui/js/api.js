@@ -19,6 +19,22 @@ export class ApiError extends Error {
   }
 }
 
+let sessionEndedListener = null;
+// fn() runs when any request is answered 401 not_logged_in: the session has ended.
+export function onSessionEnded(fn) {
+  sessionEndedListener = fn;
+}
+
+// Typing that sends no request (the editor) tells the server at most once a minute, so a long
+// edit keeps the login and the server alive.
+let lastTypingPing = 0;
+export function noteTyping() {
+  const now = Date.now();
+  if (now - lastTypingPing < 60_000) return;
+  lastTypingPing = now;
+  request("POST", "/api/keepalive").catch(() => {});
+}
+
 let activityListener = null;
 export function onActivity(fn) {
   activityListener = fn;
@@ -63,6 +79,7 @@ export async function request(method, path, body) {
   if (!res.ok) {
     const code = (data && typeof data.error === "string" && data.error) || `http_${res.status}`;
     const message = (data && typeof data.message === "string" && data.message) || `The server answered ${res.status}.`;
+    if (res.status === 401 && code === "not_logged_in" && sessionEndedListener) sessionEndedListener();
     throw new ApiError(code, message, res.status, data);
   }
   if (activityListener && !NOT_ACTIVITY.has(path) && !/[?&]auto=1(?:&|$)/.test(path)) activityListener();

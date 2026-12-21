@@ -24,6 +24,7 @@ import threading
 import time
 import unittest
 import urllib.parse
+from pathlib import Path
 
 from tests.contract import harness
 
@@ -1221,3 +1222,68 @@ class ServicesTests(ContractCase):
         self.assertEqual(client.get("/api/services").status, 403)
         resp = client.post("/api/services/action", {"id": "x", "action": "stop"})
         self.assertEqual((resp.status, resp.json()["error"]), (403, "feature_off"))
+
+
+class MoreSettingsContractTests(ContractCase):
+    """SESSION_TIMEOUT_MINUTES, DASHBOARD_REFRESH_SECONDS, PROCESSES_REFRESH_SECONDS, MAX_TERMINALS
+    and LOG_FILE, from the config block."""
+
+    def test_system_says_how_often_to_refresh(self):
+        _, client = self.logged_in(DASHBOARD_REFRESH_SECONDS=5, PROCESSES_REFRESH_SECONDS=1.5)
+        self.assertEqual(client.get("/api/system").json()["refresh"],
+                         {"dashboard_s": 5, "processes_s": 1.5})
+
+    def test_a_session_without_activity_ends(self):
+        _, client = self.logged_in(SESSION_TIMEOUT_MINUTES=0.05)  # 3 s
+        for _ in range(3):  # activity keeps it
+            time.sleep(1.5)
+            self.assertEqual(client.get("/api/system").status, 200)
+        time.sleep(4)
+        resp = client.get("/api/system")
+        self.assertEqual((resp.status, resp.json()["error"]), (401, "not_logged_in"))
+        self.assertFalse(client.get("/api/session").json()["authenticated"])
+
+    def test_the_dashboard_stream_ends_with_the_session(self):
+        running, client = self.logged_in(SESSION_TIMEOUT_MINUTES=0.05, DASHBOARD_REFRESH_SECONDS=1)
+        ws = running.ws("/ws/stats", client=client)
+        self.addCleanup(ws.close)
+        start = time.monotonic()
+        frames = 0
+        with self.assertRaises((ConnectionError, OSError, TimeoutError, AssertionError)):
+            # closed with 1008 once the session has ended
+            while time.monotonic() - start < 15:
+                ws.recv_text(3.0)
+                frames += 1
+        self.assertGreaterEqual(frames, 2)  # a frame a second meanwhile
+        self.assertLess(time.monotonic() - start, 10)
+
+
+@unittest.skipIf(KIND == "ps", "Windows terminal (ConPTY) follows the Windows server (CLAUDE.md)")
+class TerminalSettingsTests(ContractCase):
+    def test_max_terminals_and_the_log_file(self):
+        log = Path(tempfile.mkdtemp()) / "sa.log"
+        self.addCleanup(shutil.rmtree, log.parent, True)
+        running, client = self.logged_in(MAX_TERMINALS=1, LOG_FILE=str(log))
+        first = running.ws("/ws/terminal?cols=80&rows=24", client=client)
+        self.addCleanup(first.close)
+        self.assertEqual(first.status, 101)
+        second = running.ws("/ws/terminal?cols=80&rows=24", client=client)
+        self.addCleanup(second.close)
+        self.assertEqual(second.status, 503)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and "Terminal opened" not in (
+                log.read_text() if log.exists() else ""):
+            time.sleep(0.1)
+        self.assertRegex(log.read_text(), r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d Terminal opened")
+
+
+class SessionRemainingContractTests(ContractCase):
+    def test_system_and_stats_say_how_long_the_session_has(self):
+        running, client = self.logged_in(SESSION_TIMEOUT_MINUTES=10, DASHBOARD_REFRESH_SECONDS=1)
+        self.assertEqual(client.get("/api/system").json()["session_timeout_s"], 600)
+        ws = running.ws("/ws/stats", client=client)
+        self.addCleanup(ws.close)
+        left = json.loads(ws.recv_text(5.0))["session_remaining_s"]
+        self.assertTrue(590 <= left <= 600, left)
+        _, other = self.logged_in()  # the default, 30 minutes
+        self.assertEqual(other.get("/api/system").json()["session_timeout_s"], 30 * 60)

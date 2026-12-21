@@ -10,6 +10,7 @@ import select
 import signal
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import threading
@@ -38,7 +39,6 @@ MAX_TEXT_JSON_BODY = 6 * MAX_TEXT_BYTES + 64 * 1024
 TEXT_BODY_DEADLINE_S = 60.0
 UPLOAD_STALL_S = 30.0  # an upload that sends nothing for this long is cut off
 _FAILED = object()     # a files call that has already answered with an error
-WS_PUSH_INTERVAL_S = 2.0
 WS_POLL_S = 0.25
 WS_SEND_TIMEOUT_S = 2.0
 JSON_TYPE = "application/json; charset=utf-8"
@@ -64,10 +64,54 @@ USERS_NOT_SUPPORTED_TEXT = "Managing users is not supported on this system."
 _print_lock = threading.Lock()
 
 
+_log_file = None
+
+
+def set_log_file(path):
+    """Also write every console line to this file (LOG_FILE), or stop with None."""
+    global _log_file
+    with _print_lock:
+        _log_file = path
+
+
 def say(line):
-    """One console line; safe from any thread."""
+    """One console line, and the same line with the date and time in LOG_FILE if set; safe from
+    any thread. A log file that can't be written is reported once and then left alone."""
+    global _log_file
     with _print_lock:
         print(line, flush=True)
+        if _log_file is None:
+            return
+        # Written under the lock, so a slow disk holds up other log lines for that moment. Never
+        # through a link (a planted /tmp link can't send root's log into a system file), only into
+        # a regular file of our own, which is kept readable by its owner only.
+        try:
+            # O_NONBLOCK: a FIFO planted at the path fails at once instead of waiting for a
+            # reader while this lock is held (regular files ignore the flag).
+            fd = os.open(str(_log_file), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK
+                         | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            try:
+                st = os.fstat(fd)
+                # One link only: a hard link planted in a shared folder would name a system file.
+                if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+                        or st.st_nlink != 1):
+                    raise OSError(errno.EPERM, "not a regular file of this account with one name")
+                if st.st_mode & 0o077:
+                    os.fchmod(fd, 0o600)
+            except OSError:
+                os.close(fd)
+                raise
+            with os.fdopen(fd, "a", encoding="utf-8") as f:
+                f.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), line))
+        except OSError as exc:
+            print("LOG_FILE %s can't be written (%s): writing to it stopped."
+                  % (_log_file, exc.strerror or exc), flush=True)
+            _log_file = None
+
+
+def _number(value):
+    """A whole float as an int in JSON (2, not 2.0)."""
+    return int(value) if float(value).is_integer() else value
 
 
 def _printable(text, limit=200):
@@ -544,6 +588,14 @@ class Handler(BaseHTTPRequestHandler):
                     return value
         return None
 
+    def _activity(self):
+        """User activity: keeps the server running (IDLE_TIMEOUT_MINUTES) and this browser's
+        session (SESSION_TIMEOUT_MINUTES)."""
+        self.server.idle.touch()
+        token = self._token()
+        if token:
+            self.server.sessions.touch(token)
+
     def _session(self):
         """The valid session token, or None. Looking it up is not activity: _route counts a
         request only once it has passed every check (docs/api.md, "Activity rule")."""
@@ -587,10 +639,12 @@ class Handler(BaseHTTPRequestHandler):
             parts.append("Secure")
         return ("Set-Cookie", "; ".join(parts))
 
-    def _stats(self):
+    def _stats(self, token=None):
         body = self.server.sample_stats()
         left = self.server.idle.remaining()
         body["idle_remaining_s"] = None if left is None else round(left, 1)
+        mine = self.server.sessions.remaining(token or self._token())
+        body["session_remaining_s"] = None if mine is None else round(mine, 1)
         return body
 
     # ---- routes
@@ -666,7 +720,7 @@ class Handler(BaseHTTPRequestHandler):
         # Only requests that pass every check count as activity, and not the Processes page's
         # own refresh (auto=1): an open page must not keep an idle server running.
         if not (path == "/api/processes" and self._query().get("auto") == "1"):
-            self.server.idle.touch()
+            self._activity()
         handler(token)
 
     def _users_gate(self, method, path):
@@ -735,6 +789,10 @@ class Handler(BaseHTTPRequestHandler):
         timeout = self.server.settings.idle_timeout_s
         body["version"] = __version__
         body["idle_timeout_s"] = int(timeout) if float(timeout).is_integer() else timeout
+        settings = self.server.settings
+        body["session_timeout_s"] = _number(settings.session_timeout_s)
+        body["refresh"] = {"dashboard_s": _number(settings.dashboard_refresh_s),
+                           "processes_s": _number(settings.processes_refresh_s)}
         self._json(200, body)
 
     def _api_stats(self, token):
@@ -810,7 +868,7 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 # A reader that takes UPLOAD_STALL_S over one chunk is cut off; progress counts
                 # as activity (see the upload).
-                self.server.idle.touch()
+                self._activity()
                 watchdog.disarm(key)
                 watchdog.arm(key, self.connection, UPLOAD_STALL_S)
                 try:
@@ -941,7 +999,7 @@ class Handler(BaseHTTPRequestHandler):
         src, to, name = self._move_or_copy_fields()
         # each file copied counts as activity, so a long copy isn't cut off by the idle timeout
         if self._files_call(self.server.files.copy, src, to, name,
-                            self.server.idle.touch) is not _FAILED:
+                            self._activity) is not _FAILED:
             self._respond(201)
 
     def _api_files_info(self, token):
@@ -965,7 +1023,7 @@ class Handler(BaseHTTPRequestHandler):
         def read(n):
             # A stall of UPLOAD_STALL_S cuts the connection; steady progress never does, and
             # counts as activity, so a long upload isn't stopped by the idle timeout.
-            self.server.idle.touch()
+            self._activity()
             watchdog.disarm(key)
             watchdog.arm(key, self.connection, UPLOAD_STALL_S)
             try:
@@ -1099,8 +1157,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             now = time.monotonic()
             if now >= next_push:
-                self._ws_send(sock, json.dumps(self._stats()).encode("utf-8"), WS_TEXT)
-                next_push = now + WS_PUSH_INTERVAL_S
+                self._ws_send(sock, json.dumps(self._stats(token)).encode("utf-8"), WS_TEXT)
+                next_push = now + self.server.settings.dashboard_refresh_s
             sock.settimeout(max(0.01, min(WS_POLL_S, next_push - time.monotonic())))
             try:
                 opcode, payload = read_frame(reader)
@@ -1132,7 +1190,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self.server.terminal_slot(+1):
             self._error(503, "busy", "%d terminals are open already: close one first."
-                        % TERMINAL_MAX)
+                        % self.server.settings.max_terminals)
             return
         client = _printable(self._client_ip())
         try:
@@ -1219,7 +1277,7 @@ class Handler(BaseHTTPRequestHandler):
                     # Typing is activity; output never is, nor the page terminal's own answers
                     # to queries in the output (they would let printed text keep the server up).
                     if not is_terminal_report(payload):
-                        self.server.idle.touch()
+                        self._activity()
                     try:
                         session.write(payload)
                     except OverflowError:
@@ -1288,7 +1346,7 @@ class Server(ThreadingHTTPServer):
         self.ips = list(ips)
         self.addresses = interface_addresses()  # for the reachability indicator only
         self.allowed_hosts = allowed_hosts(host_names, host_ips)
-        self.sessions = Sessions()
+        self.sessions = Sessions(timeout_s=settings.session_timeout_s)
         self.limiter = LoginLimiter()
         self.refusals = RefusalLog()
         self.watchdog = Watchdog()
@@ -1426,9 +1484,9 @@ class Server(ThreadingHTTPServer):
         say("Warning: connection error: %s: %s" % (type(exc).__name__, _printable(exc)))
 
     def terminal_slot(self, change):
-        """Take (+1) or give back (-1) one of the TERMINAL_MAX places; False when none is free."""
+        """Take (+1) or give back (-1) one of the MAX_TERMINALS places; False when none is free."""
         with self.ws_tracker:
-            if change > 0 and self._terminals >= TERMINAL_MAX:
+            if change > 0 and self._terminals >= self.settings.max_terminals:
                 return False
             self._terminals += change
             return True
@@ -1555,6 +1613,7 @@ def main(argv):
     try:
         try:
             settings = load_settings(globals())
+            set_log_file(settings.log_file)
             if settings.password == "":
                 say("Warning: PASSWORD is empty. Anyone on the allowed networks can log in.")
             hostname = socket.gethostname()
