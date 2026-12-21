@@ -6,6 +6,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 - README: screenshots of every section (Files and the editor, Processes, Terminal, Services, Logs, Security, Updates, Power), taken with made-up data.
 - Security policy: the threat model now covers the terminal, services, logs, the security checks, updates and power, with two new risks (what an update brings, an install that hangs).
+- Touch screens: text fields are 16 px, so iPhones no longer zoom the page in when one is tapped, and the menu links in the sidebar (an iPad in landscape) are full 44 px touch targets.
 - Fixed: in the editor the file's name lines up with "Saved" under it, and in Updates each checkbox sits level with its update's name.
 - Logs: **Follow** says "Starting to follow…" until the server has started following, and "since" counts from then, so the page no longer claims to follow entries written in that moment.
 - Updates step 2: install updates, all of a tool's or the ones you tick, behind a confirmation, with the tool's output shown as it comes. One install runs at a time on the server and keeps going if the page or browser is closed; the page picks it up again. Every tool but Homebrew needs root; pacman installs only all. Restart, shut down, **Stop SimpleAdmin** and the idle timeout wait for it, and a check runs by itself afterwards. New `POST /api/updates/install` and `GET /api/updates/job` (see docs/api.md, "Installing").

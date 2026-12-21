@@ -170,7 +170,7 @@ body { min-height: 100dvh; }
 }
 
 /* Narrow phones: 44 px icon buttons (named by aria-label), scrolling sideways inside the bar when the
-   sections don't all fit (nine of them need 396 px); only the active one shows its text. */
+   sections don't all fit (ten of them need 440 px; the cut-off tab at the edge shows there are more); only the active one shows its text. */
 @media (max-width: 479.98px) {
   .sa-tabbar { gap: 0; scroll-snap-type: none; padding-left: max(4px, env(safe-area-inset-left)); padding-right: max(4px, env(safe-area-inset-right)); }
   .sa-tab { flex: 1 1 44px; min-width: 44px; min-height: 48px; padding: 4px 2px; }
@@ -435,6 +435,12 @@ body { min-height: 100dvh; }
 .sa-row-menu [role="menuitem"] > .sa-i { flex: none; color: var(--lg-muted); }
 .sa-row-menu [role="menuitem"][data-danger] > .sa-i { color: var(--lg-bad-text); }
 @media (pointer: coarse) { .sa-row-menu [role="menuitem"] { min-height: var(--lg-touch); } }
+/* Touch screens: fields at 16 px, below which iPhones zoom the page in on focus; menu links a full
+   touch target (an iPad in landscape gets the sidebar). The editor keeps its own size. */
+@media (pointer: coarse) {
+  .lg-input, .lg-select, .lg-search > input, .sa-login-input { font-size: 16px; }
+  .sa-nav-link { min-height: var(--lg-touch); }
+}
 .sa-pick-list { list-style: none; margin: 0; padding: 0; max-height: min(50vh, 360px); overflow: auto; }
 .sa-pick-folder { display: flex; align-items: center; gap: var(--lg-space-s); width: 100%; min-height: var(--lg-touch); padding: 0 var(--lg-space-s);
                   font: inherit; color: var(--lg-text); background: none; border: 0; border-radius: var(--lg-radius-control); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
