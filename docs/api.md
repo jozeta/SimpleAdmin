@@ -525,6 +525,6 @@ With `LOG_FILE` set, every console line (start, connections refused by the netwo
 actions and who asked for them) is also appended to that file with the local date and time in 24-hour form (`2026-12-21 09:41:07
 Service nginx.service stopped (from 192.168.0.12)`). The file is created readable by its owner
 only, and an existing one is made so. It is never opened through a symbolic link and must be a
-regular file owned by the account SimpleAdmin runs as, so a link planted in a shared folder such as
+regular file with a single name (no hard links) owned by the account SimpleAdmin runs as, so a link planted in a shared folder such as
 `/tmp` can't send the log elsewhere. If it can't be written, the console says so once and writing
 to it stops.

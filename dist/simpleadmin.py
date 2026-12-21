@@ -21070,8 +21070,10 @@ def say(line):
                          | getattr(os, "O_NOFOLLOW", 0), 0o600)
             try:
                 st = os.fstat(fd)
-                if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
-                    raise OSError(errno.EPERM, "not a regular file of this account")
+                # One link only: a hard link planted in a shared folder would name a system file.
+                if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+                        or st.st_nlink != 1):
+                    raise OSError(errno.EPERM, "not a regular file of this account with one name")
                 if st.st_mode & 0o077:
                     os.fchmod(fd, 0o600)
             except OSError:

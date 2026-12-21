@@ -242,3 +242,26 @@ class LogFileSafetyTests(unittest.TestCase):
                 sa.set_log_file(None)
             self.assertEqual(os.stat(plain).st_mode & 0o777, 0o600)
             self.assertIn("three", plain.read_text())
+
+
+class LogFileHardlinkTests(unittest.TestCase):
+    def test_a_hard_link_to_another_file_is_refused(self):
+        import contextlib
+        import io
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            precious = sa.Path(d) / "precious"
+            precious.write_text("keep\n")
+            os.chmod(precious, 0o644)
+            planted = sa.Path(d) / "sa.log"
+            os.link(precious, planted)
+            sa.set_log_file(planted)
+            try:
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    sa.say("x")
+            finally:
+                sa.set_log_file(None)
+            self.assertEqual(precious.read_text(), "keep\n")
+            self.assertEqual(os.stat(precious).st_mode & 0o777, 0o644)  # mode untouched
+            self.assertIn("can't be written", out.getvalue())
