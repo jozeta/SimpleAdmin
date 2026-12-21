@@ -26,8 +26,8 @@ SA_SERVER=ps python3 -m unittest tests.contract.test_api -v   # needs PowerShell
 - **Features:** an endpoint that belongs to a feature turned off in `FEATURES` gives
   `403 {"error": "feature_off", ...}` (after the session and `Origin` checks), and a WebSocket
   handshake to it is refused with `403` before the upgrade. In this version `GET /api/stats` and
-  `WS /ws/stats` belong to `dashboard`, and `/api/users` and everything under `/api/users/` belong
-  to `users`.
+  `WS /ws/stats` belong to `dashboard`, `WS /ws/terminal` to `terminal`, and `/api/users` and
+  everything under `/api/users/` belong to `users`.
 
 ## Allowed hosts
 
@@ -108,6 +108,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/processes/end` `{pid, start, force}` | session + origin + header; `processes` on | `204`; `400 protected`; `404 not_found`; `409 changed`; `403 not_elevated` / `permission_denied` |
 | `POST /api/processes/start` `{command}` | session + origin + header; `processes` and `terminal` on | `201 {pid}`; `400 bad_command`; `404 not_found`; `403 permission_denied` |
 | `GET /api/security` | session; `security` on | `{checks:[{id, title, state, detail, how}], checked_at}` (see "Security checks") |
+| `WS /ws/terminal?cols=C&rows=R` | session + `Origin` at the handshake; `terminal` on | The account's shell in a pseudo-terminal (see "Terminal"); `400 bad_request` for a size outside 1–1000, `503 busy` when 8 are open, `500 no_shell` if the shell can't start |
 | `WS /ws/stats` | session + `Origin` at the handshake; `dashboard` on | A stats object (as `/api/stats`) every 2 s; closed with code 1008 within 1 s of the session ending (logout) |
 
 `gpu_pct` is the busiest GPU's busy percentage (0–100), or `null` when this machine's GPU usage
@@ -367,6 +368,26 @@ home folder as SimpleAdmin's account, in a new session, with no input and its ou
 `GET /api/processes?auto=1` is the page's own refresh: it doesn't count as activity for the idle
 timeout, so an open Processes page doesn't keep an idle server running.
 
+## Terminal
+
+Implemented by the Python server (macOS and Linux); the Windows server gets it with ConPTY (contract
+tests skip for `ps` until then). `WS /ws/terminal` starts `SHELL` from the settings, or the
+account's login shell (`/bin/sh` if it has none), as a login shell in a new pseudo-terminal of
+`cols` × `rows` (default 80 × 24), in the home folder, with `TERM=xterm-256color`,
+`COLORTERM=truecolor` and a UTF-8 locale.
+
+- Client → server: **binary** frames are input bytes (each one is activity for the idle timeout);
+  **text** frames are JSON control messages. `{"type": "resize", "cols": C, "rows": R}` (whole
+  numbers 1–1000) resizes the terminal; a `type` this version doesn't know is ignored; anything
+  malformed closes the socket with 1003. Input the shell doesn't read waits, up to 1 MiB (then
+  1009).
+- Server → client: **binary** frames are output bytes (never activity); when the shell exits, a text
+  frame `{"type": "exit", "code": N}` (its exit status, or minus the signal that ended it), then
+  close 1000.
+- Logout closes the socket with 1008 within a second, stopping the server with 1001. Closing the
+  socket ends the shell: SIGHUP to it and to the program in the foreground, SIGKILL after 2 s.
+- At most 8 terminals are open at once (`503 busy` before the upgrade).
+
 ## Security checks
 
 Read-only. `state` is `ok`, `attention` or `unknown` (a tool is missing, needs root, or gave output
@@ -434,4 +455,5 @@ from the moment the server starts listening if there has been none. When it runs
 stops, printing `SimpleAdmin stopped.`. `idle_remaining_s` in `/api/stats` is the time left, or
 `null` when the timeout is 0. Reading `/api/stats` is itself activity and resets the timer;
 polling `GET /api/session`, `GET /api/processes?auto=1`, loading the page or assets, and
-`WS /ws/stats` pushes do not.
+`WS /ws/stats` pushes do not. In `WS /ws/terminal`, input from the page is activity and output from
+the shell isn't, so a running `top` doesn't keep an idle server running but typing does.

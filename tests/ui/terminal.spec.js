@@ -1,0 +1,86 @@
+// Browser tests for the Terminal section, against the real server and a real shell.
+import { test, expect, login } from "./fixtures.js";
+
+async function openTerminal(page, server) {
+  await login(page, server);
+  await page.getByRole("link", { name: "Terminal" }).first().click();
+  await expect(page.getByRole("heading", { name: "Terminal", level: 1 })).toBeVisible();
+  await expect(page.locator(".sa-term-status")).toHaveText(/^Connected/, { timeout: 10000 });
+}
+
+const screen = (page) => page.locator(".sa-term-host .xterm-rows");
+
+async function run(page, line) {
+  await page.locator(".sa-term-host").click();
+  await page.keyboard.type(line);
+  await page.keyboard.press("Enter");
+}
+
+test("runs a shell, with true colour and no CSP violations", async ({ page, server, cspErrors }) => {
+  await openTerminal(page, server);
+  await run(page, "echo T$((40+2))");
+  await expect(screen(page)).toContainText("T42");
+  await run(page, "printf '\\033[38;2;200;30;30mRE''D\\033[0m\\n'");
+  const red = screen(page).locator("span", { hasText: /^RED$/ });
+  await expect(red).toHaveCount(1);
+  // The true colour arrives as a style the CSP allows (the vendored xterm is patched for it).
+  expect(await red.evaluate((el) => el.style.color)).not.toBe("");
+  expect(cspErrors).toEqual([]);
+});
+
+test("keeps the shell while another section is open", async ({ page, server }) => {
+  await openTerminal(page, server);
+  await run(page, "SA_MARK=keep$((100+23))");
+  await page.getByRole("link", { name: "Files" }).first().click();
+  await expect(page.getByRole("heading", { name: "Files", level: 1 })).toBeVisible();
+  await page.getByRole("link", { name: "Terminal" }).first().click();
+  await expect(page.locator(".sa-term-status")).toHaveText(/^Connected/);
+  await run(page, "echo $SA_MARK-ok");
+  await expect(screen(page)).toContainText("keep123-ok");
+});
+
+test("says when the shell ends and starts a new one", async ({ page, server }) => {
+  await openTerminal(page, server);
+  await run(page, "exit 5");
+  await expect(page.locator(".sa-term-status")).toHaveText("The shell ended (exit code 5).");
+  await page.getByRole("button", { name: "Start a new shell" }).click();
+  await expect(page.locator(".sa-term-status")).toHaveText(/^Connected/);
+  await expect(page.getByRole("button", { name: "Start a new shell" })).toBeHidden();
+  await run(page, "echo again$((1+1))");
+  await expect(screen(page)).toContainText("again2");
+});
+
+test("follows the size of the page", async ({ page, server }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openTerminal(page, server);
+  await run(page, "echo C$(tput cols)C");
+  await expect(screen(page)).toContainText(/C\d+C/);
+  const wide = Number((await screen(page).textContent()).match(/C(\d+)C/)[1]);
+  await page.setViewportSize({ width: 900, height: 800 });
+  await page.waitForTimeout(400);
+  await run(page, "clear; echo D$(tput cols)D");
+  await expect(screen(page)).toContainText(/D\d+D/);
+  const narrow = Number((await screen(page).textContent()).match(/D(\d+)D/)[1]);
+  expect(narrow).toBeLessThan(wide);
+  await expect(page.locator(".sa-term-keys")).toBeHidden();  // the phone keys are for phones
+});
+
+test("on a phone: fits, and the extra keys work", async ({ page, server }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await openTerminal(page, server);
+  const keys = page.locator(".sa-term-keys");
+  await expect(keys).toBeVisible();
+  for (const box of await keys.getByRole("button").evaluateAll((els) => els.map((e) => e.getBoundingClientRect()))) {
+    expect(box.height).toBeGreaterThanOrEqual(43.9);
+    expect(box.width).toBeGreaterThanOrEqual(43.9);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await run(page, "sleep 600");
+  const ctrl = keys.getByRole("button", { name: "Control (for the next key)" });
+  await ctrl.click();
+  await expect(ctrl).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.type("c");
+  await expect(ctrl).toHaveAttribute("aria-pressed", "false");
+  await run(page, "echo after$((2+3))");
+  await expect(screen(page)).toContainText("after5");
+});

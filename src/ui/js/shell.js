@@ -14,6 +14,7 @@ import { mountUsers } from "./users.js";
 import { mountSecurity } from "./security.js";
 import { mountFiles } from "./files.js";
 import { mountProcesses } from "./processes.js";
+import { createTerminal } from "./terminal.js";
 
 export const HISTORY = 150;   // 5 minutes at one frame every 2 s
 
@@ -46,6 +47,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   let reconnectTimer = null;
   let idleEstimate = null;      // {value, at}: seconds left at a moment (performance.now())
   let view = null;              // the mounted section: {destroy()}
+  let terminal = null;          // the Terminal, kept while the page is open so its shell lives on
   const frames = [];
   const listeners = new Set();
   const streamState = { error: false };
@@ -161,6 +163,8 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     stream = null;
     if (idle) idle.stop();
     if (view) view.destroy();
+    if (terminal) terminal.destroy();
+    terminal = null;
     onActivity(null);
     window.removeEventListener("hashchange", route);
     return next();
@@ -312,6 +316,11 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       view = mountSecurity(page);
     } else if (sec.id === "processes") {
       view = mountProcesses(page, { canStart: !(system && system.features && system.features.terminal === false) });
+    } else if (sec.id === "terminal") {
+      if (!terminal) terminal = createTerminal();
+      terminal.attach(page);
+      const shown = terminal;
+      view = { destroy: () => shown.detach() };
     } else {
       page.append(
         h("header", { class: "sa-page-head" }, [h("h1", { class: "sa-page-title", text: sec.label })]),

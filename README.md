@@ -129,6 +129,13 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
   elevated and explains when an action needs it.
 - **Reach it through the Windows firewall:** run it as administrator. It then adds a temporary
   firewall rule for its port and removes it when it stops.
+- **Use the terminal:** open **Terminal** for your login shell (or `SHELL` from the settings), in
+  your home folder, as the account SimpleAdmin runs as. Colours, `top`, `vim` and `less` work, and
+  it follows the size of the window. The shell keeps running while you look at other sections; it
+  ends when you reload or close the page, log out or stop SimpleAdmin. Copy with the selection
+  (Cmd+C, or Ctrl+Shift+C on Windows and Linux), paste as usual. On a phone, a row under the
+  terminal has Esc, Tab, Ctrl (tap it, then a key: Ctrl, then C stops a program) and the arrows.
+  Typing counts as activity for the idle timeout; output doesn't.
 - **See and end processes:** open **Processes**. The busiest processes come first; click a column
   heading to sort by it (again to reverse), and type in the search field to find a process by
   name, command line, user or PID. The list refreshes every 3 seconds; **Pause** holds it still.
@@ -292,4 +299,5 @@ The two single files are built from shared sources: `src/ui/` (the web app), `sr
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The terminal uses [xterm.js](https://xtermjs.org) 6.0.0 and its fit
+add-on (MIT, `vendor/xterm-6.0.0/LICENSE`), embedded in the file and served by SimpleAdmin itself.

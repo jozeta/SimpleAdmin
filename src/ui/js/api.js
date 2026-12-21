@@ -5,6 +5,7 @@
 //     ApiError("network", ..., 0). 204 resolves to null.
 //   openStats(onMessage, onClose) -> {close()}: the /ws/stats stream; onMessage gets each parsed
 //     stats object, onClose(event) runs once when the socket ends for any reason other than close().
+//   noteActivity(): the same for activity that isn't a request (keystrokes in the terminal).
 //   onActivity(fn): fn() runs after every successful authenticated HTTP request, because each one
 //     resets the server's idle timer (WebSocket traffic does not).
 
@@ -21,6 +22,11 @@ export class ApiError extends Error {
 let activityListener = null;
 export function onActivity(fn) {
   activityListener = fn;
+}
+
+// Activity that isn't an HTTP request: typing in the terminal (the server counts it too).
+export function noteActivity() {
+  if (activityListener) activityListener();
 }
 
 // Paths that don't count as activity: the session probe needs no login.

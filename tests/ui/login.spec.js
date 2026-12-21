@@ -20,6 +20,8 @@ test("no console CSP violations", async ({ page, server, cspErrors }) => {
   await page.getByRole("link", { name: "Processes" }).first().click();
   await expect(page.locator(".sa-proc").first()).toBeVisible();
   await page.getByRole("link", { name: "Terminal" }).first().click();
+  await expect(page.locator(".sa-term-status")).toHaveText(/^Connected/, { timeout: 10000 });
+  await page.getByRole("link", { name: "Services" }).first().click();
   await expect(page.getByText("Coming in a later version")).toBeVisible();
   await page.getByRole("link", { name: "Dashboard" }).first().click();
   await page.waitForTimeout(2500);
