@@ -278,7 +278,9 @@ test("the colouring returns the text exactly, for every language", async ({ page
   }
   expect(result.none).toBeNull();
   expect(result.shebang).toBe("python");
-  expect(result.slow).toBeLessThan(300);
+  // A guard against runaway regular expressions, which would take seconds to minutes on these
+  // 200 000-character inputs; the margin is for a machine busy with the whole suite.
+  expect(result.slow).toBeLessThan(2000);
   expect(result.lookbehind).toBe(false);  // Safari before 16.4 would fail to load the app
 });
 

@@ -32,8 +32,11 @@ test("lists processes, sorted by CPU, and sorts and searches", async ({ page, se
   await expect(page.locator("th.sa-proc-pid")).toHaveAttribute("aria-sort", "ascending");
   const pids = await page.locator("td.sa-proc-pid").evaluateAll((els) => els.map((e) => Number(e.textContent)));
   expect(pids).toEqual([...pids].sort((a, b) => a - b));
-  await search(page).fill(String(pids[pids.length - 1]));
-  await expect(page.locator(".sa-proc")).toHaveCount(1);
+  // a process that lives as long as the test: the newest one in the list is often a tool that
+  // has ended by the next refresh
+  expect(pids).toContain(server.harness_pid);
+  await search(page).fill(String(server.harness_pid));
+  await expect(page.locator(".sa-proc").filter({ hasText: String(server.harness_pid) })).toHaveCount(1);
   await expect(page.locator(".sa-proc-count")).toContainText("1 shown");
   await search(page).fill("no-such-process-anywhere");
   await expect(page.getByText("No process matches")).toBeVisible();

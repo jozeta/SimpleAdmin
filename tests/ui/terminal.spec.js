@@ -75,7 +75,11 @@ test("on a phone: fits, and the extra keys work", async ({ page, server }) => {
     expect(box.width).toBeGreaterThanOrEqual(43.9);
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
-  await run(page, "sleep 600");
+  // Ctrl+C only once the command runs: one that arrives while the shell is still starting it
+  // goes to the shell (which ignores it), and the sleep would then run its full 10 minutes.
+  // The marker is printed by the process that then becomes the sleep, which a Ctrl+C ends.
+  await run(page, "sh -c 'echo napping$((2+2)); exec sleep 600'");
+  await expect(screen(page)).toContainText("napping4");
   const ctrl = keys.getByRole("button", { name: "Control (for the next key)" });
   await ctrl.click();
   await expect(ctrl).toHaveAttribute("aria-pressed", "true");
