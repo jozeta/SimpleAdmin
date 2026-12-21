@@ -44,6 +44,8 @@ export const test = base.extend({
   serverSettings: [{}, { option: true }],
   page: async ({ page }, use) => {
     await page.route("**/api/updates/check", (route) => route.fulfill({ status: 202, json: NO_UPDATES_CHECK }));
+    // nor a real install: a test that installs fakes the answer itself
+    await page.route("**/api/updates/install", (route) => route.fulfill({ status: 409, json: { error: "not_checked", message: "Check for updates first." } }));
     await use(page);
   },
   server: async ({ serverSettings }, use) => {

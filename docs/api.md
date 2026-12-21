@@ -86,7 +86,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `GET /api/system` | session | `{hostname, os, os_version, uptime_s, ips[], reach{}, elevated, version, idle_timeout_s, session_timeout_s, refresh{dashboard_s, processes_s}, features{}}` |
 | `GET /api/stats` | session; `dashboard` on | `{ts, cpu_pct, mem:{total, used}, disks:[{mount, total, used}], gpu_pct, idle_remaining_s}` |
 | `POST /api/keepalive` | session | `204` |
-| `POST /api/stop` | session | `202`; the process exits within 3 s, even with WebSockets open |
+| `POST /api/stop` | session | `202`; the process exits within 3 s, even with WebSockets open; `409 busy` while updates are being installed |
 | `GET /api/users` | session; `users` on | `{elevated, filevault, users[], groups[]}` (see "Users and groups") |
 | `POST /api/users` `{name, full_name, password, groups[]}` | session + origin + header; `users` on; elevated | `201 {user}` |
 | `POST /api/users/<name>/groups` `{add[], remove[]}` | as above | `200 {user}` |
@@ -114,8 +114,10 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/power` `{action}` | session + origin + header; `power` on; elevated | `202 {action}`; `400 bad_request`; `403 not_elevated`; `409 busy`; `501 not_supported` |
 | `POST /api/services/action` `{id, action}` | session + origin + header; `services` on | `200 {service}`; `400 bad_request`; `404 not_found`; `403 not_elevated`; `409 masked` (start or restart of a masked unit); `502 failed {message}`; `501 not_supported` |
 | `GET /api/security[?auto=1]` | session; `security` on | `{checks:[{id, title, state, detail, how}], checked_at, updates?}` (see "Security checks") |
-| `GET /api/updates[?auto=1]` | session; `updates` on | `{checking, checked_at, elevated, sources, restart_needed}` (see "Updates"); `auto=1` is not activity |
-| `POST /api/updates/check` | session + origin + header; `updates` on | `202` and the same answer: a check starts unless one runs |
+| `GET /api/updates[?auto=1]` | session; `updates` on | `{checking, checked_at, elevated, sources, restart_needed, job}` (see "Updates"); `auto=1` is not activity |
+| `POST /api/updates/check` | session + origin + header; `updates` on | `202` and the same answer: a check starts unless one runs, or an install (one follows it) |
+| `POST /api/updates/install` `{source, ids}` | session + origin + header; `updates` on; elevated except Homebrew | `202 {job}`; `400 bad_request`, `unknown_source`, `unknown_update`, `select_not_supported`; `403 not_elevated`; `409 busy`, `not_checked` |
+| `GET /api/updates/job?since=N[&auto=1]` | session; `updates` on | `{job, lines: [{seq, text}], next, dropped}`: the install's output after line `N`; `auto=1` is not activity |
 | `WS /ws/terminal?cols=C&rows=R` | session + `Origin` at the handshake; `terminal` on | The account's shell in a pseudo-terminal (see "Terminal"); `400 bad_request` for a size outside 1–1000, `503 busy` when 8 are open, `500 no_shell` if the shell can't start |
 | `WS /ws/logs?<query>` | session + `Origin` at the handshake; `logs` on | New log entries as they come (see "Logs", following) |
 | `WS /ws/stats` | session + `Origin` at the handshake; `dashboard` on | A stats object (as `/api/stats`) every 2 s; closed with code 1008 within 1 s of the session ending (logout) |
@@ -644,12 +646,12 @@ BitLocker, Windows Update) with the Windows server.
 
 ## Updates
 
-Read-only so far (installing comes in 0.6 step 2). Nothing starts a check but
+Nothing starts a check but
 `POST /api/updates/check` (the pages ask for one when there has been none); it runs in the
 background, one at a time, and `GET /api/updates` gives the last result:
-`{checking, checked_at (Unix seconds, null: never), elevated, restart_needed, sources:
-[{id, name, note, error, skipped, updates: [{id, name, current, available, restart,
-security}]}]}`. While a check runs, `sources` holds the ones done so far. A `skipped` source
+`{checking, checked_at (Unix seconds, null: never), elevated, restart_needed, job, sources:
+[{id, name, note, error, skipped, can_select, needs_root, updates: [{id, name, current,
+available, restart, security}]}]}`. While a check runs, `sources` holds the ones done so far. A `skipped` source
 wasn't asked (its `note` says why): it doesn't count as up to date, and the Security item
 names it in its detail without lowering the state: both reasons (Homebrew as root, Homebrew
 owned by another account) are fixed, and nothing this run of SimpleAdmin can do would clear
@@ -672,6 +674,45 @@ A refresh that fails, hangs or can't start is a `note` and the listing still run
 listing is that source's `error` (the tool's first line,
 or a timeout after 300 s). `restart_needed` is true when installed updates wait for a restart
 (`/var/run/reboot-required`); an update that will restart the computer has `restart: true`.
+
+### Installing
+
+`POST /api/updates/install {source, ids}` installs `ids` (update ids from the last check's
+listing of that source) or, with `ids` empty, all of its updates. It is one job at a time on
+the server; the answer is `202 {job}` with `job: {id, source, name, ids, state: "running" |
+"done" | "failed", started, ended, code}` (Unix seconds; `code` the tool's exit code, `null`
+when it couldn't start). Refused: `409 not_checked` before a check, `409 busy` while a job or a
+check runs, `400 unknown_source` for a source that isn't in the last check, was skipped or
+failed, `400 unknown_update` for an id not in its listing (or starting with `-`), `400
+select_not_supported` for a selection from pacman (`can_select: false`: a partial upgrade isn't
+supported on Arch), `403 not_elevated` without root for every source but Homebrew
+(`needs_root: false`).
+
+| source | all | selected |
+| --- | --- | --- |
+| `softwareupdate` | `softwareupdate -i -a` | `softwareupdate -i <labels>` |
+| `brew` | `brew upgrade` | `brew upgrade <names>` |
+| `apt` | `apt-get upgrade -y` | `apt-get install --only-upgrade -y <names>` |
+| `dnf` | `dnf upgrade -y` | `dnf upgrade -y <names>` |
+| `pacman` | `pacman -Syu --noconfirm` | — |
+| `zypper` | `zypper --non-interactive update` | `zypper --non-interactive update <names>` |
+
+apt runs with `DEBIAN_FRONTEND=noninteractive` and `-o Dpkg::Options::=--force-confdef -o
+Dpkg::Options::=--force-confold` (a changed configuration file is kept, never asked about).
+Every command is an argument list with no input, in its own session, writing to a file that is
+already deleted from its folder rather than to a pipe: Ctrl+C at SimpleAdmin's console doesn't
+reach it, and if SimpleAdmin stops anyway the install goes on (its output is then lost). There
+is no cancel and no time limit: stopping a package tool halfway can break the system.
+
+`GET /api/updates/job?since=N` gives the job and its output lines after line `N` (`next` is
+the number of the newest line; the newest 5000 are kept, `dropped` counts lines after `N` no
+longer kept; escape sequences are removed and a carriage return ends a line). The page asks
+every second with `auto=1` while the job runs. When it ends, a check starts by itself.
+SimpleAdmin's record gets "Installing updates from <name>: <ids or all> (from <ip>)" and then
+"Updates from <name> installed." or "Error: installing updates from <name> failed (exit code
+N).". While a job runs, `GET /api/power` reports it as `busy` and `POST /api/power` answers
+`409 busy`, `POST /api/stop` answers `409 busy`, and the idle timeout waits (it starts again
+when the job ends).
 
 ## Login back-off
 
@@ -718,6 +759,7 @@ from the moment the server starts listening if there has been none. When it runs
 stops, printing `SimpleAdmin stopped.`. `idle_remaining_s` in `/api/stats` is the time left, or
 `null` when the timeout is 0. Reading `/api/stats` is itself activity and resets the timer;
 polling `GET /api/session`, `GET /api/processes?auto=1`, `GET /api/updates?auto=1`,
+`GET /api/updates/job?auto=1`,
 `GET /api/security?auto=1`, loading the page or assets, and
 `WS /ws/stats` and `WS /ws/logs` pushes do not. In `WS /ws/terminal`, input from the page is activity and output from
 the shell isn't, so a running `top` doesn't keep an idle server running but typing does.

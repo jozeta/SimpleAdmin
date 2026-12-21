@@ -802,3 +802,9 @@ body { min-height: 100dvh; }
 }
 .sa-log-file { max-width: min(100%, 28rem); }
 .sa-log-notime { opacity: 0.6; }
+.sa-upd-actions { display: flex; flex-wrap: wrap; gap: var(--lg-space-s); }
+.sa-upd-actions .lg-btn { min-height: 44px; }
+.sa-upd-pick { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--lg-space-s); flex: 1; min-width: 0; min-height: 44px; cursor: pointer; }
+.sa-upd-check { width: 20px; height: 20px; margin: 0; align-self: center; flex: none; }
+.sa-upd-log { margin: 0; max-height: 50vh; overflow: auto; padding: var(--lg-space-s); border-radius: var(--lg-radius-s, 8px); background: var(--lg-surface-sunken, rgba(127,127,127,.12)); font: 0.8125rem/1.45 var(--lg-font-mono, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
+.sa-upd-log:empty::before { content: "Waiting for output…"; color: var(--lg-text-muted, inherit); }

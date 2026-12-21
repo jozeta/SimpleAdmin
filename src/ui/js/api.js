@@ -185,6 +185,10 @@ export const updatesApi = {
   // auto: the page's own look again while a check runs, which the server doesn't count as activity
   status: (auto = false) => request("GET", auto ? "/api/updates?auto=1" : "/api/updates"),
   check: () => request("POST", "/api/updates/check", {}),
+  // ids empty: all of that source's updates
+  install: (source, ids) => request("POST", "/api/updates/install", { source, ids }),
+  // the page following an install: not activity either
+  job: (since) => request("GET", `/api/updates/job?auto=1&since=${encodeURIComponent(since)}`),
 };
 
 export const powerApi = {
