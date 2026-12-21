@@ -348,6 +348,7 @@ test.describe("overview", () => {
   });
 
   test("counts are asked for with this page's own id, so another tab's count doesn't stop them", async ({ page, server }) => {
+    await page.addInitScript(() => sessionStorage.setItem("sa-logs-view", "0123456789abcdef"));
     await fake(page);
     const counts = await fakeSummary(page);
     await openLogs(page, server);
@@ -355,15 +356,13 @@ test.describe("overview", () => {
     await page.getByRole("button", { name: "Search", exact: true }).click();
     await expect.poll(() => counts.length).toBe(2);
     expect(counts[0].view).toMatch(/^[a-z0-9]{8,32}$/);
+    expect(counts[0].view).not.toBe("0123456789abcdef");  // not taken from a copied tab's storage
     expect(counts[1].view).toBe(counts[0].view);
     // the same tab keeps it after leaving Logs and coming back, so the new count replaces the old
     await page.getByRole("link", { name: "Dashboard" }).first().click();
     await page.getByRole("link", { name: "Logs" }).first().click();
     await expect.poll(() => counts.length).toBe(3);
     expect(counts[2].view).toBe(counts[0].view);
-    await page.reload();
-    await expect.poll(() => counts.length).toBe(4);
-    expect(counts[3].view).toBe(counts[0].view);
   });
 
   test("a top source filters the search", async ({ page, server }) => {

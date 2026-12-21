@@ -945,3 +945,29 @@ class SummaryReviewTests(unittest.TestCase):
         logs._summary_slots["slots"].release()
         threads[-1].join(5)
         self.assertEqual(out[len(threads) - 1]["total"], 1)  # the newest got its counts
+
+    def test_the_newest_count_gets_the_place_of_the_one_it_stopped(self):
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True, max_searches=1,
+                       slot_wait=10, lines=FakeLines(lambda a: [json.dumps({
+                           "__REALTIME_TIMESTAMP": str(int((NOW - 1) * 1e6)), "PRIORITY": "3",
+                           "MESSAGE": "x", "SYSLOG_IDENTIFIER": "app"})]))
+        self.assertTrue(logs._summary_slots["slots"].acquire(blocking=False))
+        out = {}
+
+        def count(owner, key):
+            try:
+                out[key] = logs.summary(query(since=NOW - 600, until=NOW), owner=owner)
+            except sa.LogsError as exc:
+                out[key] = exc.status
+        waiters = [threading.Thread(target=count, args=(f"o{i}", i), daemon=True)
+                   for i in range(sa.LOG_MAX_WAITING)]  # o0 is this page's older count
+        for t in waiters:
+            t.start()
+        time.sleep(0.3)  # every waiting place taken
+        newest = threading.Thread(target=count, args=("o0", "new"), daemon=True)
+        newest.start()
+        time.sleep(0.6)
+        logs._summary_slots["slots"].release()
+        newest.join(10)
+        self.assertEqual(out[0]["partial_reason"], "stopped")
+        self.assertEqual(out["new"]["total"], 1)  # not 503 busy

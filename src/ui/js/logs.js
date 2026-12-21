@@ -122,19 +122,10 @@ function describe(err) {
   return err instanceof ApiError ? err.message : "Something went wrong.";
 }
 
-function tabId() {
-  const fresh = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
-  try {
-    let id = sessionStorage.getItem("sa-logs-view");
-    if (!/^[a-f0-9]{16}$/.test(id || "")) {
-      id = fresh();
-      sessionStorage.setItem("sa-logs-view", id);
-    }
-    return id;
-  } catch {
-    return fresh();  // no storage: one id per visit
-  }
-}
+// One id per page load, kept in memory: leaving Logs and coming back reuses it (the new count
+// replaces the old), and a copied tab has its own (sessionStorage would be copied with it).
+// After a reload the old count runs out on its own, within 20 seconds.
+const PAGE_ID = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
 
 export function mountLogs(page) {
   let destroyed = false;
@@ -262,9 +253,8 @@ export function mountLogs(page) {
     },
   });
   let summarySeq = 0;
-  // This tab's id: the server stops an older count of the same tab (not another tab's), also
-  // after leaving Logs and coming back or reloading.
-  const view = tabId();
+  // The server stops an older count with the same id (this page's, never another tab's).
+  const view = PAGE_ID;
 
   async function count(q) {
     const mine = ++summarySeq;

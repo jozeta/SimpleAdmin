@@ -13,7 +13,7 @@ export default [
         location: "readonly", console: "readonly", setTimeout: "readonly", clearTimeout: "readonly",
         setInterval: "readonly", clearInterval: "readonly", requestAnimationFrame: "readonly",
         cancelAnimationFrame: "readonly", matchMedia: "readonly", performance: "readonly",
-        Intl: "readonly", LadaGlass: "readonly", HTMLElement: "readonly", Event: "readonly", crypto: "readonly", sessionStorage: "readonly", CSS: "readonly",
+        Intl: "readonly", LadaGlass: "readonly", HTMLElement: "readonly", Event: "readonly", crypto: "readonly", CSS: "readonly",
         getComputedStyle: "readonly",
         navigator: "readonly",
         ResizeObserver: "readonly", URL: "readonly", Blob: "readonly",

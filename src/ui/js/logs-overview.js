@@ -157,7 +157,7 @@ export function mountOverview({ fmt, onZoom, onSource }) {
       h("span", { class: "lg-muted", text: ` from ${fmt(data.since, true)} to ${fmt(data.until, true)}` }),
     );
     const cut = data.partial_reason === "stopped"
-      ? "Counting was stopped by a newer count of this log (from a copy of this tab?). Search again to count."
+      ? "Counting was stopped by a newer count. Search again to count."
       : data.partial && data.reached !== null && data.reached !== undefined
       ? (data.partial_reason === "count"
         ? `Counted the newest ${nf.format(data.total)}, back to ${fmt(data.reached, data.until - data.since > 86400)}: there are more. Leave out Info and Debug, or narrow the search, to count the whole range.`

@@ -837,9 +837,16 @@ class Logs:
         else:
             # Every search ends by its deadline, so waiting here is bounded; only a few wait.
             slots = pool["slots"]
-            with self._waiting_lock:
-                crowded = pool["waiting"] >= LOG_MAX_WAITING
-                pool["waiting"] += not crowded
+            # A count that just stopped an older one may find that one still holding a waiting
+            # place: stopped waits leave within 0.1 s, so a count looks again for a moment.
+            ends = time.monotonic() + (0.5 if stop is not None else 0)
+            while True:
+                with self._waiting_lock:
+                    crowded = pool["waiting"] >= LOG_MAX_WAITING
+                    pool["waiting"] += not crowded
+                if not crowded or time.monotonic() >= ends:
+                    break
+                time.sleep(0.05)
             if crowded:
                 got = False
             else:
