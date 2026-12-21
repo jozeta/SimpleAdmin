@@ -171,9 +171,11 @@ class FakeSystem:
             raise FileNotFoundError(cmd[0])
         return self.commands[key]
 
-    def read(self, path):
+    def read(self, path, whole=False):
         if path not in self.files:
             raise FileNotFoundError(path)
+        if whole and len(self.files[path]) > 1_000_000:
+            raise OSError(f"too large to read whole: {path}")
         return self.files[path]
 
     def exists(self, path):
@@ -261,6 +263,15 @@ class CheckListTests(unittest.TestCase):
         # only what is loaded counts: an endpoint named smbd isn't the service
         self.assertIn("Remote Login (SSH), Screen Sharing", checks["sharing"]["detail"])
         self.assertNotIn("File Sharing", checks["sharing"]["detail"])
+
+    def test_stealth_needs_the_firewall_on(self):
+        system = dict(MAC_GOOD)
+        system["/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate"] = \
+            "Firewall is disabled. (State = 0)\n"
+        check = by_id(self.run_checks(FakeSystem(system)))["stealth"]
+        self.assertEqual(check["state"], "attention")
+        self.assertIn("only works while the firewall is on", check["detail"])
+        self.assertIn("firewall on first", check["how"])
 
     def test_missing_mac_tools_cannot_tell(self):
         checks = by_id(self.run_checks(FakeSystem({})))
@@ -463,7 +474,7 @@ class LinuxCheckTests(unittest.TestCase):
 
     def test_ssh_unreadable_drop_in_cannot_tell(self):
         class Locked(FakeSystem):
-            def read(self, path):
+            def read(self, path, whole=False):
                 if path.endswith(".conf"):
                     raise PermissionError(path)
                 return super().read(path)
@@ -532,6 +543,38 @@ class LinuxCheckTests(unittest.TestCase):
         unreadable = self.bad(**{"/etc/passwd": None})
         self.assertEqual(unreadable["uid0"]["state"], "unknown")
 
+    def test_big_account_files_are_read_whole(self):
+        many = "".join(f"user{i}:x:{1000 + i}:100::/home/u:/bin/sh\n" for i in range(3000))
+        checks = self.bad(**{"/etc/passwd": "root:x:0:0::/:/bin/sh\n" + many
+                             + "backdoor:x:0:0::/:/bin/sh\n"})
+        self.assertEqual(checks["uid0"]["state"], "attention")
+        huge = self.bad(**{"/etc/passwd": "x" * 2_000_000})
+        self.assertEqual(huge["uid0"]["state"], "unknown")
+
+    def test_timed_and_guest_login(self):
+        checks = self.bad(**{"/etc/gdm3/custom.conf":
+                             "[daemon]\nTimedLoginEnable=true\nTimedLogin=me\n"})
+        self.assertEqual(checks["auto_login"]["state"], "attention")
+        checks = self.bad(**{"/etc/gdm3/custom.conf": None,
+                             "/etc/lightdm/lightdm.conf": "[Seat:*]\nautologin-guest=true\n"})
+        self.assertEqual(checks["auto_login"]["state"], "attention")
+
+    def test_display_manager_drop_ins_last_wins(self):
+        checks = self.bad(**{"/etc/gdm3/custom.conf": None,
+                             "/etc/lightdm/lightdm.conf": "[Seat:*]\n",
+                             "/etc/lightdm/lightdm.conf.d/70-linuxmint.conf":
+                                 "[Seat:*]\nautologin-user=me\n"})
+        self.assertEqual(checks["auto_login"]["state"], "attention")
+        # lightdm.conf is read after the drop-ins: it turns it off again
+        checks = self.bad(**{"/etc/gdm3/custom.conf": None,
+                             "/etc/lightdm/lightdm.conf": "[Seat:*]\nautologin-user=\n",
+                             "/etc/lightdm/lightdm.conf.d/70-linuxmint.conf":
+                                 "[Seat:*]\nautologin-user=me\n"})
+        self.assertEqual(checks["auto_login"]["state"], "ok")
+        checks = self.bad(**{"/etc/gdm3/custom.conf": None,
+                             "/etc/gdm3/daemon.conf": "[daemon]\nAutomaticLoginEnable=true\n"})
+        self.assertEqual(checks["auto_login"]["state"], "attention")
+
     def test_other_display_managers(self):
         for path, text in (("/etc/lightdm/lightdm.conf", "[Seat:*]\nautologin-user=me\n"),
                            ("/etc/sddm.conf", "[Autologin]\nUser=me\nSession=plasma\n"),
@@ -566,6 +609,11 @@ class LocalReadTests(unittest.TestCase):
         with open(path, "w") as f:
             f.write("x" * 100000)
         self.assertEqual(len(sa.LocalSystem(False).read(path)), 65536)
+        self.assertEqual(len(sa.LocalSystem(False).read(path, whole=True)), 100000)
+        with open(path, "w") as f:
+            f.write("x" * (sa.READ_WHOLE_MAX + 1))
+        with self.assertRaises(OSError):  # too large to read whole: never a cut-off answer
+            sa.LocalSystem(False).read(path, whole=True)
 
 
 class CacheTests(unittest.TestCase):

@@ -20266,6 +20266,7 @@ import time
 CHECK_TIMEOUT_S = 3
 CHECKS_TTL_S = 10  # opening the page again within this reuses the last answer
 _DETAIL_MAX = 300
+READ_WHOLE_MAX = 1 << 20  # /etc/passwd and /etc/shadow, read whole: 1 MiB is ~15 000 accounts
 
 
 def parse_socketfilterfw(text):
@@ -20380,16 +20381,22 @@ class LocalSystem:
                               stdin=subprocess.DEVNULL, timeout=CHECK_TIMEOUT_S)
         return proc.stdout.decode("utf-8", "replace")
 
-    def read(self, path):
-        """At most 64 KiB of a regular file. Anything else (a FIFO, a device, a folder) raises
-        OSError at once instead of blocking."""
+    def read(self, path, whole=False):
+        """At most 64 KiB of a regular file; with whole, all of it (up to READ_WHOLE_MAX, else
+        OSError: a check must not judge a file it read only part of). Anything else (a FIFO, a
+        device, a folder) raises OSError at once instead of blocking."""
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise OSError("not a regular file: %s" % path)
             with os.fdopen(fd, "rb") as f:
                 fd = None
-                return f.read(65536).decode("utf-8", "replace")
+                if not whole:
+                    return f.read(65536).decode("utf-8", "replace")
+                data = f.read(READ_WHOLE_MAX + 1)
+                if len(data) > READ_WHOLE_MAX:
+                    raise OSError("too large to read whole: %s" % path)
+                return data.decode("utf-8", "replace")
         finally:
             if fd is not None:
                 os.close(fd)
@@ -20419,9 +20426,9 @@ def _try(system, cmd):
         return None
 
 
-def _read(system, path):
+def _read(system, path, whole=False):
     try:
-        return system.read(path)
+        return system.read(path, whole=True) if whole else system.read(path)
     except (OSError, UnicodeDecodeError):
         return None
 
@@ -20615,7 +20622,14 @@ def _mac_more(system):
         out.append(_check("guest", "Guest account", "ok", "The guest account is off."))
     stealth = parse_stealth(_try(system, [_MAC_FIREWALL[0], "--getstealthmode"]))
     how = "System Settings → Network → Firewall → Options → Enable stealth mode."
-    if stealth is None:
+    firewall = parse_socketfilterfw(_try(system, _MAC_FIREWALL) or "")
+    if firewall is False:  # stealth mode is part of the firewall: off with it
+        out.append(_check("stealth", "Stealth mode", "attention",
+                          "Stealth mode only works while the firewall is on, and the firewall "
+                          "is off: this Mac answers pings and probes of closed ports.",
+                          "Turn the firewall on first (System Settings → Network → Firewall), "
+                          "then Options → Enable stealth mode."))
+    elif stealth is None:
         out.append(_check("stealth", "Stealth mode", "unknown",
                           "Stealth mode's state couldn't be read.", how))
     elif stealth:
@@ -20849,32 +20863,52 @@ def ini_value(text, section, key):
     return value
 
 
+def _truthy(value):
+    return (value or "").strip().lower() in ("true", "1", "yes")
+
+
+def _read_in_order(system, paths):
+    """The files that exist, in the order a display manager reads them (later wins), joined,
+    and their paths. Each one starts a fresh section."""
+    texts, found = [], []
+    for path in paths:
+        text = _read(system, path)
+        if text is not None:
+            texts.append("[]\n" + text)  # a section a file left open doesn't run into the next
+            found.append(path)
+    return "\n".join(texts), found
+
+
 def _autologin_files(system):
-    """[(path, on)] for each display manager setting file found."""
-    found = []
-    for path in ("/etc/gdm3/custom.conf", "/etc/gdm/custom.conf"):
+    """[(what, on)] for each display manager whose settings were found. GDM: automatic or
+    timed login; LightDM: a user or the guest, drop-ins first and lightdm.conf last; SDDM: a
+    user in [Autologin], drop-ins first and sddm.conf last."""
+    out = []
+    for path in ("/etc/gdm3/custom.conf", "/etc/gdm3/daemon.conf", "/etc/gdm/custom.conf"):
         text = _read(system, path)
         if text is not None:
-            found.append((path, (ini_value(text, "daemon", "AutomaticLoginEnable") or "")
-                          .lower() in ("true", "1", "yes")))
-    text = _read(system, "/etc/lightdm/lightdm.conf")
-    if text is not None:
-        found.append(("/etc/lightdm/lightdm.conf",
-                      bool(ini_value(text, "*", "autologin-user"))))
-    sddm = ["/etc/sddm.conf"] + system.glob("/etc/sddm.conf.d/*.conf")
-    for path in sddm:
-        text = _read(system, path)
-        if text is not None:
-            found.append((path, bool(ini_value(text, "Autologin", "User"))))
-    return found
+            out.append((path, _truthy(ini_value(text, "daemon", "AutomaticLoginEnable"))
+                        or _truthy(ini_value(text, "daemon", "TimedLoginEnable"))))
+    text, found = _read_in_order(system, system.glob("/usr/share/lightdm/lightdm.conf.d/*.conf")
+                                 + system.glob("/etc/lightdm/lightdm.conf.d/*.conf")
+                                 + ["/etc/lightdm/lightdm.conf"])
+    if found:
+        out.append(("LightDM (%s)" % ", ".join(found),
+                    bool(ini_value(text, "*", "autologin-user"))
+                    or _truthy(ini_value(text, "*", "autologin-guest"))))
+    text, found = _read_in_order(system, system.glob("/usr/lib/sddm/sddm.conf.d/*.conf")
+                                 + system.glob("/etc/sddm.conf.d/*.conf") + ["/etc/sddm.conf"])
+    if found:
+        out.append(("SDDM (%s)" % ", ".join(found), bool(ini_value(text, "Autologin", "User"))))
+    return out
 
 
 def _linux_more(system):
     out = []
-    passwd = _read(system, "/etc/passwd")
+    passwd = _read(system, "/etc/passwd", whole=True)
     title = "Accounts with root rights"
     if passwd is None:
-        out.append(_check("uid0", title, "unknown", "/etc/passwd couldn't be read."))
+        out.append(_check("uid0", title, "unknown", "/etc/passwd couldn't be read whole."))
     else:
         uid0 = parse_passwd_uid0(passwd)
         if uid0:
@@ -20886,7 +20920,7 @@ def _linux_more(system):
         else:
             out.append(_check("uid0", title, "ok", "Only root has user ID 0."))
     if system.elevated:  # /etc/shadow is readable by root only
-        shadow = _read(system, "/etc/shadow")
+        shadow = _read(system, "/etc/shadow", whole=True)
         if shadow is not None:
             empty = parse_shadow_empty(shadow)
             if empty:

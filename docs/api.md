@@ -626,11 +626,11 @@ The list, in this order (a check that doesn't apply is left out):
 | `ssh` | — | `/etc/ssh/sshd_config` (with `Include`; a `Match` in an included file ends only that file), only when it exists; passwords count as accepted through `PasswordAuthentication` or keyboard-interactive with `UsePAM yes`; an unreadable file gives `unknown` |
 | `mac` | — | AppArmor or SELinux enforcing |
 | `auto_login`, `guest` | `defaults read /Library/Preferences/com.apple.loginwindow` `autoLoginUser` / `GuestEnabled` (a missing key is off) | — |
-| `stealth` | `socketfilterfw --getstealthmode` | — |
+| `stealth` | `socketfilterfw --getstealthmode`; `attention` while the firewall is off (stealth mode works only with it on) | — |
 | `sharing` | `launchctl print system` (no root needed): `com.openssh.sshd`, `com.apple.screensharing`, `com.apple.smbd` in its services are on | — |
-| `uid0` | — | `/etc/passwd`: accounts other than root with user ID 0 |
-| `empty_passwords` | — | `/etc/shadow`, as root only (left out otherwise) |
-| `auto_login` | (see above) | GDM `[daemon] AutomaticLoginEnable`, LightDM `autologin-user`, SDDM `[Autologin] User` (incl. `sddm.conf.d`); left out with no display manager |
+| `uid0` | — | `/etc/passwd`, read whole (over 1 MiB: `unknown`): accounts other than root with user ID 0 |
+| `empty_passwords` | — | `/etc/shadow`, read whole, as root only (left out otherwise) |
+| `auto_login` | (see above) | GDM (`custom.conf`, Debian's `daemon.conf`) `[daemon] AutomaticLoginEnable` or `TimedLoginEnable`; LightDM `autologin-user` or `autologin-guest`, SDDM `[Autologin] User`, each with its `conf.d` drop-ins read first and the main file last (last wins); left out with no display manager |
 | `kernel` | — | `/proc/sys/kernel/randomize_va_space` (2), `kptr_restrict` (not 0), `dmesg_restrict` (not 0) |
 | `time_sync` | — | `timedatectl show -p NTPSynchronized` (left out without timedatectl) |
 | `updates` | the last updates check (see "Updates"), fresh on every look; only while `updates` is on | same |
