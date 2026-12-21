@@ -19,8 +19,12 @@ const C_COMMENTS = [
   { re: re("//.*"), kind: "comment" },
   { re: re(`/\\*[\\s\\S]*?(?:\\*/|${END})`), kind: "comment" },
 ];
+// No lookbehind anywhere (Safari before 16.4 can't compile it and would fail to load the app):
+// a rule's `prev` must match the character before (or it is the text's start), and its `bol`
+// must match what stands before it on its line.
+const INDENT = /^[ \t]*$/;
 // A # that starts a comment in a shell or YAML: at a line's start or after a space.
-const SPACED_HASH_COMMENT = { re: re("(?<![^\\s;|&(])#.*"), kind: "comment" };
+const SPACED_HASH_COMMENT = { re: re("#.*"), prev: /[\s;|&(]/, kind: "comment" };
 const SHELL_VAR = { re: re("\\$(?:\\{[^}\\n]*\\}?|[A-Za-z_]\\w*|[0-9@#?$!*-])"), kind: "variable" };
 const PS_VAR = { re: re("\\$(?:\\{[^}\\n]*\\}?|[A-Za-z_][\\w:]*|[?$^_])"), kind: "variable" };
 
@@ -99,7 +103,7 @@ const LANGS = {
     literals: words("true false yes no on off null True False Yes No On Off Null TRUE FALSE NULL"),
     main: [
       SPACED_HASH_COMMENT,
-      { re: re("(?<=^[ \\t]*(?:-[ \\t]+)?)[^\\s:#'\"\\-][^:\\n#]*?(?=[ \\t]*:(?:[ \\t]|$))", "m"), kind: "key" },
+      { re: re("[^\\s:#'\"\\-][^:\\n#]*?(?=[ \\t]*:(?:[ \\t]|$))", "m"), bol: /^[ \t]*(?:-[ \t]+)?$/, kind: "key" },
       { re: re("^(?:---|\\.\\.\\.)(?=\\s|$)", "m"), kind: "keyword" },
       DQ,
       { re: re("'(?:[^'\\n]|'')*'?"), kind: "string" },
@@ -113,7 +117,7 @@ const LANGS = {
     main: [
       HASH_COMMENT,
       { re: re("^[ \\t]*\\[\\[?[^\\]\\n]*\\]?\\]?", "m"), kind: "tag" },
-      { re: re("(?<=^[ \\t]*)[\\w.\"'-]+(?=[ \\t]*=)", "m"), kind: "key" },
+      { re: re("[\\w.\"'-]+(?=[ \\t]*=)"), bol: INDENT, kind: "key" },
       { re: re(`"""[\\s\\S]*?(?:"""|${END})|'''[\\s\\S]*?(?:'''|${END})`), kind: "string" },
       DQ,
       { re: re("'[^'\\n]*'?"), kind: "string" },
@@ -123,9 +127,9 @@ const LANGS = {
   ini: {
     literals: words("true false yes no on off"),
     main: [
-      { re: re("(?<=^[ \\t]*)[;#].*", "m"), kind: "comment" },
-      { re: re("(?<=^[ \\t]*)\\[[^\\]\\n]*\\]?", "m"), kind: "tag" },
-      { re: re("(?<=^[ \\t]*(?:export[ \\t]+)?)[^\\s=:;#\\[][^=:\\n]*?(?=[ \\t]*[=:])", "m"), kind: "key" },
+      { re: re("[;#].*"), bol: INDENT, kind: "comment" },
+      { re: re("\\[[^\\]\\n]*\\]?"), bol: INDENT, kind: "tag" },
+      { re: re("[^\\s=:;#\\[][^=:\\n]*?(?=[ \\t]*[=:])"), bol: /^[ \t]*(?:export[ \t]+)?$/, kind: "key" },
       DQ, SQ,
       { re: re("\\$\\{[^}\\n]*\\}?|%\\([^)\\n]*\\)s?"), kind: "variable" },
       NUMBER,
@@ -138,7 +142,7 @@ const LANGS = {
       { re: re("^>.*", "m"), kind: "comment" },
       { re: re("`[^`\\n]+`"), kind: "code" },
       { re: re("\\[[^\\]\\n]*\\]\\([^)\\n]*\\)"), kind: "attr" },
-      { re: re("(\\*\\*|__)(?=\\S)[^\\n]*?\\S\\1"), kind: "keyword" },
+      { re: re("(\\*\\*|__)(?=\\S)[^\\n]{0,200}?\\S\\1"), kind: "keyword" },
       { re: re("^[ \\t]*(?:[-*+]|\\d+[.)])(?=[ \\t])", "m"), kind: "number" },
     ],
   },
@@ -165,7 +169,7 @@ const LANGS = {
       { re: re("@[\\w-]+"), kind: "keyword" },
       { re: re("!important\\b", "i"), kind: "keyword" },
       { re: re("--?[A-Za-z_][\\w-]*(?=\\s*:(?!:))"), kind: "key" },
-      { re: re("(?<=[{;\\s])[A-Za-z-]+(?=\\s*:[^{};]*[;}])"), kind: "key" },
+      { re: re("[A-Za-z-]+(?=\\s*:[^{};\\n]{0,200}[;}])"), prev: /[{;\s]/, kind: "key" },
       { re: re("#[\\da-fA-F]{3,8}\\b"), kind: "number" },
       { re: re("-?(?:\\d+\\.?\\d*|\\.\\d+)(?:%|[A-Za-z]+)?"), kind: "number" },
       { re: re("[.#][A-Za-z_-][\\w-]*"), kind: "tag" },
@@ -240,6 +244,8 @@ export function tokens(text, lang) {
     const mode = stack[stack.length - 1];
     let done = false;
     for (const rule of spec[mode]) {
+      if (rule.prev && pos > 0 && !rule.prev.test(text[pos - 1])) continue;
+      if (rule.bol && !rule.bol.test(linePrefix(text, pos))) continue;
       rule.re.lastIndex = pos;
       const m = rule.re.exec(text);
       if (!m || !m[0]) continue;
@@ -264,6 +270,12 @@ export function tokens(text, lang) {
     pos += 1;
   }
   return out;
+}
+
+// What stands before pos on its line (at most 64 characters: a longer prefix is never indentation).
+function linePrefix(text, pos) {
+  const start = pos === 0 ? 0 : text.lastIndexOf("\n", pos - 1) + 1;
+  return pos - start > 64 ? "x" : text.slice(start, pos);
 }
 
 function classify(spec, w) {

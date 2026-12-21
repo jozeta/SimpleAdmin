@@ -220,6 +220,14 @@ test.describe("editor colours and position", () => {
     await expect(hl(editor, "key")).toContainText(["key", "other"]);
   });
 
+  test("a file of many small pieces is still coloured, and a first empty line is column 1", async ({ page, server }) => {
+    const body = "\n[" + "1,".repeat(90000) + "1]\n";
+    const editor = await openFile(page, server, "data.json", body);
+    await expect(editor.locator(".sa-ed-where")).toHaveText("Line 1 of 3, column 1");
+    await expect(hl(editor, "number").first()).toHaveText("1");
+    expect(await editor.locator(".sa-ed-hl").evaluate((el) => el.textContent.length)).toBe(body.length + 1);
+  });
+
   test("a big file is shown without colours and says so", async ({ page, server }) => {
     const editor = await openFile(page, server, "big.js", "let a = 1;\n".repeat(25000));
     await expect(editor.getByText("Colours are off for files over 200 KB")).toBeVisible();
@@ -251,17 +259,24 @@ test("the colouring returns the text exactly, for every language", async ({ page
       const lang = languageFor(name, text.split("\n")[0]);
       out[name] = { lang, same: tokens(text, lang).map((t) => t[1]).join("") === text };
     }
+    const t0 = performance.now();
+    tokens("**a `b [c ".repeat(20000), "markdown");
+    tokens("'a \"b /*c ".repeat(20000), "js");
+    out.slow = performance.now() - t0;
+    out.lookbehind = /\(\?<[=!]/.test(await (await fetch("/assets/js/highlight.js")).text());
     out.none = languageFor("a.bin", "x");
     out.shebang = languageFor("tool", "#!/usr/bin/env python3");
     return out;
   });
   for (const [name, r] of Object.entries(result)) {
-    if (name === "none" || name === "shebang") continue;
+    if (["none", "shebang", "slow", "lookbehind"].includes(name)) continue;
     expect(r.lang, name).toBeTruthy();
     expect(r.same, name).toBe(true);
   }
   expect(result.none).toBeNull();
   expect(result.shebang).toBe("python");
+  expect(result.slow).toBeLessThan(300);
+  expect(result.lookbehind).toBe(false);  // Safari before 16.4 would fail to load the app
 });
 
 test("a binary file can't be edited and offers a download", async ({ page, server }) => {

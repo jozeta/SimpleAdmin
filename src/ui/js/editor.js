@@ -72,7 +72,7 @@ export function openEditor({ path, name, trigger, onSaved }) {
     const at = area.selectionDirection === "backward" ? area.selectionStart : area.selectionEnd;
     let line = 1;
     for (let i = text.indexOf("\n"); i !== -1 && i < at; i = text.indexOf("\n", i + 1)) line += 1;
-    const column = at - (text.lastIndexOf("\n", at - 1) + 1) + 1;
+    const column = at - (at === 0 ? 0 : text.lastIndexOf("\n", at - 1) + 1) + 1;
     where.textContent = `Line ${line} of ${lineCount}, column ${column}`;
   }
   // The colour layer, rebuilt at most once a frame; its scroll follows the textarea's.
@@ -80,15 +80,22 @@ export function openEditor({ path, name, trigger, onSaved }) {
   function paint() {
     painting = 0;
     if (gone) return;
-    const on = coloured();
-    body.classList.toggle("sa-ed-coloured", on);
+    let on = coloured();
     plainNote.textContent = lang !== null && !on ? "Colours are off for files over 200 KB" : "";
-    if (!on) {
-      layer.replaceChildren();
-      return;
+    if (on) {
+      // Into a fragment, not spread as arguments: a file can have far more pieces than a call
+      // takes. Should colouring ever fail, the text is shown plain rather than invisible.
+      try {
+        const frag = document.createDocumentFragment();
+        for (const [kind, text] of tokens(area.value, lang)) frag.append(kind ? h("span", { class: `sa-hl-${kind}`, text }) : text);
+        frag.append(" ");  // keeps a last empty line's height
+        layer.replaceChildren(frag);
+      } catch {
+        on = false;
+      }
     }
-    const parts = tokens(area.value, lang).map(([kind, text]) => (kind ? h("span", { class: `sa-hl-${kind}`, text }) : document.createTextNode(text)));
-    layer.replaceChildren(...parts, document.createTextNode(" "));  // keeps a last empty line's height
+    if (!on) layer.replaceChildren();
+    body.classList.toggle("sa-ed-coloured", on);
     follow();
   }
   function schedule() {
