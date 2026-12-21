@@ -1,6 +1,6 @@
 # Logs: design
 
-Status: step 1 being built (2026-12-21). Replaces the "Logs" part of
+Status: step 1 built and merged (2026-12-21); step 2a being built. Replaces the "Logs" part of
 `2026-12-21-services-and-logs-design.md`, which was the first draft.
 
 ## Why
@@ -144,3 +144,52 @@ asks for critical, error and warning by default; any set can be chosen.
 - No separate API for the surrounding entries or export: the page asks `/api/logs` with a narrow
   range, and exports what it has loaded, saying so.
 - SimpleAdmin's record is in memory only; `LOG_FILE` is how to keep it.
+
+## Step 2 in detail
+
+Built in two parts: 2a (overview and ready-made searches), then 2b (files in `/var/log`).
+
+### 2a: Overview
+
+- **Summary of the whole search, not the loaded page.** `GET /api/logs/summary` takes the same
+  query as `/api/logs` (no `limit` or `skip`) and reads every matching entry in the range, up to
+  the same 20 s cap and at most 200 000 entries counted. It answers
+  `{since, until, bucket_s, buckets:[{t, counts:{level: n}}], levels:{level: n}, sources:[{name, n}],
+  total, partial, reached}`. `buckets` cover the range in at most 60 equal steps of a round size
+  (1 s, 5 s, 15 s, 1 min, 5 min, 15 min, 1 h, 3 h, 6 h, 1 day); `sources` is the top 10.
+  `partial` says counting stopped early (time or entry cap) and `reached` how far back it got:
+  the page says so, never a silently short chart (anti-goal).
+  (My call: counting on the server, because counts from the loaded 500 would mislead in exactly
+  the cases that matter.)
+- **Timeline** above the results: stacked bars per bucket by level (critical, error, warning,
+  info, debug in the level colours, one axis, counts only). Hover or focus shows the bucket's time
+  and counts; clicking a bar sets a custom range to that bucket and searches (zoom). A table
+  view (bucket, counts) for screen readers. The page asks for the summary after each new search
+  (not for Load older), and drops a summary that's no longer current.
+- **Counts by level and top sources** beside the timeline: each level with its count, each of the
+  top 10 sources with its count; clicking a source fills **Source name** and searches.
+- **Ready-made searches** (a menu next to Search): each sets mode, text, levels and time range,
+  per system (the server says which set applies through `kind`):
+  - Linux (journald or syslog): Logins (sshd accepted and failed, invalid users), sudo and su,
+    Account changes (useradd, usermod, userdel, groupadd, passwd, chpasswd), Service failures
+    (systemd "Failed with result", "Main process exited", core dumps), Kernel and out of memory
+    (oom-kill, "Out of memory", "Killed process", segfault, panic), Firewall (UFW BLOCK, nftables
+    and iptables drops).
+  - macOS: Logins and screen unlocks (loginwindow, sshd, authorizationhost), sudo, Account
+    changes (opendirectoryd, sysadminctl, dscl), Crashes (ReportCrash, "crashed"), Memory
+    pressure (jetsam, memorystatus), Firewall (socketfilterfw).
+  - SimpleAdmin's record: Logins and failed logins, File changes, Process and service actions.
+  The searches are regular expressions written out in the page, so the user sees and can edit
+  what was searched. (My call: client-side presets, no API; they are just queries.)
+
+### 2b: Files in /var/log
+
+- `GET /api/logs/files` lists readable files under `/var/log` (two folders deep, no links
+  followed, at most 500): `{files:[{path, size, mtime, gz}]}`, path relative to `/var/log`.
+- `source=file&file=<path>` searches one of them: the path must be in that listing (checked
+  again at open, `O_NOFOLLOW`, inside `/var/log`). Plain files read from the end, `.gz` files
+  (rotated logs) are decompressed forwards with `gzip` up to 256 MB of text, keeping the newest
+  matches. Lines in syslog form get their time and source; other lines get no time
+  (`time: null`), are kept in file order, and the time range doesn't apply to them (the page
+  says so).
+- The Source menu gets a "File in /var/log…" choice that shows the list.
