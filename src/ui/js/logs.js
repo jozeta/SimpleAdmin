@@ -122,6 +122,20 @@ function describe(err) {
   return err instanceof ApiError ? err.message : "Something went wrong.";
 }
 
+function tabId() {
+  const fresh = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+  try {
+    let id = sessionStorage.getItem("sa-logs-view");
+    if (!/^[a-f0-9]{16}$/.test(id || "")) {
+      id = fresh();
+      sessionStorage.setItem("sa-logs-view", id);
+    }
+    return id;
+  } catch {
+    return fresh();  // no storage: one id per visit
+  }
+}
+
 export function mountLogs(page) {
   let destroyed = false;
   let seq = 0;
@@ -248,8 +262,9 @@ export function mountLogs(page) {
     },
   });
   let summarySeq = 0;
-  // This page's id: the server stops an older count of the same page (not another tab's).
-  const view = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+  // This tab's id: the server stops an older count of the same tab (not another tab's), also
+  // after leaving Logs and coming back or reloading.
+  const view = tabId();
 
   async function count(q) {
     const mine = ++summarySeq;

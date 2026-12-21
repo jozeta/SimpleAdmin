@@ -819,13 +819,15 @@ class Logs:
         try:
             return self._run(q, lambda entries, deadline: log_summary(entries, q, deadline, cap,
                                                                       stop),
-                             lambda: log_summary(iter(()), q), self._summary_slots, stop)
+                             lambda: log_summary(iter(()), q), self._summary_slots, stop,
+                             lambda: dict(log_summary(iter(()), q), partial=True,
+                                          partial_reason="stopped"))
         finally:
             with self._waiting_lock:
                 if self._summary_stops.get(owner) is stop:
                     del self._summary_stops[owner]
 
-    def _run(self, q, use, empty, pool, stop=None):
+    def _run(self, q, use, empty, pool, stop=None, stopped=None):
         kind, path = self._kind()
         elevated = self._elevated() if callable(self._elevated) else self._elevated
         notes = [] if elevated else [LOG_NOT_ELEVATED_TEXT]
@@ -842,10 +844,14 @@ class Logs:
                 got = False
             else:
                 try:
-                    got = slots.acquire(timeout=self._slot_wait)
+                    got = self._acquire(slots, stop)
                 finally:
                     with self._waiting_lock:
                         pool["waiting"] -= 1
+            if got is None:  # stopped while waiting: no slot taken, nothing read
+                page = stopped()
+                page.update(source="system", kind=kind, elevated=bool(elevated), notes=notes)
+                return page
             if not got:
                 raise LogsError(503, "busy", "Other searches of the system log are still running. "
                                              "Try again in a moment.")
@@ -858,6 +864,23 @@ class Logs:
                 slots.release()
         page.update(source="system", kind=kind, elevated=bool(elevated), notes=notes)
         return page
+
+    def _acquire(self, slots, stop):
+        """A slot within slot_wait: True, False (none came free) or None (stopped first). A
+        stopped wait gives its place up at once, so stale counts can't crowd out the newest."""
+        if stop is None:
+            return slots.acquire(timeout=self._slot_wait)
+        ends = time.monotonic() + self._slot_wait
+        while not stop.is_set():
+            left = ends - time.monotonic()
+            if left <= 0:
+                return False
+            if slots.acquire(timeout=min(left, 0.1)):
+                if stop.is_set():
+                    slots.release()
+                    return None
+                return True
+        return None
 
     def _journald_entries(self, q, deadline, _path, stop=None):
         lines = self._lines(journalctl_argv(q), deadline, stop)

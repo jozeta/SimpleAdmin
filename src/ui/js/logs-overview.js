@@ -156,7 +156,9 @@ export function mountOverview({ fmt, onZoom, onSource }) {
       h("strong", { text: `${nf.format(data.total)} ${data.total === 1 ? "entry matches" : "entries match"}` }),
       h("span", { class: "lg-muted", text: ` from ${fmt(data.since, true)} to ${fmt(data.until, true)}` }),
     );
-    const cut = data.partial && data.reached !== null && data.reached !== undefined
+    const cut = data.partial_reason === "stopped"
+      ? "Counting was stopped by a newer count of this log (from a copy of this tab?). Search again to count."
+      : data.partial && data.reached !== null && data.reached !== undefined
       ? (data.partial_reason === "count"
         ? `Counted the newest ${nf.format(data.total)}, back to ${fmt(data.reached, data.until - data.since > 86400)}: there are more. Leave out Info and Debug, or narrow the search, to count the whole range.`
         : `Counted back to ${fmt(data.reached, data.until - data.since > 86400)} in about 20 seconds: older entries aren't in these numbers.`)

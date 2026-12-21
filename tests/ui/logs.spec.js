@@ -356,6 +356,14 @@ test.describe("overview", () => {
     await expect.poll(() => counts.length).toBe(2);
     expect(counts[0].view).toMatch(/^[a-z0-9]{8,32}$/);
     expect(counts[1].view).toBe(counts[0].view);
+    // the same tab keeps it after leaving Logs and coming back, so the new count replaces the old
+    await page.getByRole("link", { name: "Dashboard" }).first().click();
+    await page.getByRole("link", { name: "Logs" }).first().click();
+    await expect.poll(() => counts.length).toBe(3);
+    expect(counts[2].view).toBe(counts[0].view);
+    await page.reload();
+    await expect.poll(() => counts.length).toBe(4);
+    expect(counts[3].view).toBe(counts[0].view);
   });
 
   test("a top source filters the search", async ({ page, server }) => {
@@ -381,6 +389,12 @@ test.describe("overview", () => {
     expect(box.width / plot.width).toBeGreaterThan(0.6);
     expect(box.width / plot.width).toBeLessThan(0.75);
     await expect(page.locator(".sa-log-svg")).toContainText("Not counted");
+  });
+
+  test("a count stopped by a newer one says so", async ({ page, server }) => {
+    await fake(page, undefined, () => summaryAnswer({ partial: true, partial_reason: "stopped", reached: null }));
+    await openLogs(page, server);
+    await expect(page.locator(".sa-log-overview")).toContainText("Counting was stopped by a newer count");
   });
 
   test("a count that reached the cap suggests leaving out levels", async ({ page, server }) => {
