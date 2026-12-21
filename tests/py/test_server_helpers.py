@@ -103,6 +103,15 @@ class RefusalLogTests(unittest.TestCase):
         self.assertEqual(log.note("10.1.1.1", failed),
                          "Login failed: wrong password (from 10.1.1.1) (1 more)")
 
+    def test_a_new_address_after_a_cleanup_is_still_collapsed(self):
+        clock = Clock()
+        log = sa.RefusalLog(now=clock)
+        for i in range(sa.RefusalLog.MAX_IPS):
+            log.note(f"10.0.{i // 256}.{i % 256}")
+        clock.t += 61  # every entry is stale: the next new address clears them out first
+        self.assertIsNotNone(log.note("10.9.9.9"))
+        self.assertIsNone(log.note("10.9.9.9"))
+
     def test_memory_is_bounded(self):
         clock = Clock()
         log = sa.RefusalLog(now=clock)

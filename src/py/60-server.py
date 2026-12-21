@@ -401,8 +401,8 @@ class RefusalLog:
                 return None
             more = entry[1] if entry else 0
             if entry is None and len(self._seen) >= self.MAX_IPS:
-                for key in [k for k, e in self._seen.items() if now - e[0] >= self.WINDOW]:
-                    del self._seen[key]
+                for stale in [k for k, e in self._seen.items() if now - e[0] >= self.WINDOW]:
+                    del self._seen[stale]
                 while len(self._seen) >= self.MAX_IPS:
                     del self._seen[min(self._seen, key=lambda k: self._seen[k][0])]
             self._seen[key] = [now, 0]
