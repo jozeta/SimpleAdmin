@@ -169,6 +169,13 @@ Built in two parts: 2a (overview and ready-made searches), then 2b (files in `/v
   and counts; clicking a bar sets a custom range to that bucket and searches (zoom). A table
   view (bucket, counts) for screen readers. The page asks for the summary after each new search
   (not for Load older), and drops a summary that's no longer current.
+- **One count at a time per page** (my call, from review): counting has its own slots and
+  waiting places on the server, and a page's newer count stops its older one (`view`, an id per
+  tab kept in sessionStorage and reused only on a reload, so a copied tab gets its own). Known
+  limit: a browser that reported a duplicated tab as a reload would give both tabs one id, and
+  each would stop the other's counts; the overview then says "Counting was stopped by a newer
+  count. Search again to count." Accepted: no wrong numbers, and a cross-tab handshake would
+  delay every first count.
 - **Counts by level and top sources** beside the timeline: each level with its count, each of the
   top 10 sources with its count; clicking a source fills **Source name** and searches.
 - **Ready-made searches** (a menu next to Search): each sets mode, text, levels and time range,
