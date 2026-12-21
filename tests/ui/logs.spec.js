@@ -661,3 +661,100 @@ test.describe("the search in the page address", () => {
     await expect(page.getByLabel("File in /var/log")).toHaveValue("");
   });
 });
+
+test.describe("following new entries", () => {
+  // A fake /ws/logs: returns {sockets} (each {url, ws, closed}) as the page opens them.
+  async function fakeFollow(page) {
+    const sockets = [];
+    await page.routeWebSocket(/\/ws\/logs/, (ws) => {
+      const s = { url: new URL(ws.url()), ws, closed: false };
+      ws.onClose(() => { s.closed = true; });
+      sockets.push(s);
+    });
+    return sockets;
+  }
+  const send = (s, frame) => s.ws.send(JSON.stringify(frame));
+
+  test("Follow shows new entries on top, Pause holds them, Stop ends it", async ({ page, server, cspErrors }) => {
+    await fake(page);
+    const sockets = await fakeFollow(page);
+    await openLogs(page, server);
+    await expect(rows(page)).toHaveCount(3);
+    await page.getByPlaceholder("Search messages and sources").fill("Failed");
+    await page.getByRole("button", { name: "Follow" }).click();
+    await expect.poll(() => sockets.length).toBe(1);
+    const s = sockets[0];
+    expect(s.url.searchParams.get("q")).toBe("Failed");
+    expect(s.url.searchParams.get("last")).toBeNull();
+    expect(s.url.searchParams.get("since")).toBeNull();
+    await expect(page.getByText("Waiting for new entries")).toBeVisible();
+    await expect(page.getByRole("img", { name: /Entries over time/ })).toHaveCount(0);
+    send(s, { type: "start", source: "system", kind: "journald", elevated: false, notes: ["Run as root to see every entry."] });
+    await expect(page.getByText("Run as root to see every entry.")).toBeVisible();
+    send(s, { type: "entries", dropped: 0, entries: [e({ id: "n1", message: "Failed one" }), e({ id: "n2", message: "Failed two <b>x</b>" })] });
+    await expect(rows(page)).toHaveCount(2);
+    await expect(rows(page).first()).toContainText("Failed two <b>x</b>");
+    await expect(page.getByText(/Following new entries since/)).toBeVisible();
+    // Pause holds new ones back, counted
+    await page.getByRole("button", { name: "Pause" }).click();
+    send(s, { type: "entries", dropped: 3, entries: [e({ id: "n3", message: "Failed three" })] });
+    await expect(page.getByText(/Paused · 1 new entry waiting · 3 left out/)).toBeVisible();
+    await expect(rows(page)).toHaveCount(2);
+    await page.getByRole("button", { name: "Resume" }).click();
+    await expect(rows(page)).toHaveCount(3);
+    await expect(rows(page).first()).toContainText("Failed three");
+    // the details of a followed entry open
+    await rows(page).first().locator(".sa-log-open").click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.locator(".sa-log-follow").getByRole("button", { name: "Stop" }).click();
+    await expect.poll(() => s.closed).toBe(true);
+    await expect(page.getByRole("button", { name: "Follow" })).toBeVisible();
+    await expect(page.locator(".sa-log-summary")).toContainText(/3 entries, newest first · followed/);
+    await expect(rows(page)).toHaveCount(3);
+    expect(cspErrors).toEqual([]);
+  });
+
+  test("a refusal from the server is shown, and Search ends following", async ({ page, server }) => {
+    await fake(page);
+    const sockets = await fakeFollow(page);
+    await openLogs(page, server);
+    await page.getByRole("button", { name: "Follow" }).click();
+    await expect.poll(() => sockets.length).toBe(1);
+    send(sockets[0], { type: "error", error: "busy", message: "4 logs are followed already: stop one first." });
+    sockets[0].ws.close({ code: 4503 });
+    await expect(page.getByText("4 logs are followed already: stop one first.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Follow" })).toBeVisible();
+    await page.getByRole("button", { name: "Follow" }).click();
+    await expect.poll(() => sockets.length).toBe(2);
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect.poll(() => sockets[1].closed).toBe(true);
+    await expect(rows(page)).toHaveCount(3);
+    await expect(page.locator(".sa-log-follow")).toBeHidden();
+  });
+
+  test("leaving the page ends following", async ({ page, server }) => {
+    await fake(page);
+    const sockets = await fakeFollow(page);
+    await openLogs(page, server);
+    await page.getByRole("button", { name: "Follow" }).click();
+    await expect.poll(() => sockets.length).toBe(1);
+    await page.getByRole("link", { name: "Dashboard" }).first().click();
+    await expect.poll(() => sockets[0].closed).toBe(true);
+  });
+
+  test("follows SimpleAdmin's own record on the real server", async ({ page, server, request }) => {
+    await login(page, server);
+    await page.goto(`${server.base_url}/#/logs?source=simpleadmin&levels=error,warning,info`);
+    await expect(page.getByRole("button", { name: "Follow" })).toBeVisible();
+    await page.getByRole("button", { name: "Follow" }).click();
+    await expect(page.getByText(/Following new entries since/)).toBeVisible();
+    await expect(page.getByText("Waiting for new entries")).toBeVisible();
+    // a failed login from somewhere else is written to the record
+    await request.post(`${server.base_url}/api/login`, {
+      data: { password: "not it" }, ignoreHTTPSErrors: true,
+      headers: { Origin: server.base_url, "X-SimpleAdmin": "1" },
+    });
+    await expect(rows(page).first()).toContainText("Login failed", { timeout: 5000 });
+  });
+});

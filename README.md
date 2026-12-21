@@ -165,6 +165,11 @@ terminals, log file) once it is merged.
   numbers. Very busy logs (Info on macOS can be millions of entries an hour) are counted from
   the newest back for at most 20 seconds or 200 000 entries; the rest of the range is marked
   **Not counted**.
+- **Watch a log live:** set up the search as usual (text, levels, source or file, filters) and
+  press **Follow**. New entries that match appear at the top as they are written, up to 2000.
+  **Pause** holds new ones back (the bar counts them) so you can read or open one; **Resume**
+  shows them. **Stop**, or a new search, ends it; what came stays listed, and CSV/JSON save it.
+  The time range doesn't apply while following, and compressed (`.gz`) files can't be followed.
 - **Share or keep a search:** the page address holds the whole search (text, mode, levels, time,
   source or file, filters, leave-out and highlight terms) and changes with each search. **Copy
   link** copies it; opening it (after logging in) fills in the same search and runs it. A preset

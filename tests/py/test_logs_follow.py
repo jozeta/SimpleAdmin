@@ -231,3 +231,61 @@ class RecordFollowTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FollowReviewTests(unittest.TestCase):
+    def test_a_follow_that_fails_to_start_frees_its_place_once(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        with open(os.path.join(root, "a.log"), "w") as f:
+            f.write("x\n")
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True, log_root=root,
+                       max_follows=1)
+        gone = sa.LogsError(404, "not_found", "gone")
+        with mock.patch.object(sa, "open_log_file", side_effect=gone):
+            for _ in range(3):
+                with self.assertRaises(sa.LogsError):
+                    logs.follow(query(source="file", file="a.log"))
+        f = logs.follow(query(source="file", file="a.log"))  # the one place is free
+        f.close()
+
+    def test_a_file_growing_by_many_short_lines_is_read_a_bounded_batch_at_a_time(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        path = os.path.join(root, "busy.log")
+        with open(path, "w") as f:
+            f.write("start\n")
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True, log_root=root,
+                       follow_queue=10 ** 6)
+        f = logs.follow(query(source="file", file="busy.log", levels="info,error"))
+        self.addCleanup(f.close)
+        with open(path, "a") as out:
+            out.write("".join(f"e{i} failed\n" for i in range(5000)))
+        first = f.take(10 ** 6)["entries"]
+        self.assertLessEqual(len(first), sa.LOG_FOLLOW_QUEUE)
+        got = first
+        for _ in range(10):
+            got += f.take(10 ** 6)["entries"]
+        self.assertEqual([e["message"] for e in got], [f"e{i} failed" for i in range(5000)])
+        self.assertEqual(len({e["id"] for e in got}), 5000)
+
+    def test_a_rotated_file_with_much_unread_is_read_to_its_end_first(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        path = os.path.join(root, "r.log")
+        with open(path, "w") as f:
+            f.write("start\n")
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True, log_root=root,
+                       follow_queue=10 ** 6)
+        f = logs.follow(query(source="file", file="r.log", levels="info,error"))
+        self.addCleanup(f.close)
+        with open(path, "a") as out:
+            out.write("".join(f"old{i} failed\n" for i in range(4500)))
+        os.rename(path, path + ".1")
+        with open(path, "w") as out:
+            out.write("new failed\n")
+        got = []
+        for _ in range(10):
+            got += f.take(10 ** 6)["entries"]
+        self.assertEqual([e["message"] for e in got],
+                         [f"old{i} failed" for i in range(4500)] + ["new failed"])

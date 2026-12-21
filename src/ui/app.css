@@ -666,6 +666,11 @@ body { min-height: 100dvh; }
 .sa-log-around { margin-top: var(--lg-space-m); align-items: center; flex-wrap: wrap; }
 .sa-log-around[hidden] { display: none; }
 .sa-log-around p { flex: 1 1 260px; }
+/* Following: a bar with Pause and Stop over the list */
+.sa-log-follow { margin-top: var(--lg-space-m); align-items: center; flex-wrap: wrap; }
+.sa-log-follow[hidden], .sa-log-form .lg-btn[hidden] { display: none; }
+.sa-log-follow-text { flex: 1 1 260px; }
+.sa-log-follow-tools { display: flex; gap: var(--lg-space-s); flex-wrap: wrap; }
 .sa-log-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--lg-space-s); margin: var(--lg-space-m) 0 var(--lg-space-s); }
 .sa-log-summary { margin: 0; color: var(--lg-muted); font-variant-numeric: tabular-nums; }
 .sa-log-bar-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lg-space-s); }

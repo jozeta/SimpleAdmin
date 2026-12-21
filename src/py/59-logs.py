@@ -74,6 +74,7 @@ LOG_MAX_FOLLOWS = 4       # logs followed at once (WS /ws/logs)
 LOG_FOLLOW_BATCH = 200    # entries sent at most every LOG_FOLLOW_EVERY_S
 LOG_FOLLOW_EVERY_S = 0.5
 LOG_FOLLOW_QUEUE = 2000   # matching entries waiting to be sent; past it the oldest are dropped
+_FOLLOW_READ_BYTES = 4 * 1024 * 1024  # of a followed file read at most on one pull
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _SYSLOG_BSD = re.compile(r"^([A-Z][a-z]{2}) +(\d{1,2}) (\d\d):(\d\d):(\d\d) (\S+) (.*)$")
 _SYSLOG_ISO = re.compile(r"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.\d+)?"
@@ -1619,6 +1620,8 @@ class _FileFeed:
         if self._f is None:
             return []
         out = self._read_new()
+        if self._at < os.fstat(self._f.fileno()).st_size:
+            return out  # more of this file to read first (the next pull goes on)
         try:
             renamed = self._opener()
         except LogsError:
@@ -1627,40 +1630,48 @@ class _FileFeed:
             return out
         old, new = os.fstat(self._f.fileno()), os.fstat(renamed.fileno())
         if (old.st_dev, old.st_ino) != (new.st_dev, new.st_ino):
+            # Read to its end: only a last line without a newline is left, then the new file.
             out += self._read_new(final=True)
             self._f.close()
             self._f, self._at, self._line_at, self._rest = renamed, 0, 0, b""
-            out += self._read_new()
         else:
             renamed.close()
         return out
 
     def _read_new(self, final=False):
+        """The whole new lines, at most LOG_FOLLOW_QUEUE entries and _FOLLOW_READ_BYTES read: a
+        file that grew by more is read on at the next pull, from the first line not read."""
         size = os.fstat(self._f.fileno()).st_size
         if size < self._at:  # cut shorter: written again from its start
             self._at = self._line_at = 0
             self._rest = b""
         out = []
-        while self._at < size and len(out) < LOG_FOLLOW_QUEUE:
+        budget = _FOLLOW_READ_BYTES
+        while self._at < size and budget > 0 and len(out) < LOG_FOLLOW_QUEUE:
             self._f.seek(self._at)
-            chunk = self._f.read(min(size - self._at, 1 << 20))
+            chunk = self._f.read(min(size - self._at, 256 * 1024, budget))
             if not chunk:
                 break
-            self._at += len(chunk)
-            pieces = (self._rest + chunk).split(b"\n")
-            self._rest = pieces.pop()
-            if len(self._rest) > LOG_LINE_MAX:
-                self._rest = self._rest[:LOG_LINE_MAX]
-            for piece in pieces:
-                start, self._line_at = self._line_at, self._line_at + len(piece) + 1
-                self._take(piece, start, out)
-        if final and self._rest:
+            budget -= len(chunk)
+            pos = 0
+            while len(out) < LOG_FOLLOW_QUEUE:
+                nl = chunk.find(b"\n", pos)
+                if nl < 0:  # the start of a line still being written: held (at most a line's worth)
+                    self._rest = (self._rest + chunk[pos:])[:LOG_LINE_MAX]
+                    pos = len(chunk)
+                    break
+                line, self._rest = (self._rest + chunk[pos:nl])[:LOG_LINE_MAX], b""
+                self._take(line, self._line_at, out)
+                self._line_at = self._at + nl + 1
+                pos = nl + 1
+            self._at += pos  # with the cap reached, the next pull starts at the next line
+        if final and self._rest and self._at >= size:
             self._take(self._rest, self._line_at, out)
             self._rest = b""
         return out
 
     def _take(self, piece, start, out):
-        line = piece[:LOG_LINE_MAX].decode("utf-8", "replace").rstrip("\r").lstrip("\x00")
+        line = piece.decode("utf-8", "replace").rstrip("\r").lstrip("\x00")
         if line:
             e = self._parse(line, start)
             if e is not None:
@@ -1717,6 +1728,8 @@ class LogFollow:
                 self._regex = RegexHelper(q["pattern"])
             feed.start(self._add)
         except BaseException:
+            # Logs.follow frees the place when this fails: only this one's own parts end here.
+            self._release = lambda: None
             self.close()
             raise
 
