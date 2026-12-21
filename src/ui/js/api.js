@@ -181,6 +181,11 @@ export const processesApi = {
   start: (command) => request("POST", "/api/processes/start", { command }),
 };
 
+export const powerApi = {
+  status: () => request("GET", "/api/power"),
+  request: (action) => request("POST", "/api/power", { action }),
+};
+
 export const servicesApi = {
   list: () => request("GET", "/api/services"),
   info: (id) => request("GET", `/api/services/info?id=${encodeURIComponent(id)}`),

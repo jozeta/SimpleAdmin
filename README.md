@@ -165,6 +165,11 @@ terminals, log file) once it is merged.
   numbers. Very busy logs (Info on macOS can be millions of entries an hour) are counted from
   the newest back for at most 20 seconds or 200 000 entries; the rest of the range is marked
   **Not counted**.
+- **Restart or shut down the computer:** open **Power** (SimpleAdmin must run as root, with
+  `sudo`). Each action asks first and names the computer, so the right machine goes down. The page
+  shows the command it runs (`systemctl reboot` / `poweroff`, or `shutdown -r` / `-h now`). It
+  is refused while an update is being installed. SimpleAdmin isn't a service, so it doesn't
+  start again after a restart: start it on the computer again to use it.
 - **Watch a log live:** set up the search as usual (text, levels, source or file, filters) and
   press **Follow**. New entries that match appear at the top as they are written, up to 2000.
   **Pause** holds new ones back (the bar counts them) so you can read or open one; **Resume**

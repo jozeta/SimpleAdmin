@@ -48,7 +48,8 @@ BAD_HOST_TEXT = ("This address isn't allowed. Open one of the addresses SimpleAd
 
 # Paths that belong to one FEATURES switch; the rest are always on.
 FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard",
-                 "/api/security": "security", "/ws/terminal": "terminal", "/ws/logs": "logs"}
+                 "/api/security": "security", "/ws/terminal": "terminal", "/ws/logs": "logs",
+                 "/api/power": "power"}
 WS_PATHS = ("/ws/stats", "/ws/terminal", "/ws/logs")
 TERMINAL_SEND_TIMEOUT_S = 30.0  # a slow phone link may take a while to take a burst of output
 TERMINAL_GRACE_S = 2.0          # SIGHUP, then SIGKILL after this long
@@ -752,6 +753,8 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", "/api/services"): self._api_services,
             ("GET", "/api/services/info"): self._api_services_info,
             ("POST", "/api/services/action"): self._api_services_action,
+            ("GET", "/api/power"): self._api_power,
+            ("POST", "/api/power"): self._api_power_request,
             ("GET", "/api/logs"): self._api_logs,
             ("GET", "/api/logs/summary"): self._api_logs_summary,
             ("GET", "/api/logs/files"): self._api_logs_files,
@@ -1065,6 +1068,21 @@ class Handler(BaseHTTPRequestHandler):
         except ServiceError as exc:
             self._error(exc.status, exc.code, exc.message)
         return _FAILED
+
+    def _api_power(self, token):
+        self._json(200, self.server.power.status())
+
+    def _api_power_request(self, token):
+        body = self._read_json()
+        action = body.get("action") if isinstance(body, dict) else None
+        try:
+            result = self.server.power.request(action)
+        except PowerError as exc:
+            self._error(exc.status, exc.code, exc.message)
+            return
+        say("%s requested (from %s)" % ("Restart" if action == "restart" else "Shutdown",
+                                        _printable(self._client_ip())))
+        self._json(202, result)
 
     def _api_services(self, token):
         result = self._service_call(self.server.services.listing)
@@ -1584,6 +1602,7 @@ class Server(ThreadingHTTPServer):
         self.files = FileArea(settings.file_root)
         self.processes = Processes(elevated=self.is_elevated)
         self.services = Services(elevated=self.is_elevated)
+        self.power = Power(elevated=self.is_elevated)
         self._real_paths = {}  # program path -> resolved path, for files_path()
         self.logs = Logs(elevated=self.is_elevated)
         self.address_family = socket.AF_INET6 if ":" in settings.bind else socket.AF_INET

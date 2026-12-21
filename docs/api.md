@@ -110,6 +110,8 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/processes/start` `{command}` | session + origin + header; `processes` and `terminal` on | `201 {pid}`; `400 bad_command`; `404 not_found`; `403 permission_denied` |
 | `GET /api/services` | session; `services` on | `{supported, manager, elevated, services:[{id, name, description, state, detail, pid, boot, scope, needs_admin}]}` (see "Services") |
 | `GET /api/services/info?id=` | as above | `{id, name, path, program, pid, last_exit, boot, keepalive}`; `404 not_found` |
+| `GET /api/power` | session; `power` on | `{elevated, actions, how, busy}` (see "Power") |
+| `POST /api/power` `{action}` | session + origin + header; `power` on; elevated | `202 {action}`; `400 bad_request`; `403 not_elevated`; `409 busy` |
 | `POST /api/services/action` `{id, action}` | session + origin + header; `services` on | `200 {service}`; `400 bad_request`; `404 not_found`; `403 not_elevated`; `409 masked` (start or restart of a masked unit); `502 failed {message}`; `501 not_supported` |
 | `GET /api/security` | session; `security` on | `{checks:[{id, title, state, detail, how}], checked_at}` (see "Security checks") |
 | `WS /ws/terminal?cols=C&rows=R` | session + `Origin` at the handshake; `terminal` on | The account's shell in a pseudo-terminal (see "Terminal"); `400 bad_request` for a size outside 1–1000, `503 busy` when 8 are open, `500 no_shell` if the shell can't start |
@@ -554,6 +556,21 @@ errors as `/api/logs`.
   Logging out closes it with 1008 within about a second (a few with a regular expression,
   which may take up to 2 s on a batch); stopping the
   server with 1001. The page's messages are ignored (Pause is the page's). It isn't activity.
+
+## Power
+
+`GET /api/power` → `{elevated, actions: ["restart", "shutdown"], how: {restart, shutdown},
+busy}`: `how` is the command each action runs, `busy` why none can run now (an update is being
+installed, from 0.6), else `null`.
+
+`POST /api/power {action: "restart" | "shutdown"}` → `202 {action}`, and the command runs about
+1 s later, after the answer: Linux `systemctl reboot` / `systemctl poweroff` where systemd runs,
+else `shutdown -r now` / `shutdown -h now`; macOS `shutdown -r now` / `shutdown -h now`.
+SimpleAdmin's record gets "Restart requested (from <ip>)" or "Shutdown requested (from <ip>)";
+if the command then fails, an `Error:` line with what it said, and the action can be asked
+again. `400 bad_request` for another action; `403 not_elevated` when not running as
+administrator / root; `409 busy` while an update is being installed or a request is already
+pending. SimpleAdmin isn't a service, so it doesn't start again after a restart.
 
 ## Terminal
 

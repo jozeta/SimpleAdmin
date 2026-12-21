@@ -1179,6 +1179,35 @@ class TerminalTests(ContractCase):
         self.assertTrue(self.gone_within(f"sleep {marker}", 1), "the shell outlived SimpleAdmin")
 
 
+@unittest.skipIf(KIND == "ps", "Windows power follows the Windows server (CLAUDE.md)")
+@unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0,
+                 "running as root: a power test could restart this computer")
+class PowerTests(ContractCase):
+    def test_status(self):
+        _, client = self.logged_in()
+        resp = client.get("/api/power")
+        self.assertEqual(resp.status, 200)
+        body = resp.json()
+        self.assertEqual(set(body), {"elevated", "actions", "how", "busy"})
+        self.assertEqual(body["actions"], ["restart", "shutdown"])
+        self.assertEqual(set(body["how"]), {"restart", "shutdown"})
+        self.assertIs(body["elevated"], False)
+        self.assertIsNone(body["busy"])
+
+    def test_refusals(self):
+        _, client = self.logged_in()
+        self.assertEqual(client.post("/api/power", {"action": "reboot"}).status, 400)
+        resp = client.post("/api/power", {"action": "restart"})
+        self.assertEqual((resp.status, resp.json()["error"]), (403, "not_elevated"))
+        self.assertIn("root", resp.json()["message"])
+        self.assertEqual(self.start().client().get("/api/power").status, 401)
+
+    def test_off_with_features(self):
+        _, client = self.logged_in(FEATURES={"power": False})
+        self.assertEqual(client.get("/api/power").json()["error"], "feature_off")
+        self.assertEqual(client.post("/api/power", {"action": "restart"}).status, 403)
+
+
 @unittest.skipIf(KIND == "ps", "Windows services backend follows the Windows server (CLAUDE.md)")
 class ServicesTests(ContractCase):
     def test_list_and_details(self):

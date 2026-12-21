@@ -189,6 +189,14 @@ body { min-height: 100dvh; }
                 padding: var(--lg-space-xs) var(--lg-space-xs) 0; }
 .sa-page-title { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.02em; }
 .sa-later { padding: var(--lg-space-xl) var(--lg-space-m); }
+/* Power: a note, then one card per action */
+.sa-power-host { display: grid; gap: var(--lg-space-m); }
+.sa-power-cards { display: grid; gap: var(--lg-space-m); grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+.sa-power-card { display: flex; flex-direction: column; gap: var(--lg-space-s); padding: var(--lg-space-l); }
+.sa-power-title { margin: 0; font-size: var(--lg-text-l, 1.25rem); }
+.sa-power-card p { margin: 0; }
+.sa-power-actions { margin-top: auto; padding-top: var(--lg-space-s); }
+.sa-power-actions .lg-btn { min-height: 44px; }
 
 .sa-live { display: inline-flex; align-items: center; gap: var(--lg-space-s); margin: 0; font-size: var(--lg-fs-small); font-variant-numeric: tabular-nums; }
 .sa-live-dot { position: relative; width: 8px; height: 8px; border-radius: 50%; background: var(--lg-ok); flex: none; }
