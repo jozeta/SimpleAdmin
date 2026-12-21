@@ -19,6 +19,7 @@ getty@tty1.service                   loaded    active   running Getty on tty1
 broken.service                       bad-setting active running Broken but running
 rescue.service                       loaded    inactive dead    Rescue Shell
 timesyncd.service                    masked    inactive dead    timesyncd.service
+masked-running.service               masked    active   running Masked while running
 debug-shell.service                  loaded    inactive dead    Early root shell
 """
 UNIT_FILES = """\
@@ -36,6 +37,8 @@ systemd-poweroff.service                   static          -
 emergency.service                          static          -
 legacy-init.service                        generated       -
 uuidd.service                              indirect        enabled
+systemd-hibernate-resume@dev-sda2.service  generated       -
+systemd-cryptsetup@root.service            generated       -
 """
 LAUNCHD = """\
 gui/501 = {
@@ -179,9 +182,15 @@ class SystemdTests(unittest.TestCase):
                      # unloaded static units: pulled in by others, such as reboot and power off
                      "systemd-reboot.service", "systemd-poweroff.service", "emergency.service",
                      "rescue.service", "debug-shell.service",  # loaded, but power or a root shell
-                     "timesyncd.service"):  # masked
+                     "timesyncd.service",  # masked
+                     # generated per device: starting one is never what an admin means
+                     "systemd-hibernate-resume@dev-sda2.service",
+                     "systemd-cryptsetup@root.service"):
 
             self.assertNotIn(gone, by)
+        # Masking doesn't stop a service: a running masked one can still be stopped.
+        self.assertEqual((by["masked-running.service"]["state"],
+                          by["masked-running.service"]["detail"]), ("running", "masked"))
         for real in ("legacy-init.service", "uuidd.service"):  # SysV scripts, socket-activated
             self.assertEqual(by[real]["state"], "stopped")
         # A unit with a broken file keeps its real state, not "stopped, not loaded".

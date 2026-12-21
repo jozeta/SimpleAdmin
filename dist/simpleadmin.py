@@ -20482,7 +20482,8 @@ _NOT_STARTABLE = ("masked", "masked-runtime", "alias")
 # it isn't listed. Generated (SysV scripts) and indirect (socket-activated) units are services.
 _PULLED_IN = ("static", "transient")
 # Starting these powers off, reboots, sleeps or drops to a rescue shell: never listed, loaded or
-# not (power is the Power section's, with its own confirmation).
+# not (power is the Power section's, with its own confirmation). Best effort by name: a vendor
+# unit can do the same under another name, which is why the page asks before every start.
 _POWER_UNITS = frozenset("%s.service" % n for n in (
     "systemd-poweroff", "systemd-reboot", "systemd-halt", "systemd-kexec", "systemd-soft-reboot",
     "systemd-suspend", "systemd-hibernate", "systemd-hybrid-sleep",
@@ -20514,8 +20515,8 @@ def parse_systemd_units(text):
         parts = line.lstrip("\u25cf* ").split(None, 4)
         if len(parts) < 4 or not parts[0].endswith(".service"):
             continue
-        if ((parts[1] == "not-found" and parts[2] == "inactive") or parts[1] in _NOT_STARTABLE
-                or parts[0] in _POWER_UNITS):
+        gone = parts[1] == "not-found" or parts[1] in _NOT_STARTABLE  # masking doesn't stop one
+        if (gone and parts[2] == "inactive") or parts[0] in _POWER_UNITS:
             continue
         units.append({"name": parts[0], "load": parts[1], "active": parts[2], "sub": parts[3],
                       "description": parts[4].strip() if len(parts) > 4 else ""})
@@ -20697,7 +20698,8 @@ class Services:
         # it is still installed and can be started, so its unit file is listed as stopped.
         loaded = {u["name"] for u in units}
         for name, boot in files.items():
-            if (name in loaded or name.endswith("@.service") or boot in _NOT_STARTABLE
+            # "@": a template or an instance generated per device (cryptsetup, fsck, resume).
+            if (name in loaded or "@" in name or boot in _NOT_STARTABLE
                     or boot in _PULLED_IN or name in _POWER_UNITS):
                 continue
             if not _UNIT_RE.fullmatch(name):

@@ -380,10 +380,11 @@ empty.
 
 - systemd: every loaded `.service` unit (`systemctl list-units --type=service --all`), and every
   installed one systemd has unloaded (from `list-unit-files`, `stopped` with `detail` `not loaded`;
-  masked units, aliases, templates and units others pull in (`static` and the like) left out).
+  masked units, aliases, templates, instances (`name@x`) and units others pull in (`static` and the
+  like) left out; a masked unit that is still running stays listed so it can be stopped).
   Units that power off, reboot, suspend, switch to rescue or emergency mode or open the debug
-  shell are never listed, so they can't be started from here (the page also asks before every
-  start, stop and restart). `id` is the unit name, `name` the same without `.service`, `boot` its unit-file state (`enabled`,
+  shell are never listed, so they can't be started from here. That list goes by name and is best
+  effort; the page asks before every start, stop and restart, naming the service. `id` is the unit name, `name` the same without `.service`, `boot` its unit-file state (`enabled`,
   `disabled`, `static`, …, or `null`), `scope` `system`, and `needs_admin` is always `true`.
 - launchd: the jobs of the `system` domain and of `gui/<uid>` for SimpleAdmin's own account, apart
   from running apps (`application.*` labels). `id` is `<domain>/<label>`, `name` the label,
