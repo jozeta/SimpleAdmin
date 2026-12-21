@@ -1,4 +1,5 @@
-// Playwright fixtures: `server` starts a configured SimpleAdmin (the Python build) for one test
+// Playwright fixtures (`page` never lets the real updates check run, see NO_UPDATES_CHECK):
+// `server` starts a configured SimpleAdmin (the Python build) for one test
 // through the contract harness and stops it afterwards; `serverSettings` overrides its settings
 // (test.use({ serverSettings: { IDLE_TIMEOUT_MINUTES: 2.1 } })). `cspErrors` collects console
 // messages about Content Security Policy or Trusted Types violations.
@@ -35,8 +36,16 @@ function startServer(settings) {
   });
 }
 
+// An updates check would run the computer's real package tools (brew update, softwareupdate):
+// every page gets a stand-in that answers "never checked", which a test can route over.
+export const NO_UPDATES_CHECK = { checking: false, checked_at: null, elevated: false, sources: [], restart_needed: false };
+
 export const test = base.extend({
   serverSettings: [{}, { option: true }],
+  page: async ({ page }, use) => {
+    await page.route("**/api/updates/check", (route) => route.fulfill({ status: 202, json: NO_UPDATES_CHECK }));
+    await use(page);
+  },
   server: async ({ serverSettings }, use) => {
     const server = await startServer(serverSettings);
     await use(server);

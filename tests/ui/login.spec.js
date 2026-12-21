@@ -26,7 +26,9 @@ test("no console CSP violations", async ({ page, server, cspErrors }) => {
   await page.getByRole("link", { name: "Logs" }).first().click();
   await expect(page.getByRole("heading", { name: "Logs", level: 1 })).toBeVisible();
   await page.getByRole("link", { name: "Updates" }).first().click();
-  await expect(page.getByText("Coming in a later version")).toBeVisible();
+  await expect(page.getByText("No update tool found")).toBeVisible();  // the fixture's stand-in check
+  await page.getByRole("link", { name: "Power" }).first().click();
+  await expect(page.getByRole("button", { name: "Restart…" })).toBeVisible();
   await page.getByRole("link", { name: "Dashboard" }).first().click();
   await page.waitForTimeout(2500);
   expect(cspErrors).toEqual([]);

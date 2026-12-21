@@ -146,6 +146,8 @@ def feature_for(path):
         return "services"
     if path == "/api/logs" or path.startswith("/api/logs/"):
         return "logs"
+    if path == "/api/updates" or path.startswith("/api/updates/"):
+        return "updates"
     return FEATURE_PATHS.get(path)
 
 
@@ -753,6 +755,8 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", "/api/services"): self._api_services,
             ("GET", "/api/services/info"): self._api_services_info,
             ("POST", "/api/services/action"): self._api_services_action,
+            ("GET", "/api/updates"): self._api_updates,
+            ("POST", "/api/updates/check"): self._api_updates_check,
             ("GET", "/api/power"): self._api_power,
             ("POST", "/api/power"): self._api_power_request,
             ("GET", "/api/logs"): self._api_logs,
@@ -885,7 +889,20 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, self._stats())
 
     def _api_security(self, token):
-        self._json(200, self.server.security.get())
+        body = dict(self.server.security.get())
+        if self.server.settings.features.get("updates", True):
+            # fresh on every look: the checks are cached, the updates check runs on its own
+            updates = self.server.updates.state()
+            body["checks"] = list(body["checks"]) + [self.server.updates.summary_check()]
+            body["updates"] = {"checking": updates["checking"],
+                               "checked_at": updates["checked_at"]}
+        self._json(200, body)
+
+    def _api_updates(self, token):
+        self._json(200, self.server.updates.state())
+
+    def _api_updates_check(self, token):
+        self._json(202, self.server.updates.check())
 
     # ---- files (52-files.py does the work; these turn requests into calls)
 
@@ -1602,6 +1619,7 @@ class Server(ThreadingHTTPServer):
         self.files = FileArea(settings.file_root)
         self.processes = Processes(elevated=self.is_elevated)
         self.services = Services(elevated=self.is_elevated)
+        self.updates = Updates(elevated=self.is_elevated)
         self.power = Power(elevated=self.is_elevated)
         self._real_paths = {}  # program path -> resolved path, for files_path()
         self.logs = Logs(elevated=self.is_elevated)

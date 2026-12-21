@@ -635,6 +635,11 @@ class SecurityTests(ContractCase):
             self.assertIn(check["state"], self.STATES, check)
             self.assertIsInstance(check["how"], str)
         self.assertIs(client.get("/api/system").json()["features"]["security"], True)
+        if KIND == "py":  # the Windows server gets updates with the Windows backend
+            # never checked here (nothing starts a check but POST /api/updates/check)
+            self.assertEqual(body["updates"], {"checking": False, "checked_at": None})
+            item = next(c for c in body["checks"] if c["id"] == "updates")
+            self.assertEqual(item["state"], "unknown")
 
     def test_security_reflects_the_settings(self):
         _, client = self.logged_in(PASSWORD="")
@@ -1177,6 +1182,34 @@ class TerminalTests(ContractCase):
         self.assertEqual(client.post("/api/stop").status, 202)
         self.assertIsNotNone(running.wait_exit(8), "server still running after /api/stop")
         self.assertTrue(self.gone_within(f"sleep {marker}", 1), "the shell outlived SimpleAdmin")
+
+
+@unittest.skipIf(KIND == "ps", "Windows updates follow the Windows server (CLAUDE.md)")
+class UpdatesTests(ContractCase):
+    """Never starts a check: that would run the real package tools."""
+
+    def test_status_before_any_check(self):
+        _, client = self.logged_in()
+        resp = client.get("/api/updates")
+        self.assertEqual(resp.status, 200)
+        body = resp.json()
+        self.assertEqual(set(body), {"checking", "checked_at", "elevated", "sources",
+                                     "restart_needed"})
+        self.assertEqual((body["checking"], body["checked_at"], body["sources"]),
+                         (False, None, []))
+        self.assertIs(body["elevated"], False)
+
+    def test_refusals(self):
+        self.assertEqual(self.start().client().get("/api/updates").status, 401)
+        _, client = self.logged_in(FEATURES={"updates": False})
+        self.assertEqual(client.get("/api/updates").json()["error"], "feature_off")
+        self.assertEqual(client.post("/api/updates/check", {}).status, 403)
+        checks = client.get("/api/security").json()
+        self.assertNotIn("updates", checks)
+        self.assertNotIn("updates", [c["id"] for c in checks["checks"]])
+        _, client = self.logged_in()
+        self.assertEqual(client.post("/api/updates", {}).status, 405)
+        self.assertEqual(client.get("/api/updates/check").status, 405)
 
 
 @unittest.skipIf(KIND == "ps", "Windows power follows the Windows server (CLAUDE.md)")

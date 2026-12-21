@@ -113,7 +113,9 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `GET /api/power` | session; `power` on | `{elevated, actions, how, busy}` (see "Power") |
 | `POST /api/power` `{action}` | session + origin + header; `power` on; elevated | `202 {action}`; `400 bad_request`; `403 not_elevated`; `409 busy`; `501 not_supported` |
 | `POST /api/services/action` `{id, action}` | session + origin + header; `services` on | `200 {service}`; `400 bad_request`; `404 not_found`; `403 not_elevated`; `409 masked` (start or restart of a masked unit); `502 failed {message}`; `501 not_supported` |
-| `GET /api/security` | session; `security` on | `{checks:[{id, title, state, detail, how}], checked_at}` (see "Security checks") |
+| `GET /api/security` | session; `security` on | `{checks:[{id, title, state, detail, how}], checked_at, updates?}` (see "Security checks") |
+| `GET /api/updates` | session; `updates` on | `{checking, checked_at, elevated, sources, restart_needed}` (see "Updates") |
+| `POST /api/updates/check` | session + origin + header; `updates` on | `202` and the same answer: a check starts unless one runs |
 | `WS /ws/terminal?cols=C&rows=R` | session + `Origin` at the handshake; `terminal` on | The account's shell in a pseudo-terminal (see "Terminal"); `400 bad_request` for a size outside 1–1000, `503 busy` when 8 are open, `500 no_shell` if the shell can't start |
 | `WS /ws/logs?<query>` | session + `Origin` at the handshake; `logs` on | New log entries as they come (see "Logs", following) |
 | `WS /ws/stats` | session + `Origin` at the handshake; `dashboard` on | A stats object (as `/api/stats`) every 2 s; closed with code 1008 within 1 s of the session ending (logout) |
@@ -623,9 +625,36 @@ The list, in this order (a check that doesn't apply is left out):
 | `auto_updates` | `defaults read /Library/Preferences/com.apple.SoftwareUpdate` (`AutomaticCheckEnabled`, `AutomaticDownload`, `CriticalUpdateInstall`; missing keys are macOS's defaults) | apt: `APT::Periodic::Unattended-Upgrade` from every `apt.conf.d` file (last wins) + `unattended-upgrade`; dnf: `dnf-automatic-install.timer`, or `dnf-automatic`/`dnf5-automatic` timer with `apply_updates = yes` |
 | `ssh` | — | `/etc/ssh/sshd_config` (with `Include`; a `Match` in an included file ends only that file), only when it exists; passwords count as accepted through `PasswordAuthentication` or keyboard-interactive with `UsePAM yes`; an unreadable file gives `unknown` |
 | `mac` | — | AppArmor or SELinux enforcing |
+| `updates` | the last updates check (see "Updates"), fresh on every look; only while `updates` is on | same |
+
+With `updates` on, the answer also has `updates: {checking, checked_at}` so the page can ask for
+a check when there has been none (`checked_at` null) and look again while one runs. A look at
+the checks never starts one.
 
 Windows: not built yet; it gets the same endpoint and shape (Defender, firewall profiles,
 BitLocker, Windows Update) with the Windows server.
+
+## Updates
+
+Read-only so far (installing comes in 0.6 step 2). Nothing starts a check but
+`POST /api/updates/check` (the pages ask for one when there has been none); it runs in the
+background, one at a time, and `GET /api/updates` gives the last result:
+`{checking, checked_at (Unix seconds, null: never), elevated, restart_needed, sources:
+[{id, name, note, error, updates: [{id, name, current, available, restart, security}]}]}`.
+While a check runs, `sources` holds the ones done so far.
+
+| source | lists with | refreshes first |
+| --- | --- | --- |
+| `softwareupdate` (macOS) | `softwareupdate -l` (`Action: restart` → `restart`) | — |
+| `brew` (macOS, Linux) | `brew outdated --json=v2` as the user, pinned left out | `brew update`; not run as root (Homebrew refuses), so `note` says so |
+| `apt` | `apt list --upgradable` (`-security` suite → `security`) | `apt-get update` as root; otherwise `note` says the lists weren't refreshed |
+| `dnf` | `dnf -q check-update` (exit 100: updates) | dnf refreshes by itself |
+| `pacman` | `checkupdates` (pacman-contrib), else `pacman -Qu` with a `note` | — |
+| `zypper` | `zypper --non-interactive --quiet list-updates` | — |
+
+A failed refresh is a `note`; a failed listing is that source's `error` (the tool's first line,
+or a timeout after 300 s). `restart_needed` is true when installed updates wait for a restart
+(`/var/run/reboot-required`); an update that will restart the computer has `restart: true`.
 
 ## Login back-off
 

@@ -1,0 +1,253 @@
+"""Updates step 1: the parsers for each tool, the sources found, the background check and the
+Security section's item. No real tool runs: every command is faked."""
+import subprocess
+import unittest
+from pathlib import Path
+
+from tests.helpers import load_built_python
+
+sa = load_built_python()
+FIX = Path(__file__).parent / "fixtures"
+
+APT = """Listing...
+WARNING: apt does not have a stable CLI interface. Use with caution in scripts.
+
+libssl3/jammy-updates,jammy-security 3.0.2-0ubuntu1.18 amd64 [upgradable from: 3.0.2-0ubuntu1.15]
+tzdata/jammy-updates 2024a-0ubuntu0.22.04.1 all [upgradable from: 2023c-0ubuntu0.22.04.2]
+"""
+
+DNF = """
+kernel.x86_64                        6.8.9-300.fc40          updates
+openssl-libs.x86_64                  1:3.2.1-2.fc40          updates
+openssl-libs.i686                    1:3.2.1-2.fc40          updates
+Obsoleting Packages
+grub2-tools.x86_64                   1:2.06-121.fc40         updates
+"""
+
+PACMAN = """linux 6.8.9.arch1-1 -> 6.9.1.arch1-1
+firefox 125.0.3-1 -> 126.0-1 [ignored]
+"""
+
+ZYPPER = """S | Repository | Name   | Current Version | Available Version | Arch
+--+------------+--------+-----------------+-------------------+-------
+v | Main       | bash   | 5.2.15-1.1      | 5.2.21-1.1        | x86_64
+v | Main       | curl   | 8.6.0-1.1       | 8.7.1-1.1         | x86_64
+"""
+
+BREW = """{"formulae": [
+  {"name": "bash", "installed_versions": ["5.3.15"], "current_version": "5.3.20",
+   "pinned": false, "pinned_version": null},
+  {"name": "node", "installed_versions": ["22.1"], "current_version": "23.0",
+   "pinned": true, "pinned_version": "22.1"}],
+ "casks": [{"name": "firefox", "installed_versions": ["125.0"], "current_version": "126.0"}]}
+"""
+
+
+class ParserTests(unittest.TestCase):
+    def test_softwareupdate_real_output(self):
+        got = sa.parse_softwareupdate((FIX / "softwareupdate_list.txt").read_text())
+        self.assertEqual([u["id"] for u in got],
+                         ["Command Line Tools for Xcode 27.3-27.3", "macOS 27.3-26C62"])
+        self.assertEqual(got[1]["name"], "macOS 27.3")
+        self.assertEqual(got[1]["available"], "27.3")
+        self.assertEqual([u["restart"] for u in got], [False, True])
+        self.assertEqual(sa.parse_softwareupdate("Software Update Tool\n\nNo new software "
+                                                 "available.\n"), [])
+
+    def test_apt(self):
+        got = sa.parse_apt(APT)
+        self.assertEqual([(u["name"], u["current"], u["available"], u["security"]) for u in got],
+                         [("libssl3", "3.0.2-0ubuntu1.15", "3.0.2-0ubuntu1.18", True),
+                          ("tzdata", "2023c-0ubuntu0.22.04.2", "2024a-0ubuntu0.22.04.1",
+                           False)])
+
+    def test_dnf_stops_at_obsoleting_and_lists_a_name_once(self):
+        got = sa.parse_dnf(DNF)
+        self.assertEqual([(u["name"], u["available"]) for u in got],
+                         [("kernel", "6.8.9-300.fc40"), ("openssl-libs", "1:3.2.1-2.fc40")])
+
+    def test_pacman_leaves_out_ignored(self):
+        got = sa.parse_pacman(PACMAN)
+        self.assertEqual([(u["name"], u["current"], u["available"]) for u in got],
+                         [("linux", "6.8.9.arch1-1", "6.9.1.arch1-1")])
+
+    def test_zypper(self):
+        got = sa.parse_zypper(ZYPPER)
+        self.assertEqual([(u["name"], u["current"], u["available"]) for u in got],
+                         [("bash", "5.2.15-1.1", "5.2.21-1.1"), ("curl", "8.6.0-1.1", "8.7.1-1.1")])
+
+    def test_brew_leaves_out_pinned(self):
+        got = sa.parse_brew_outdated(BREW)
+        self.assertEqual([(u["name"], u["current"], u["available"]) for u in got],
+                         [("bash", "5.3.15", "5.3.20"), ("firefox", "125.0", "126.0")])
+        for bad in ("not json", "[]", '{"formulae": 3}'):
+            if bad == '{"formulae": 3}':
+                self.assertEqual(sa.parse_brew_outdated(bad), [])
+            else:
+                with self.assertRaises(sa.UpdatesError):
+                    sa.parse_brew_outdated(bad)
+
+
+class Tools:
+    """A fake runner: argv[0] basename (and argv[1]) -> (code, out, err), or an exception."""
+
+    def __init__(self, answers):
+        self.answers = answers
+        self.calls = []
+
+    def __call__(self, argv, env, timeout):
+        self.calls.append((argv, env))
+        key = argv[0].rsplit("/", 1)[-1] + " " + argv[1]
+        answer = self.answers.get(key, (0, "", ""))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+class InlineThread:
+    def __init__(self, target, daemon=None, name=None):
+        self.target = target
+
+    def start(self):
+        self.target()
+
+
+class SourceTests(unittest.TestCase):
+    def test_linux_sources(self):
+        tools = {"apt-get", "apt", "dnf", "pacman", "zypper"}
+        got = sa.update_sources("linux", False, lambda n: n if n in tools else None, "/home/me")
+        self.assertEqual([s["id"] for s in got], ["apt", "dnf", "pacman", "zypper"])
+        apt = got[0]
+        self.assertIsNone(apt["refresh"])  # refreshing needs root
+        self.assertIn("weren't refreshed", apt["note"])
+        self.assertEqual(sa.update_sources("linux", True, lambda n: n if n in tools else None,
+                                           "/root")[0]["refresh"], ["apt-get", "update", "-q"])
+        self.assertEqual(got[2]["list"], ["pacman", "-Qu"])
+        with_cu = sa.update_sources("linux", False,
+                                    lambda n: n if n in tools | {"checkupdates"} else None, "/")
+        self.assertEqual(with_cu[2]["list"], ["checkupdates"])
+
+    def test_mac_sources_and_brew(self):
+        have = {"softwareupdate", "/opt/homebrew/bin/brew"}
+        got = sa.update_sources("darwin", False, lambda n: n if n in have else None, "/Users/me")
+        self.assertEqual([s["id"] for s in got], ["softwareupdate", "brew"])
+        brew = got[1]
+        self.assertEqual(brew["env"]["HOME"], "/Users/me")
+        self.assertEqual(brew["env"]["HOMEBREW_NO_AUTO_UPDATE"], "1")
+        self.assertTrue(brew["env"]["PATH"].startswith("/opt/homebrew/bin:"))
+        self.assertFalse(brew["skip"])
+        as_root = sa.update_sources("darwin", True, lambda n: n if n in have else None, "/var/root")
+        self.assertTrue(as_root[1]["skip"])
+        self.assertIn("root", as_root[1]["note"])
+
+
+class CheckTests(unittest.TestCase):
+    def updates(self, answers, platform="linux", have=("apt-get", "apt"), elevated=False,
+                reboot=False, checked=True):
+        self.tools = Tools(answers)
+        u = sa.Updates(elevated=lambda: elevated, run=self.tools,
+                       which=lambda n: n if n in have else None, platform=platform,
+                       exists=lambda p: reboot and p == "/var/run/reboot-required",
+                       home="/home/me", clock=lambda: 1700000000.0, thread=InlineThread)
+        if checked:
+            u.check()
+        return u
+
+    def test_only_check_starts_a_check(self):
+        u = self.updates({"apt list": (0, APT, "")}, checked=False)
+        self.assertIsNone(u.state()["checked_at"])  # a look never runs a tool
+        self.assertEqual(self.tools.calls, [])
+        u.check()
+        body = u.state()
+        self.assertFalse(body["checking"])
+        self.assertEqual(body["checked_at"], 1700000000.0)
+        self.assertEqual(len(body["sources"][0]["updates"]), 2)
+        self.assertIsNone(body["sources"][0]["error"])
+
+    def test_a_failing_tool_is_said_per_source(self):
+        u = self.updates({"apt list": (100, "", "E: Could not open lock file\n"),
+                          "dnf -q": subprocess.TimeoutExpired(["dnf"], 300)},
+                         have=("apt-get", "apt", "dnf"))
+        sources = u.state()["sources"]
+        self.assertEqual(sources[0]["error"], "E: Could not open lock file")
+        self.assertIn("didn't answer within 300 s", sources[1]["error"])
+
+    def test_dnf_exit_100_means_updates(self):
+        u = self.updates({"dnf -q": (100, DNF, "")}, have=("dnf",))
+        self.assertEqual(len(u.state()["sources"][0]["updates"]), 2)
+
+    def test_a_failed_refresh_is_a_note(self):
+        u = self.updates({"apt-get update": (100, "", "E: network unreachable"),
+                          "apt list": (0, APT, "")}, elevated=True)
+        source = u.state()["sources"][0]
+        self.assertIsNone(source["error"])
+        self.assertIn("network unreachable", source["note"])
+
+    def test_restart_needed(self):
+        self.assertTrue(self.updates({}, reboot=True).state()["restart_needed"])
+        mac = self.updates({"softwareupdate -l": (0, (FIX / "softwareupdate_list.txt")
+                                                  .read_text(), "")},
+                           platform="darwin", have=("softwareupdate",))
+        # an update that will restart isn't one waiting for a restart
+        self.assertFalse(mac.state()["restart_needed"])
+        item = mac.summary_check()
+        self.assertIn("2 updates are waiting. 1 of them restarts the computer.", item["detail"])
+        self.assertNotIn("finish installing", item["detail"])
+
+    def test_a_check_while_one_runs_doesnt_start_another(self):
+        started = []
+
+        class Held:
+            def __init__(self, target, daemon=None, name=None):
+                started.append(target)
+
+            def start(self):
+                pass
+        u = sa.Updates(elevated=lambda: False, run=Tools({}), which=lambda n: None,
+                       platform="linux", exists=lambda p: False, home="/", thread=Held)
+        self.assertTrue(u.check()["checking"])
+        u.check()
+        self.assertEqual(len(started), 1)
+
+
+class SecurityItemTests(CheckTests):
+    def test_waiting_updates_need_attention(self):
+        item = self.updates({"apt list": (0, APT, "")}).summary_check()
+        self.assertEqual((item["id"], item["state"]), ("updates", "attention"))
+        self.assertIn("2 updates are waiting (1 for security).", item["detail"])
+        self.assertIn("Updates page", item["how"])
+
+    def test_up_to_date(self):
+        item = self.updates({"apt list": (0, "Listing...\n", "")}).summary_check()
+        self.assertEqual(item["state"], "ok")
+        self.assertEqual(item["detail"], "No updates are waiting.")
+
+    def test_a_restart_waiting(self):
+        item = self.updates({"apt list": (0, "", "")}, reboot=True).summary_check()
+        self.assertEqual(item["state"], "attention")
+        self.assertIn("restart", item["detail"])
+
+    def test_not_yet_checked_is_pending(self):
+        u = sa.Updates(elevated=lambda: False, run=Tools({}), which=lambda n: None,
+                       platform="linux", exists=lambda p: False, home="/",
+                       thread=lambda target, daemon, name: type(
+                           "T", (), {"start": lambda s: None})())
+        self.assertIn("haven't been checked", u.summary_check()["detail"])
+        u.check()
+        item = u.summary_check()
+        self.assertEqual(item["state"], "unknown")
+        self.assertIn("Checking for updates", item["detail"])
+
+    def test_no_tool(self):
+        item = self.updates({}, have=()).summary_check()
+        self.assertEqual(item["state"], "unknown")
+        self.assertIn("No update tool", item["detail"])
+
+    def test_every_tool_failed(self):
+        item = self.updates({"apt list": (1, "", "E: broken")}).summary_check()
+        self.assertEqual(item["state"], "unknown")
+        self.assertIn("E: broken", item["detail"])
+
+
+if __name__ == "__main__":
+    unittest.main()
