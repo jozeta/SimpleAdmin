@@ -114,7 +114,10 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/files/new` `{path, name}` | as above | `201` an empty file; `409 exists` |
 | `POST /api/files/move` `{from, to, name?}` | as above | `204`; `409 exists`; `400 into_itself`; `400 other_disk` |
 | `POST /api/files/copy` `{from, to, name?}` | as above | `201`; `409 exists`; `400 into_itself`; `400 too_deep`; `400 too_many`; `409 busy`; `507 no_space` |
-| `GET /api/files/info?path=` | session; `files` on | `{name, path, type, size, items, partial, mtime, ctime, created, mode, mode_octal, owner, group, link_inside}` |
+| `GET /api/files/info?path=` | session; `files` on | `{name, path, type, size, items, partial, mtime, ctime, created, mode, mode_octal, owner, group, link_inside, system}` |
+| `GET /api/files/search?path=&q=&content=0\|1` | session; `files` on | `{results:[{path, kind, size, mtime, line, snippet}], truncated, reason}` (see "Search") |
+| `POST /api/files/chmod` `{path, mode, recursive}` | session + origin + header; `files` on | `200 {changed, skipped, hard_links}`; `400 bad_mode`; `400 special_bits`; `400 is_link`; `409 hard_link`; `400 too_many` |
+| `POST /api/files/chown` `{path, owner, group, recursive}` | as above; root only | `200 {changed, skipped, hard_links}`; `403 not_elevated`; `400 unknown_user`; `400 unknown_group`; `400 is_link`; `409 hard_link` |
 | `GET /api/files/text?path=` | session; `files` and `editor` on | `{text, mtime_ns, size}`; `413 too_large` over 1 MiB; `415 not_text` |
 | `POST /api/files/text` `{path, text, expect}` | session + origin + header; `files` and `editor` on | `200 {mtime_ns, size}`; `409 changed`; `413 too_large` |
 | `GET /api/processes[?auto=1]` | session; `processes` on | `{me, elevated, total_mem, processes:[{pid, ppid, name, user, cpu_pct, mem, command, start, path, files_path}]}` (see "Processes"); `auto=1` is not activity |
@@ -364,7 +367,50 @@ somewhere else afterwards (SimpleAdmin still never follows a link out of `FILE_R
 then never revealed, nor its length: `size` is 0). For a folder, `size` (bytes of regular files) and `items` (every entry, at any
 depth, links not followed) stop at 100 000 entries or 3 s with `partial: true`. `mode` is like
 `rwxr-xr-x`, `mode_octal` like `0755`; `owner` and `group` are names, or the number when unknown;
-`created` is `null` where the disk doesn't record it.
+`created` is `null` where the disk doesn't record it. `system` is `true` for a path the web app asks
+about before changing its permissions or owner: one in `/bin`, `/sbin`, `/usr`, `/lib*`, `/boot`,
+`/etc`, `/dev`, `/proc`, `/sys`, `/run`, `/System`, `/Library`, `/private/etc`, `/var/db`,
+`/private/var/db` or `/var/lib`, one of the top folders `/`, `/home`, `/Users`, `/var`, `/private`,
+`/private/var`, `/opt`, `/root`, `/srv`, `/tmp`, `/private/tmp`, `/mnt`, `/media`, `/Volumes`,
+`/Applications`, `/snap` themselves (not what they hold), or anything on a pseudo filesystem.
+
+Search: `GET /api/files/search` looks below the folder `path` for entries whose name matches `q`:
+case-insensitive (Unicode NFC, case folded); with `*` (any run) or `?` (one character) the pattern
+must match the whole name (matched in linear time, never as a regular expression), otherwise `q` is
+any part of the name. `q` is 1–200 characters on one line, not only spaces (`400 bad_request`);
+`content` is `0` (default) or `1`. With `content=1` it also reports regular files up to 2 MiB that
+look like text (no NUL in the first 8 KiB) holding `q` as plain text, case-insensitive: `line` is
+the first matching line's number (from 1) and `snippet` that line, trimmed, at most 200 characters
+around the match; both are `null` for a name match. `kind` is `dir`, `file`, `link` or `other` as in
+a listing, `size` 0 except for files. The walk goes through descriptors, never follows a link, never
+crosses onto another disk (so `/proc`, `/sys` and network mounts are skipped when searching from
+`/`), skips folders it can't read, and goes at most 32 folders down. Contents are never read on a
+pseudo filesystem. Results come folder by folder, each folder's entries by name before its
+subfolders. It stops at 500 results (`truncated: true, reason: "limit"`) or after 20 s
+(`reason: "time"`); otherwise `truncated` is `false` and `reason` `null`. Hidden entries are
+included (the web app filters them as the listing does).
+
+Permissions and owner: `chmod` sets the permission bits of `path` from `mode`, 3 or 4 octal digits
+(`400 bad_mode`). Setuid, setgid and sticky are never changed here: the mode's special bits must
+equal the entry's own (`400 special_bits`). `chown` (root only, `403 not_elevated`) gives it to
+`owner` and/or `group`: names, or numbers as `chown` takes them; `""` keeps that one, and at least
+one is needed (`400 unknown_user` / `400 unknown_group` for a name that doesn't exist). The system
+may clear setuid and setgid on a chown, as `chown` does. Only files and folders can be changed
+(`400 not_a_file`); a link is refused (`400 is_link`), never followed, and the top folder can't be
+changed (`400 bad_path`). `recursive: true` (a JSON boolean; default `false`) on a folder also
+changes everything in it, contents before the folder itself, so a mode that takes away the way in
+still reaches everything; each item keeps its own special bits. Links, devices, FIFOs and sockets
+inside are skipped, as is what can't be changed (another account's file) and what lies over 64
+levels down; a folder that can't be opened even after its own change counts as one skipped. A tree
+of over 100 000 items (counted in at most 30 s) is refused first (`400 too_many`). Running as root,
+a regular file with other names (hard links, `st_nlink > 1`) may be a system file linked into a
+user's folder: it is refused at the top (`409 hard_link`) and skipped inside, counted in both
+`skipped` and `hard_links`. Every change goes through a descriptor of the entry (Linux `O_PATH`,
+else an open without following links), so what is checked is what is changed; where it can't be
+opened (macOS, a file its owner can't read) the change is made by name without following links.
+The answer counts what `changed` and what was `skipped`. Each change prints one console line, such
+as `Changed permissions of docs/a.txt to 0640`. Both are refused in read-only
+mode.
 
 `FEATURES["files"]` off refuses all of these with `403 feature_off`; `FEATURES["editor"]` off refuses
 only `/api/files/text`.

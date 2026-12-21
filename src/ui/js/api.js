@@ -2,7 +2,8 @@
 //   request(method, path, body?) -> Promise<json | null>: every call sends X-SimpleAdmin: 1 and the
 //     session cookie (credentials "same-origin"; fetch adds the Origin on same-origin POSTs). A
 //     non-2xx answer throws ApiError(code, message, status); a network failure throws
-//     ApiError("network", ..., 0). 204 resolves to null.
+//     ApiError("network", ..., 0). 204 resolves to null. opts.signal (an AbortSignal) stops it:
+//     ApiError("aborted", ..., 0).
 //   openStats(onMessage, onClose) -> {close()}: the /ws/stats stream; onMessage gets each parsed
 //     stats object, onClose(event) runs once when the socket ends for any reason other than close().
 //   noteActivity(): the same for activity that isn't a request (keystrokes in the terminal).
@@ -48,8 +49,9 @@ export function noteActivity() {
 // Paths that don't count as activity: the session probe needs no login.
 const NOT_ACTIVITY = new Set(["/api/session", "/api/login"]);
 
-export async function request(method, path, body) {
+export async function request(method, path, body, opts = {}) {
   const init = {
+    signal: opts.signal,
     method,
     credentials: "same-origin",
     cache: "no-store",
@@ -62,12 +64,19 @@ export async function request(method, path, body) {
   let res;
   try {
     res = await fetch(path, init);
-  } catch {
+  } catch (err) {
+    if (err && err.name === "AbortError") throw new ApiError("aborted", "Stopped.", 0);
     throw new ApiError("network", "SimpleAdmin isn't answering.", 0);
   }
   let data = null;
   if (res.status !== 204) {
-    const text = await res.text();
+    let text;
+    try {
+      text = await res.text();
+    } catch (err) {
+      if (err && err.name === "AbortError") throw new ApiError("aborted", "Stopped.", 0);
+      throw new ApiError("network", "SimpleAdmin isn't answering.", 0);
+    }
     if (text) {
       try {
         data = JSON.parse(text);
@@ -141,6 +150,10 @@ export const filesApi = {
   move: (from, to, name) => request("POST", "/api/files/move", { from, to, name: name || null }),
   copy: (from, to, name) => request("POST", "/api/files/copy", { from, to, name: name || null }),
   info: (path) => request("GET", withQuery("/api/files/info", { path })),
+  // q: a name (* and ? wildcards) or, with content, also text in files; signal stops it
+  search: (path, q, content, signal) => request("GET", withQuery("/api/files/search", { path, q, content: content ? "1" : "0" }), undefined, { signal }),
+  chmod: (path, mode, recursive) => request("POST", "/api/files/chmod", { path, mode, recursive }),
+  chown: (path, owner, group, recursive) => request("POST", "/api/files/chown", { path, owner, group, recursive }),
   text: (path) => request("GET", withQuery("/api/files/text", { path })),
   save: (path, text, expect) => request("POST", "/api/files/text", { path, text, expect }),
   downloadUrl: (path) => withQuery("/api/files/download", { path }),

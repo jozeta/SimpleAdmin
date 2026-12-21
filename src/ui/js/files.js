@@ -1,13 +1,17 @@
 // The Files section: browse the folder SimpleAdmin may use (FILE_ROOT), upload (picker or drag
 // and drop), download, new folder, rename and delete; text files open in the editor (editor.js).
+// Search below the open folder (names, and contents on request); select several items for Copy
+// to…, Move to… and Delete, run one item at a time; Properties edits permissions (perms.js).
 // API: docs/api.md, "Files". Paths are relative to FILE_ROOT ("" is the top); the current folder
 // lives in memory. Every name and message from the server goes in as text (h() / textContent).
-//   mountFiles(page, {editor}) -> {destroy()}   editor: false when FEATURES turns it off
+//   mountFiles(page, {editor, reveal, elevated}) -> {destroy()}
+//     editor: false when FEATURES turns it off; elevated: SimpleAdmin runs as root
 import { ApiError, filesApi } from "./api.js";
 import { bytes, h, icon, state } from "./dom.js";
 import { openEditor, MAX_TEXT_BYTES } from "./editor.js";
+import { permissionsBlock } from "./perms.js";
 import { rowMenu } from "./rowmenu.js";
-import { lockForReadOnly } from "./rights.js";
+import { isReadOnly, lockForReadOnly, READ_ONLY_TEXT } from "./rights.js";
 
 const toast = (title, opts) => LadaGlass.toast(title, opts);
 let counter = 0;
@@ -61,7 +65,7 @@ function describe(err) {
 }
 
 // reveal: a path (relative to FILE_ROOT) to open at, its folder listed and the file marked.
-export function mountFiles(page, { editor = true, reveal = null } = {}) {
+export function mountFiles(page, { editor = true, reveal = null, elevated = false } = {}) {
   let path = "";
   let data = null;
   // The root's own name from the server ("/" for the whole disk, "C:" on Windows), never its path.
@@ -89,6 +93,21 @@ export function mountFiles(page, { editor = true, reveal = null } = {}) {
   // What was cut or copied ({mode: "cut" | "copy", path, name, type}), for this page only.
   let held = null;
   const pasteHost = h("span", { class: "sa-paste" });
+  const headActions = h("div", { class: "sa-head-actions" }, [pasteHost, fileBtn, folderBtn, uploadBtn]);
+  // With items selected, a bar of what can be done to them replaces the buttons above.
+  const selected = new Set();  // names in the open folder
+  let anchor = null;           // the name last ticked, for Shift-click ranges
+  let batchRunning = false;
+  const selCount = h("span", { class: "sa-sel-count", attrs: { "aria-live": "polite" } });
+  const selCopy = lockForReadOnly(button({ label: "Copy to…", iconName: "copy" }));
+  const selMove = lockForReadOnly(button({ label: "Move to…", iconName: "move" }));
+  const selDelete = lockForReadOnly(button({ label: "Delete", iconName: "trash", danger: true }));
+  const selClear = button({ label: "Clear", iconName: "x" });
+  const selBar = h("div", { class: "sa-head-actions sa-sel-bar", attrs: { role: "toolbar", "aria-label": "Selected items", hidden: true } }, [selCount, selCopy, selMove, selDelete, selClear]);
+  selCopy.addEventListener("click", () => { if (!batchRunning) pickFolder(selectedEntries(), "copy", selCopy); });
+  selMove.addEventListener("click", () => { if (!batchRunning) pickFolder(selectedEntries(), "move", selMove); });
+  selDelete.addEventListener("click", () => { if (!batchRunning) removeMany(selectedEntries(), selDelete); });
+  selClear.addEventListener("click", () => { if (!batchRunning) clearSelection(); });
   const crumbs = h("nav", { class: "sa-crumbs", attrs: { "aria-label": "Folder" } });
   const uploadsHost = h("div", { class: "sa-uploads", attrs: { "aria-live": "polite" } });
   const listHost = h("div");
@@ -98,14 +117,36 @@ export function mountFiles(page, { editor = true, reveal = null } = {}) {
   hiddenBox.addEventListener("change", () => {
     showHidden = hiddenBox.checked;
     try { localStorage.setItem(HIDDEN_KEY, showHidden ? "1" : "0"); } catch { /* private mode: this page only */ }
-    if (data && data.path === path) renderList();  // not over an error card for another folder
+    if (search) {
+      if (search.body) renderResults();
+    } else if (data && data.path === path) renderList();  // not over an error card for another folder
   });
   // How to reach the menu, worded for the device (CSS shows one): touch first on phones.
   const hint = h("p", { class: "sa-files-hint lg-muted lg-small" }, [
     h("span", { class: "sa-hint-touch", text: "Press and hold an item for more." }),
     h("span", { class: "sa-hint-mouse", text: "Right-click an item for more (Shift+F10 from the keyboard)." }),
   ]);
+  // Search below the open folder: Enter runs it, Escape or clearing the field goes back.
+  const searchBox = h("input", { class: "lg-input", attrs: { type: "search", "aria-label": "Search in this folder", placeholder: "Search in this folder", autocomplete: "off", autocapitalize: "off", spellcheck: "false", enterkeyhint: "search", maxlength: "200" } });
+  const contentBox = h("input", { class: "lg-check", attrs: { type: "checkbox", id: uid("sa-content") } });
+  const searchForm = h("form", { class: "sa-files-search", attrs: { role: "search", novalidate: true } }, [
+    h("div", { class: "lg-search" }, [h("span", { class: "lg-icon sa-i sa-i-search", attrs: { "aria-hidden": "true" } }), searchBox]),
+    h("label", { class: "sa-check", attrs: { for: contentBox.id } }, [contentBox, h("span", { text: "Search contents too" })]),
+  ]);
+  searchForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    runSearch();
+  });
+  searchBox.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || (!search && !searchBox.value)) return;
+    event.preventDefault();
+    endSearch();
+  });
+  searchBox.addEventListener("input", () => {
+    if (!searchBox.value && search) endSearch();
+  });
   const tools = h("div", { class: "sa-files-tools" }, [
+    searchForm,
     hint,
     h("label", { class: "sa-check", attrs: { for: hiddenBox.id } }, [hiddenBox, h("span", { text: "Show hidden files" })]),
   ]);
@@ -114,7 +155,8 @@ export function mountFiles(page, { editor = true, reveal = null } = {}) {
   page.append(
     h("header", { class: "sa-page-head" }, [
       h("h1", { class: "sa-page-title", text: "Files" }),
-      h("div", { class: "sa-head-actions" }, [pasteHost, fileBtn, folderBtn, uploadBtn]),
+      headActions,
+      selBar,
     ]),
     crumbs,
     tools,
@@ -160,6 +202,8 @@ export function mountFiles(page, { editor = true, reveal = null } = {}) {
   // ---- loading and the list ---------------------------------------------------------------------
   async function load(target = path, { quiet } = {}) {
     const seq = ++loadSeq;
+    // Opening a folder ends a search; a quiet refresh (after an upload) leaves its results shown.
+    if (search && !quiet) stopSearch(true);
     if (!quiet) listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "loading", title: "Loading…" })]));
     let body;
     try {
@@ -174,18 +218,26 @@ export function mountFiles(page, { editor = true, reveal = null } = {}) {
         top.addEventListener("click", () => load(""));
         actions.push(top);
       }
+      if (target !== path) selected.clear();
       path = target;
       data = null;  // the old listing must never be drawn, or acted on, under this path
       renderCrumbs();
+      renderSelection();
+      if (search) return;
       listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "error", title: "Couldn't open this folder", text: describe(err), actions })]));
       return;
     }
     if (destroyed || seq !== loadSeq) return;
     data = body;
     if (typeof body.root_name === "string" && body.root_name) rootName = body.root_name;
+    if (body.path !== path) {
+      selected.clear();
+      anchor = null;
+    }
     path = body.path;
     renderCrumbs();
-    renderList();
+    if (search) renderSelection();
+    else renderList();
   }
 
   function renderCrumbs() {
@@ -201,9 +253,18 @@ export function mountFiles(page, { editor = true, reveal = null } = {}) {
     })));
   }
 
+  const visibleEntries = () => {
+    const all = (data && data.path === path && Array.isArray(data.entries)) ? data.entries : [];
+    return showHidden ? all : all.filter((e) => !isHidden(String(e.name)));
+  };
+
   function renderList() {
     const all = (data && Array.isArray(data.entries)) ? data.entries : [];
     const entries = showHidden ? all : all.filter((e) => !isHidden(String(e.name)));
+    // Only what is listed stays selected (not what was deleted, or hidden meanwhile).
+    const shown = new Set(entries.map((e) => String(e.name)));
+    for (const name of [...selected]) if (!shown.has(name)) selected.delete(name);
+    renderSelection();
     if (!entries.length && all.length) {
       listHost.replaceChildren(h("section", { class: "lg-card" }, [
         state({ kind: "empty", iconName: "eye", title: "Only hidden files here", text: "Tick Show hidden files to see them." }),
@@ -218,7 +279,7 @@ export function mountFiles(page, { editor = true, reveal = null } = {}) {
     }
     listHost.replaceChildren(
       h("section", { class: "lg-card sa-files-card" }, [
-        h("ul", { class: "sa-files", attrs: { "aria-label": "Files and folders" } }, entries.map(row)),
+        h("ul", { class: `sa-files${selected.size ? " sa-selecting" : ""}`, attrs: { "aria-label": "Files and folders" } }, entries.map(row)),
       ]),
       // The empty space under the list: right-click here for the folder's own menu.
       h("div", { class: "sa-files-below", attrs: { "aria-hidden": "true" } }),
@@ -240,7 +301,20 @@ export function mountFiles(page, { editor = true, reveal = null } = {}) {
         h("span", { class: "sa-file-meta lg-muted lg-small", text: meta(e) }),
       ]),
     ]);
-    const li = h("li", { class: "sa-file", attrs: { "data-name": name, "data-type": e.type } }, [main]);
+    const pick = h("input", { class: "lg-check sa-file-check", attrs: { type: "checkbox", "aria-label": `Select ${name}` } });
+    pick.checked = selected.has(name);
+    // A click on the label around the box (its 44 px target) reaches the box as a new click,
+    // which may not carry the Shift key: note it on the way.
+    let shift = false;
+    const pickWrap = h("label", { class: "sa-file-pick" }, [pick]);
+    pickWrap.addEventListener("click", (event) => {
+      if (event.target === pickWrap) shift = event.shiftKey;
+    });
+    pick.addEventListener("click", (event) => {
+      tick(name, pick.checked, event.shiftKey || shift);
+      shift = false;
+    });
+    const li = h("li", { class: `sa-file${pick.checked ? " sa-file-selected" : ""}`, attrs: { "data-name": name, "data-type": e.type } }, [pickWrap, main]);
     main.addEventListener("click", () => {
       if (e.type === "dir") load(join(path, name));
       else if (e.type === "file" && editable(e)) edit(e, main);
@@ -260,6 +334,270 @@ export function mountFiles(page, { editor = true, reveal = null } = {}) {
   }
 
   const editable = (e) => editor && e.type === "file" && e.size <= MAX_TEXT_BYTES;
+
+
+  const lockedOr = (run) => (isReadOnly() ? toast(READ_ONLY_TEXT, { type: "info" }) : run());
+
+  // ---- selecting several ------------------------------------------------------------------------
+  // Ticks or unticks name; with Shift, everything from the last ticked row to this one alike.
+  function tick(name, on, range) {
+    const names = visibleEntries().map((e) => String(e.name));
+    const from = range && anchor !== null ? names.indexOf(anchor) : -1;
+    const to = names.indexOf(name);
+    const span = from >= 0 && to >= 0 ? names.slice(Math.min(from, to), Math.max(from, to) + 1) : [name];
+    for (const n of span) {
+      if (on) selected.add(n);
+      else selected.delete(n);
+    }
+    anchor = name;
+    renderSelection();
+  }
+
+  function selectAll() {
+    for (const e of visibleEntries()) selected.add(String(e.name));
+    renderSelection();
+  }
+
+  function clearSelection() {
+    selected.clear();
+    anchor = null;
+    renderSelection();
+  }
+
+  const selectedEntries = () => visibleEntries().filter((e) => selected.has(String(e.name)));
+
+  // The boxes, row marks and the bar, without redrawing the list (focus stays where it is).
+  function renderSelection() {
+    const list = listHost.querySelector(".sa-files:not(.sa-results)");
+    if (list) {
+      list.classList.toggle("sa-selecting", selected.size > 0);
+      for (const li of list.querySelectorAll(".sa-file")) {
+        const on = selected.has(li.dataset.name);
+        li.classList.toggle("sa-file-selected", on);
+        const box = li.querySelector(".sa-file-check");
+        if (box) box.checked = on;
+      }
+    }
+    const showBar = selected.size > 0 && !search;
+    const hadFocus = selBar.contains(document.activeElement);
+    selBar.hidden = !showBar;
+    headActions.hidden = showBar;
+    if (!batchRunning) selCount.textContent = `${plural(selected.size, "item", "items")} selected`;
+    for (const b of [selCopy, selMove, selDelete, selClear]) b.toggleAttribute("aria-busy", batchRunning);
+    if (hadFocus && !showBar) {
+      const first = listHost.querySelector(".sa-file-name");
+      if (first) first.focus({ preventScroll: true });
+    }
+  }
+
+  // Runs copy, move or delete for items one at a time through the usual endpoints, saying how far
+  // it is; then lists what failed, with the server's reasons. Failed items stay selected.
+  async function runBatch(kind, items, dest = null) {
+    const words = {
+      copy: ["Copying", "copied", "Copy"],
+      move: ["Moving", "moved", "Move"],
+      delete: ["Deleting", "deleted", "Delete"],
+    }[kind];
+    const from = path;
+    const failures = [];
+    batchRunning = true;
+    renderSelection();
+    let names = null;
+    try {
+      if (kind === "copy" && dest === from) names = await namesIn(dest);
+    } catch {
+      names = null;
+    }
+    for (let i = 0; i < items.length; i++) {
+      if (destroyed) return;
+      const e = items[i];
+      const at = join(from, String(e.name));
+      selCount.textContent = `${words[0]} ${i + 1} of ${items.length}…`;
+      try {
+        if (kind === "delete") await filesApi.remove(at);
+        else if (kind === "move") await filesApi.move(at, dest, null);
+        else {
+          let name = null;
+          if (dest === from) {
+            if (!names) throw new ApiError("names", "Couldn't read the folder to pick a new name.", 0);
+            name = copyName(String(e.name), e.type === "dir", names.taken, names.folds);
+            names.taken.add(names.folds ? fold(name) : name);
+          }
+          await filesApi.copy(at, dest, name);
+        }
+      } catch (err) {
+        failures.push([String(e.name), describe(err)]);
+      }
+    }
+    batchRunning = false;
+    if (destroyed) return;
+    if (kind !== "copy" && held && parentOf(held.path) === from && items.some((e) => String(e.name) === held.name) && !failures.some(([n]) => n === held.name)) {
+      held = null;
+      renderPaste();
+    }
+    selected.clear();
+    for (const [name] of failures) selected.add(name);
+    await load(path, { quiet: true });
+    renderSelection();
+    const done = items.length - failures.length;
+    if (!failures.length) {
+      toast(`${plural(done, "item", "items")} ${words[1]}`, { type: "ok" });
+      return;
+    }
+    const closeBtn = h("button", { class: "lg-btn lg-btn-primary", text: "Close", attrs: { type: "button", "data-lg-close": true, value: "close" } });
+    const dialog = modal(`${failures.length} of ${items.length} couldn't be ${words[1]}`, [
+      done ? h("p", { class: "sa-modal-text", text: `${plural(done, "item was", "items were")} ${words[1]}. These stay selected:` }) : null,
+      h("ul", { class: "sa-batch-failures" }, failures.map(([name, why]) => h("li", {}, [
+        h("strong", { text: name }),
+        h("span", { class: "lg-muted", text: ` ${why}` }),
+      ]))),
+    ], [closeBtn]);
+    open(dialog, selCount);
+    closeBtn.focus();
+  }
+
+  // Delete for several: the count and the first five names, then one at a time.
+  function removeMany(items, trigger) {
+    if (!items.length) return;
+    const first = items.slice(0, 5).map((e) => h("li", { text: String(e.name) }));
+    const more = items.length > 5 ? h("p", { class: "lg-muted sa-modal-text", text: `and ${plural(items.length - 5, "more", "more")}` }) : null;
+    const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button", "data-lg-close": true, value: "cancel" } });
+    const ok = h("button", { class: "lg-btn lg-btn-danger", text: "Delete", attrs: { type: "button" } });
+    const dialog = modal(`Delete ${plural(items.length, "item", "items")}`, [
+      h("p", { class: "sa-modal-text", text: `Delete ${items.length === 1 ? "this item" : `these ${items.length.toLocaleString()} items`}? Folders go with everything in them. This can't be undone.` }),
+      h("ul", { class: "sa-batch-names" }, first),
+      more,
+    ], [cancel, ok]);
+    ok.addEventListener("click", () => {
+      close(dialog);
+      runBatch("delete", items);
+    });
+    open(dialog, trigger);
+    cancel.focus();
+  }
+
+  // ---- search ------------------------------------------------------------------------------------
+  // search: {q, content, folder, controller, body} while results (or their loading) are shown.
+  let search = null;
+
+  async function runSearch() {
+    const q = searchBox.value.trim();
+    if (!q) {
+      endSearch();
+      return;
+    }
+    if (search && search.controller) search.controller.abort();
+    const controller = new AbortController();
+    const mine = { q, content: contentBox.checked, folder: path, controller, body: null };
+    search = mine;
+    clearSelection();
+    const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button" } });
+    cancel.addEventListener("click", () => endSearch());
+    listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "loading", title: `Searching ${underRoot(path)}…`, text: mine.content ? "Names and contents. This can take up to 20 seconds." : undefined, actions: [cancel] })]));
+    let body;
+    try {
+      body = await filesApi.search(mine.folder, q, mine.content, controller.signal);
+    } catch (err) {
+      if (destroyed || search !== mine) return;
+      if (err instanceof ApiError && err.code === "aborted") return;
+      const retry = h("button", { class: "lg-btn", text: "Try again", attrs: { type: "button" } });
+      retry.addEventListener("click", () => runSearch());
+      listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "error", title: "The search didn't work", text: describe(err), actions: [retry, backButton()] })]));
+      return;
+    }
+    if (destroyed || search !== mine) return;
+    mine.controller = null;
+    mine.body = body;
+    renderResults();
+  }
+
+  function backButton() {
+    const back = h("button", { class: "lg-btn", text: "Back to the folder", attrs: { type: "button" } });
+    back.addEventListener("click", () => endSearch());
+    return back;
+  }
+
+  // Stops a search and forgets it; clear: empty the field too.
+  function stopSearch(clear) {
+    if (search && search.controller) search.controller.abort();
+    search = null;
+    if (clear) searchBox.value = "";
+  }
+
+  function endSearch() {
+    const had = search;
+    stopSearch(true);
+    if (had && data && data.path === path) renderList();
+    else if (had) load(path);
+    searchBox.focus({ preventScroll: true });
+  }
+
+  function renderResults() {
+    const { q, content, folder, body } = search;
+    const all = Array.isArray(body.results) ? body.results : [];
+    const below = (p) => (folder && p.startsWith(`${folder}/`) ? p.slice(folder.length + 1) : p);
+    const results = showHidden ? all : all.filter((r) => !below(String(r.path)).split("/").some(isHidden));
+    const hiddenCount = all.length - results.length;
+    const notes = [];
+    if (body.reason === "limit") notes.push(`Showing the first ${all.length.toLocaleString()}. Search for something longer to narrow it down.`);
+    if (body.reason === "time") notes.push("The search stopped after 20 seconds; these are what it found by then.");
+    if (hiddenCount) notes.push(`${plural(hiddenCount, "hidden item", "hidden items")} not shown. Tick Show hidden files to see them.`);
+    const where = underRoot(folder);
+    const head = h("div", { class: "sa-search-head" }, [
+      h("p", { class: "sa-search-count", attrs: { role: "status" }, text: `${plural(results.length, "result", "results")} for “${q}” in ${where}${content ? ", names and contents" : ""}` }),
+      ...notes.map((text) => h("p", { class: "lg-muted lg-small sa-search-note", text })),
+      backButton(),
+    ]);
+    if (!results.length) {
+      listHost.replaceChildren(h("section", { class: "lg-card" }, [state({
+        kind: "empty",
+        iconName: "search",
+        title: `Nothing matches “${q}”`,
+        text: `${content ? "Names and text files" : "Names"} below ${where} were searched.${notes.length ? ` ${notes.join(" ")}` : ""}`,
+        actions: [backButton()],
+      })]));
+      return;
+    }
+    listHost.replaceChildren(head, h("section", { class: "lg-card sa-files-card" }, [
+      h("ul", { class: "sa-files sa-results", attrs: { "aria-label": "Search results" } }, results.map(resultRow)),
+    ]));
+  }
+
+  function resultRow(r) {
+    const full = String(r.path);
+    const name = full.slice(full.lastIndexOf("/") + 1);
+    const kind = String(r.kind);
+    const when = typeof r.mtime === "number" ? whenFmt.format(new Date(r.mtime * 1000)) : "";
+    const metaText = [underRoot(parentOf(full)), kind === "file" ? bytes(r.size) : TYPE_WORD[kind] || "Item", when].filter(Boolean).join(" · ");
+    const main = h("button", { class: "sa-file-name", attrs: { type: "button" } }, [
+      icon(kind === "file" ? fileIcon(name) : TYPE_ICON[kind] || "file", `sa-file-i sa-file-${kind}`),
+      h("span", { class: "sa-file-text" }, [
+        h("span", { class: "sa-file-label", text: name }),
+        h("span", { class: "sa-file-meta lg-muted lg-small", text: metaText }),
+        typeof r.snippet === "string" ? h("span", { class: "sa-result-snippet lg-small", text: `Line ${Number(r.line)}: ${r.snippet}` }) : null,
+      ]),
+    ]);
+    main.addEventListener("click", () => openResult(r, main));
+    if (kind === "dir") main.setAttribute("aria-label", `Open folder ${full}`);
+    return h("li", { class: "sa-file sa-result", attrs: { "data-path": full, "data-type": kind } }, [main]);
+  }
+
+  function openResult(r, trigger) {
+    const full = String(r.path);
+    if (r.kind === "dir") {
+      stopSearch(true);
+      load(full);
+    } else if (editor && r.kind === "file" && r.size <= MAX_TEXT_BYTES) {
+      editors.add(openEditor({ path: full, name: full.slice(full.lastIndexOf("/") + 1), trigger, onSaved: () => {} }));
+    } else {
+      showInFolder(full);
+    }
+  }
+
+  function showInFolder(full) {
+    stopSearch(true);
+    revealFile(full);
+  }
 
   // ---- dialogs ----------------------------------------------------------------------------------
   function open(dialog, trigger) {
@@ -442,6 +780,14 @@ export function mountFiles(page, { editor = true, reveal = null } = {}) {
   }
 
   function menuItems(rowEl) {
+    if (search) {
+      const r = rowEl && rowEl.dataset.path && search.body ? (search.body.results || []).find((x) => String(x.path) === rowEl.dataset.path) : null;
+      const back = { label: "Back to the folder", icon: "folder", run: () => endSearch() };
+      if (!r) return [back];
+      const btn = rowEl.querySelector("button");
+      return [{ label: "Open", icon: "external", run: () => openResult(r, btn) },
+        { label: "Show in folder", icon: "folder", run: () => showInFolder(String(r.path)) }, "sep", back];
+    }
     const e = entryOf(rowEl);
     const trigger = rowEl ? rowEl.querySelector("button") : null;
     const pasteHere = held ? [{ label: `Paste ${held.name}`, icon: "paste", run: () => paste(path) }] : [];
@@ -481,13 +827,24 @@ export function mountFiles(page, { editor = true, reveal = null } = {}) {
   // Keys on a focused row: F2 rename, Delete delete, Ctrl/Cmd+C, X and V.
   dropZone.addEventListener("keydown", (event) => {
     const t = event.target;
-    if (!(t instanceof Element) || t.closest("input, textarea, [role=menu]")) return;
+    if (!(t instanceof Element) || t.closest("input:not(.sa-file-check), textarea, [role=menu]")) return;
+    if (search) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        endSearch();
+      }
+      return;
+    }
     const e = entryOf(t.closest(".sa-file"));
     const mod = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
     const key = event.key.toLowerCase();
     let run = null;
-    if (e && event.key === "F2" && !mod) run = () => rename(e, t);
-    else if (e && (event.key === "Delete" || (event.key === "Backspace" && event.metaKey))) run = () => remove(e, t);
+    const deleting = event.key === "Delete" || (event.key === "Backspace" && event.metaKey);
+    if (mod && key === "a" && data && data.path === path) run = selectAll;
+    else if (event.key === "Escape" && selected.size && !batchRunning) run = clearSelection;
+    else if (deleting && selected.size && !batchRunning) run = () => lockedOr(() => removeMany(selectedEntries(), t));
+    else if (e && event.key === "F2" && !mod) run = () => rename(e, t);
+    else if (e && deleting) run = () => remove(e, t);
     else if (e && mod && (key === "c" || key === "x") && e.type !== "link") run = () => holdIt(key === "x" ? "cut" : "copy", e);
     else if (mod && key === "v" && held) run = () => paste(path);
     if (!run) return;
@@ -597,27 +954,32 @@ export function mountFiles(page, { editor = true, reveal = null } = {}) {
   }
 
   // ---- Move to… and Copy to…: a small folder browser --------------------------------------------
+  // e: one entry, or a list of them (the selection), copied or moved one at a time.
   function pickFolder(e, mode, trigger) {
+    const many = Array.isArray(e) && e.length > 1;
+    const list = Array.isArray(e) ? e : [e];
+    if (!list.length) return;
+    e = list[0];
     const moving = mode === "move";
     const from = join(path, e.name);
     let cur = path;
     let seq = 0;
     const pickCrumbs = h("nav", { class: "sa-crumbs", attrs: { "aria-label": "Folder" } });
-    const list = h("div", { class: "sa-pick" });
+    const box = h("div", { class: "sa-pick" });
     const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button", "data-lg-close": true, value: "cancel" } });
     const ok = h("button", { class: "lg-btn lg-btn-primary", text: moving ? "Move here" : "Copy here", attrs: { type: "button" } });
-    const dialog = modal(`${moving ? "Move" : "Copy"} ${e.name}`, [pickCrumbs, list], [cancel, ok]);
+    const dialog = modal(`${moving ? "Move" : "Copy"} ${many ? plural(list.length, "item", "items") : e.name}`, [pickCrumbs, box], [cancel, ok]);
     dialog.classList.add("sa-pick-modal");
 
     async function show(folder) {
       const mine = ++seq;
-      list.replaceChildren(state({ kind: "loading", title: "Loading…" }));
+      box.replaceChildren(state({ kind: "loading", title: "Loading…" }));
       let body;
       try {
         body = await filesApi.list(folder);
       } catch (err) {
         if (mine !== seq) return;
-        list.replaceChildren(state({ kind: "error", title: "Couldn't open this folder", text: describe(err) }));
+        box.replaceChildren(state({ kind: "error", title: "Couldn't open this folder", text: describe(err) }));
         return;
       }
       if (mine !== seq) return;
@@ -632,10 +994,10 @@ export function mountFiles(page, { editor = true, reveal = null } = {}) {
       })));
       const folders = (body.entries || []).filter((en) => en.type === "dir" && (showHidden || !isHidden(String(en.name))));
       if (!folders.length) {
-        list.replaceChildren(h("p", { class: "lg-muted sa-modal-text", text: "No folders in here." }));
+        box.replaceChildren(h("p", { class: "lg-muted sa-modal-text", text: "No folders in here." }));
         return;
       }
-      list.replaceChildren(h("ul", { class: "sa-pick-list" }, folders.map((en) => {
+      box.replaceChildren(h("ul", { class: "sa-pick-list" }, folders.map((en) => {
         const b = h("button", { class: "sa-pick-folder", attrs: { type: "button" } }, [icon("folder", "sa-file-i sa-file-dir"), h("span", { text: String(en.name) })]);
         b.addEventListener("click", () => show(join(cur, String(en.name))));
         return h("li", {}, [b]);
@@ -646,7 +1008,12 @@ export function mountFiles(page, { editor = true, reveal = null } = {}) {
       if (ok.disabled) return;
       let name = null;
       if (cur === path && moving) {
-        toast(`${e.name} is already in this folder`);
+        toast(many ? "They're already in this folder" : `${e.name} is already in this folder`);
+        return;
+      }
+      if (many) {
+        close(dialog);
+        runBatch(mode, list, cur);
         return;
       }
       ok.disabled = true;
@@ -699,10 +1066,13 @@ export function mountFiles(page, { editor = true, reveal = null } = {}) {
     }
     if (info.type === "link") rows.push(["Points to", info.link_inside === null ? "Somewhere outside the folder SimpleAdmin may use" : underRoot(info.link_inside)]);
     rows.push(["Modified", time(info.mtime)], ["Changed", time(info.ctime)], ["Created", time(info.created)]);
-    rows.push(["Permissions", `${info.mode} (${info.mode_octal})`], ["Owner", `${info.owner}, group ${info.group}`]);
+    // Files and folders get the editable Permissions block; links and special files the plain text.
+    const editablePerms = info.type === "file" || info.type === "dir";
+    if (!editablePerms) rows.push(["Permissions", `${info.mode} (${info.mode_octal})`], ["Owner", `${info.owner}, group ${info.group}`]);
     const dl = h("dl", { class: "sa-props" }, rows.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })]));
-    const closeBtn = h("button", { class: "lg-btn lg-btn-primary", text: "Close", attrs: { type: "button", "data-lg-close": true, value: "close" } });
-    const dialog = modal(String(e.name), [dl], [closeBtn]);
+    const closeBtn = h("button", { class: "lg-btn", text: "Close", attrs: { type: "button", "data-lg-close": true, value: "close" } });
+    const perms = editablePerms ? permissionsBlock({ path: join(path, e.name), info, elevated, onChanged: () => load(path, { quiet: true }) }) : null;
+    const dialog = modal(String(e.name), [dl, perms], [closeBtn]);
     open(dialog, trigger);
     closeBtn.focus();
   }

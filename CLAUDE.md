@@ -63,7 +63,8 @@ src/templates/     head.py / head.ps1: shebang, param block and the config block
 src/py/NN-*.py     macOS/Linux backend, in numbered parts joined in order by build.py
                    (45-accounts, 46-accounts-linux, 47-accounts-macos: users and groups;
                    48-checks: the Security section's read-only checks; 52-files: Files and the
-                   editor, every change through a checked folder descriptor; 54-processes: the
+                   editor, every change through a checked folder descriptor (also search,
+                   chmod and chown: never through a link; as root never a hard-linked file); 54-processes: the
                    process list, ending and starting, never through a shell; 55-updates:
                    the waiting updates per package tool, checked in the background only when
                    asked (POST /api/updates/check), and installed as one job at a time whose

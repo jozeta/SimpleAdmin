@@ -15,6 +15,10 @@ will be in version 1.0. The [milestones](#roadmap) show what exists so far.
 
 ### Unreleased
 
+- **Files: search, select several, permissions** (macOS and Linux): search below the open folder
+  by name (`*` and `?` work) or also inside text files; tick several items to copy, move or
+  delete them together; edit read, write and execute, and (as root) the owner and group, in
+  **Properties**. See [How to](#how-to).
 - **Read-only mode** (macOS and Linux): `READ_ONLY = True` lets every section be looked at and
   nothing be changed; the terminal is off. See [How to](#how-to).
 - **Sessions**: see every browser signed in to SimpleAdmin (address, browser, when it signed in
@@ -70,7 +74,7 @@ Linux, and runs only while you need it.
 | Area | What you can do |
 |---|---|
 | Dashboard | Live CPU, memory and GPU graphs, the fullest disk, plus uptime, hostname, OS and IP addresses, and two lines saying whether SimpleAdmin is reachable from your local network and from the internet. GPU usage shows where the system reports it without administrator rights (macOS, AMD and NVIDIA on Linux, Windows) |
-| Files | Browse, upload (drag and drop), download, new file and folder, rename, cut, copy, paste, move, delete and properties from a right-click menu, inside `FILE_ROOT` (macOS and Linux; Windows follows) |
+| Files | Browse, upload (drag and drop), download, new file and folder, rename, cut, copy, paste, move, delete and properties from a right-click menu; search by name or contents; select several to copy, move or delete; change permissions, owner and group; inside `FILE_ROOT` (macOS and Linux; Windows follows) |
 | Editor | Open and save text files (UTF-8, up to 1 MB) in the browser, with line numbers, syntax colours, "Line X of N, column C" and a check for changes made elsewhere |
 | Processes | Every process with name, PID, user, CPU and memory, sortable and searchable and refreshed every 3 s, as a list or a tree; the ports in use and the program behind each; a process's details (parent, children, working folder, open files, connections); end or force-end a process after a confirmation; start a command (macOS and Linux; Windows follows) |
 | Terminal | A real terminal (bash/zsh, or PowerShell on Windows) with colours and full-screen programs |
@@ -303,6 +307,34 @@ mode, refresh, terminals, log file) once it is merged.
   folder's items and total size), times, permissions and owner. Deleting a folder deletes
   everything in it, after a confirmation that says so. Moving to another disk isn't possible:
   copy, then delete. Times use a 24-hour clock.
+  - *Search:* type in **Search in this folder** and press Enter. It looks through the open folder
+    and every folder below it (32 levels down) for names that contain what you typed, in any case;
+    with `*` (any run of characters) or `?` (one character) the whole name must match, so `*.log`
+    finds every log file. Tick **Search contents too** to also find text files (up to 2 MB) that
+    hold the text; each shows its first matching line. Results show where each item is, its size
+    and date; click one to open it (a folder opens, a text file opens in the editor, anything else
+    is shown in its folder), or right-click it for **Show in folder**. A search never follows links,
+    stays on the disk it starts on (so `/proc`, `/sys` and network disks are left out when
+    searching from `/`), shows at most 500 results and stops after 20 seconds, and says so.
+    Hidden items are left out unless **Show hidden files** is ticked. **Cancel** stops a search
+    that takes long; Escape, emptying the field or **Back to the folder** goes back to the list.
+  - *Select several:* tick the box at the start of a row (with a mouse it shows when you point at
+    a row; on a touch screen it is always there). Shift-click ticks everything from the last
+    ticked row, Ctrl/Cmd+A in the list ticks all, Escape clears. With items ticked, a bar at the
+    top shows how many and offers **Copy to…**, **Move to…**, **Delete** and **Clear**. Items are
+    handled one at a time, with "Deleting 3 of 12…" as it goes; anything that couldn't be done is
+    listed with the reason and stays ticked. Delete asks first and names the first five items.
+    Nothing is ever replaced: an item whose name is taken where it goes is listed as failed.
+  - *Change permissions:* open **Properties** of a file or folder. Tick read, write and execute
+    for the owner, the group and others; the value shows as you go (`0755 · rwxr-xr-x`), and
+    **Apply permissions** saves it. Setuid, setgid and sticky are shown and kept as they are. The
+    **Owner** and **Group** fields and **Change owner** need SimpleAdmin started with sudo (greyed
+    with a lock otherwise). For a folder, **Also change everything inside** changes what it holds
+    too, after asking ("Change 1,204 items inside docs too?"); links inside are never followed or
+    changed, and the answer says how many items were skipped. Changing a system file or folder
+    (such as anything in `/etc` or `/usr`, or `/home` itself) asks first. Running as root, a file
+    with other names (hard links) is left alone, because it could be a system file linked into
+    someone's folder; the message says how many were.
   - *Edit a text file:* click it (files up to 1 MB). Python, JavaScript and TypeScript, JSON,
     shell scripts, PowerShell, YAML, TOML, INI and other config files (`.conf`, `.cfg`, `.env`,
     systemd units), Markdown, HTML and XML, CSS and SQL are shown in colour; a script without an

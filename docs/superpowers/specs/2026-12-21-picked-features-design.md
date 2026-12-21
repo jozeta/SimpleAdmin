@@ -188,6 +188,15 @@ F. Scheduled tasks, read-only (10).
   "Search contents too" checkbox; Escape or clearing returns to the folder. Loading state with a
   Cancel (aborts the fetch).
 
+- Built (my calls): `q` is 1–200 characters on one line; names are compared NFC and case-folded;
+  the content search treats `*` and `?` as plain text; results come folder by folder (a folder's
+  entries before its subfolders) so nearer items come first; hidden entries are returned and the
+  page leaves them out unless **Show hidden files** is ticked, saying how many; folders that can't
+  be read are skipped silently; contents are never read when the search starts on a pseudo
+  filesystem. A result opens like a row (folder, editor) and anything else is shown in its folder;
+  right-click on a result offers **Show in folder** and **Back to the folder**. A quiet refresh
+  (an upload finishing) keeps the results on screen.
+
 ## C2. Multi-select (item 18)
 
 - Each row gets a checkbox (44 px hit area; always visible on touch, on hover/focus or once
@@ -198,6 +207,12 @@ F. Scheduled tasks, read-only (10).
   item gets the same checks, and a partial failure is reported per item), with progress
   ("Deleting 3 of 12…") and a summary listing failures with their messages.
 - Delete confirmation names the count and the first five names.
+- Built (my calls): the bar takes the place of New file/New folder/Upload in the page header; an
+  item whose name is taken at the destination fails with the server's `exists` message (no
+  per-item "Keep both" question), copies into their own folder get "… copy" names; items that
+  failed stay selected for another try; the selection is forgotten when another folder opens;
+  Delete (or ⌘⌫) on the keyboard with items selected deletes the selection; checkboxes stay
+  usable in read-only mode (the actions are locked).
 
 ## C3. Permissions editor (item 21)
 
@@ -218,7 +233,18 @@ F. Scheduled tasks, read-only (10).
   (Linux `O_PATH`, else an open without following links). Without root, no such rule.
 - Wildcards are matched by a linear two-pointer matcher (repeated `*` collapsed), never a regular
   expression, so one name check can't outlast the 20 s limit. (my call, after review)
-- Recursive is behind a confirmation ("Change 1,204 items inside …?"). Changing a path SimpleAdmin
+- Recursive is behind a confirmation ("Change 1,204 items inside …?").
+- Built (my calls): the confirmation is shown inside the Properties dialog, not a second dialog;
+  the item count comes from Properties' own count (with "at least" when partial). "System file"
+  is defined here, since editing has no such check: a path in `/bin`, `/sbin`, `/usr`, `/lib*`,
+  `/boot`, `/etc`, `/dev`, `/proc`, `/sys`, `/run`, `/System`, `/Library`, `/private/etc`,
+  `/var/db`, `/private/var/db`, `/var/lib`, a top folder such as `/`, `/home`, `/Users`, `/var`,
+  `/opt` itself, or anything on a pseudo filesystem (`/api/files/info` `system`). `chown` takes
+  numbers too, `""` keeps the owner or group, and it doesn't restore setuid/setgid the system
+  clears (as `chown` doesn't). Devices, FIFOs and sockets are refused at the top and skipped
+  inside; the top folder (`FILE_ROOT`) can't be changed; a folder that can't be opened even after
+  its own change counts as one skipped; recursive changes go contents-first so a mode that takes
+  away the way in still reaches everything, and each item keeps its own special bits. Changing a path SimpleAdmin
   flags as a system file asks for confirmation as editing does.
 
 ## D. Terminal preferences and saved commands (item 11)

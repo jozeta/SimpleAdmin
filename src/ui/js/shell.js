@@ -388,7 +388,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     } else if (sec.id === "users") {
       view = mountUsers(page, { os: system && system.os });
     } else if (sec.id === "files") {
-      view = mountFiles(page, { editor: !(system && system.features && system.features.editor === false), reveal });
+      view = mountFiles(page, { editor: !(system && system.features && system.features.editor === false), reveal, elevated: !!(system && system.elevated) });
       reveal = null;
     } else if (sec.id === "security") {
       view = mountSecurity(page);
