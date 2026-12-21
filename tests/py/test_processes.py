@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from tests.helpers import load_built_python
 
@@ -158,16 +159,13 @@ class Live(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(here, "ran")))
             os.remove(os.path.join(home, "t.sh"))
             self.refused("not_found", procs.start, "./t.sh")
-            old_path = os.environ.get("PATH", "")
-            os.environ["PATH"] = ".:" + old_path
-            self.addCleanup(os.environ.__setitem__, "PATH", old_path)
-            self.refused("not_found", procs.start, "t.sh")  # "." on PATH is not looked in
+            with mock.patch.dict(os.environ, {"PATH": ".:" + os.environ.get("PATH", "")}):
+                self.refused("not_found", procs.start, "t.sh")  # "." on PATH is not looked in
             with open(os.path.join(home, "u.sh"), "w") as f:
                 f.write("#!/bin/sh\ntouch \"$(dirname \"$0\")/ran2\"\n")
             os.chmod(os.path.join(home, "u.sh"), 0o755)
-            os.environ["HOME"] = home
-            self.addCleanup(os.environ.__setitem__, "HOME", os.path.expanduser("~"))
-            procs.start("~/u.sh")
+            with mock.patch.dict(os.environ, {"HOME": home}):
+                procs.start("~/u.sh")
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline and not os.path.exists(os.path.join(home, "ran2")):
                 time.sleep(0.05)
