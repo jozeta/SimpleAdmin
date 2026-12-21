@@ -154,7 +154,7 @@ mode, refresh, terminals, log file) once it is merged.
 |---|---|---|
 | `PASSWORD` | `""` (empty) | The login password, in plain text. You choose it; there are no rules. An empty password prints a warning. |
 | `SESSION_TIMEOUT_MINUTES` | `30` | Log a browser out after this long without activity; it must log in again. Activity is anything you do that reaches SimpleAdmin (opening sections, actions, saving, typing in the terminal or editor); graphs and lists that refresh by themselves don't count. Two minutes before, the page counts down with **Stay logged in**. `0` = stay logged in until the server stops; at most 10080 (a week) |
-| `READ_ONLY` | `False` | `True` = every section can be viewed, nothing can be changed, and the terminal is off. The server refuses every change (signing in and out, ending sessions, checking for updates and stopping SimpleAdmin still work) and the page locks the buttons and says why. macOS and Linux for now; the Windows server reads it once merged |
+| `READ_ONLY` | `False` | `True` = every section can be viewed, nothing can be changed, and the terminal is off. The server refuses every change (signing in and out, ending sessions, checking for updates and stopping SimpleAdmin still work; a check refreshes the package tools' lists, e.g. `apt-get update` when run as root) and the page locks the buttons and says why. macOS and Linux for now; the Windows server reads it once merged |
 | `PORT` | `8443` | The port to listen on (1–65535) |
 | `BIND` | `"0.0.0.0"` | The address to listen on |
 | `HTTPS` | `true` | Serve over HTTPS with a self-signed certificate made on first run. If it can't make one, it refuses to start rather than falling back to HTTP. |
