@@ -504,7 +504,7 @@ class ReviewFixTests(unittest.TestCase):
         entries = [entry(NOW - i, "hay") for i in range(10)]
         page = sa.log_page(iter(entries), q, deadline=time.monotonic() - 1)
         self.assertTrue(page["partial"])
-        self.assertEqual(page["next"], {"until": NOW, "skip": 0})  # nothing was checked yet
+        self.assertIsNone(page["next"])  # nothing was checked: no way on to offer
 
     def test_a_slow_batch_under_its_limit_is_not_refused(self):
         # each entry takes ~0.04 s here, a batch of 30 over a second: slow, but not refused
@@ -554,7 +554,22 @@ class ReviewFixTests(unittest.TestCase):
             page = sa.log_page(iter(entries), q, deadline=50)
         finally:
             sa.time.monotonic = saved
-        self.assertEqual(page["next"], {"until": NOW - 1, "skip": 1})
+        self.assertEqual(page["next"], {"until": NOW - 1, "skip": 1})  # the oldest checked
+
+    def test_no_next_page_when_nothing_could_be_checked(self):
+        q = query(since=0, q="needle", until=NOW)
+        entries = [entry(NOW - 2, "hay"), entry(NOW + 1, "hay")]
+        ticks = iter([0])
+        saved = sa.time.monotonic
+        sa.time.monotonic = lambda: next(ticks, 100)
+        try:
+            page = sa.log_page(iter(entries), q, deadline=50)
+        finally:
+            sa.time.monotonic = saved
+        self.assertEqual(page["next"], {"until": NOW - 2, "skip": 0})  # on from the checked one
+        page = sa.log_page(iter([entry(NOW + 1, "hay")]), q, deadline=-1)
+        self.assertTrue(page["partial"])
+        self.assertIsNone(page["next"])  # nothing to go on from: not this same page again
 
     def test_reached_is_the_newest_entry_not_checked(self):
         q = query(since=0, q="needle")

@@ -453,8 +453,9 @@ fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
   for ever. It runs in a separate Python process on batches of 64 entries, which is stopped
   when a batch takes over 1 s an entry or 2 s in all (`400 bad_request`, "took too long"), so no
   pattern can hold up the server. After a stop at 20 s, `next` starts at the newest entry not
-  yet checked, so none is skipped (on a log slightly out of order a few may show twice), and
-  never repeats the page it came from. A regex batch under way at 20 s finishes first, so a
+  yet checked, and never repeats the page it came from (when it would, it starts at the oldest
+  entry checked, or is `null` when none was). Syslog files are only roughly in time order: there
+  a few entries near a page break can be missed or shown twice. A regex batch under way at 20 s finishes first, so a
   search can take up to about 24 s. `exclude` is up to 10 terms, one per line, that leave an entry out (substring, any
   case). `unit` (source or unit name, exact, any case), `pid` and `user` (name, or the number
   in `uid`) narrow further. `q`, `unit`, `user` and `exclude` can't hold control characters

@@ -338,13 +338,19 @@ def log_matcher(q, text=True):
     return match
 
 
-def _matches(entries, q, helper, deadline):
+def _matches(entries, q, helper, deadline, seen=None):
     """The entries that pass q, in order. With a helper, the regular expression is run on
     batches, each finished even past the deadline (it has its own limit). At the deadline,
     LogsTimeUp names the newest entry not yet checked: the next page starts there, so nothing
     is skipped (on a log slightly out of order a few may show twice)."""
     match = log_matcher(q, text=helper is None)
     batch = []
+    seen = {} if seen is None else seen  # "oldest": the oldest time checked within the range
+    since, until = q["since"], q["until"]
+
+    def checked(e):
+        if since <= e["time"] <= until and e["time"] < seen.get("oldest", math.inf):
+            seen["oldest"] = e["time"]
 
     def verdicts():
         nonlocal batch
@@ -357,6 +363,7 @@ def _matches(entries, q, helper, deadline):
                 if batch:
                     yield from verdicts()
                 raise LogsTimeUp(reached=e["time"])
+            checked(e)  # a batched entry always gets its verdict, even past the deadline
             if match(e):
                 if helper is None:
                     yield e
@@ -379,10 +386,11 @@ def log_page(entries, q, regex_entry_s=LOG_REGEX_ENTRY_S, deadline=None):
     limit, skip = q["limit"], q["skip"]
     out, more, partial, reached = [], False, None, None
     helper = matches = None
+    seen = {}
     try:
         if q["mode"] == "regex" and q["pattern"] is not None:
             helper = RegexHelper(q["pattern"], regex_entry_s)
-        matches = _matches(entries, q, helper, deadline)
+        matches = _matches(entries, q, helper, deadline, seen)
         for e in matches:
             if skip and e["time"] == q["until"]:
                 skip -= 1
@@ -416,13 +424,14 @@ def log_page(entries, q, regex_entry_s=LOG_REGEX_ENTRY_S, deadline=None):
         if last == q["until"]:
             same += q["skip"]
         nxt = {"until": last, "skip": same}
-        if out and nxt == {"until": q["until"], "skip": q["skip"]}:
-            # No way on from where reading stopped (a log out of order): go on from the last
-            # entry shown rather than ask for this same page again. (With nothing shown and
-            # nothing checked, asking again is the way on.)
-            last = out[-1]["time"]
-            same = sum(1 for e in out if e["time"] == last)
-            nxt = {"until": last, "skip": same + (q["skip"] if last == q["until"] else 0)}
+        if nxt == {"until": q["until"], "skip": q["skip"]}:
+            # No way on from where reading stopped (a log out of order): go on from the oldest
+            # entry checked, or offer none, rather than ask for this same page again. On such a
+            # log a few entries near the break can be missed or shown twice (docs/api.md).
+            nxt = None
+            oldest = seen.get("oldest")
+            if oldest is not None and oldest < q["until"]:
+                nxt = {"until": oldest, "skip": sum(1 for e in out if e["time"] == oldest)}
     return {"entries": out, "more": more, "next": nxt, "partial": partial is not None,
             "partial_reason": partial, "since": q["since"], "until": q["until"]}
 
