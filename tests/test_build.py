@@ -111,6 +111,33 @@ class BuildTests(unittest.TestCase):
             (root / "dist" / "simpleadmin.py").write_text("# edited\n")
             self.assertEqual(build.main(["--check"], root=root), 1)
 
+    def test_checksums_file(self) -> None:
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _copy_project(root)
+            self.assertEqual(build.main([], root=root), 0)
+            dist = root / "dist"
+            lines = (dist / "SHA256SUMS").read_text().splitlines()
+            want = [
+                f"{hashlib.sha256((dist / name).read_bytes()).hexdigest()}  {name}"
+                for name in ("simpleadmin.py", "simpleadmin.ps1")
+            ]
+            self.assertEqual(lines, want)
+            self.assertTrue((dist / "SHA256SUMS").read_bytes().endswith(b"\n"))
+            self.assertNotIn(b"\r", (dist / "SHA256SUMS").read_bytes())
+            (dist / "SHA256SUMS").write_text("0" * 64 + "  simpleadmin.py\n")
+            self.assertEqual(build.main(["--check"], root=root), 1)
+            (dist / "SHA256SUMS").unlink()
+            self.assertEqual(build.main(["--check"], root=root), 1)
+
+    def test_committed_checksums_match_dist(self) -> None:
+        import hashlib
+        dist = ROOT / "dist"
+        for line in (dist / "SHA256SUMS").read_text().splitlines():
+            digest, name = line.split("  ", 1)
+            self.assertEqual(hashlib.sha256((dist / name).read_bytes()).hexdigest(), digest, name)
+
     def test_cli_version(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp) / "simpleadmin.py"

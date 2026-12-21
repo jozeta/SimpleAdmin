@@ -47,6 +47,7 @@ class Settings:
     processes_refresh_s: float = 3.0
     max_terminals: int = 8
     log_file: Optional[Path] = None
+    read_only: bool = False
 
 
 _LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
@@ -148,6 +149,7 @@ def load_settings(ns):
     terminals = _optional(ns, "MAX_TERMINALS", 8, (int,), "a whole number from 1 to 64",
                           low=1, high=64)
     log_file = _optional(ns, "LOG_FILE", "", (str,), "text (a file path, or empty)")
+    read_only = _optional(ns, "READ_ONLY", False, (bool,), "True or False")
 
     return Settings(
         password=password, port=port, bind=bind, https=https,
@@ -159,4 +161,5 @@ def load_settings(ns):
         session_timeout_s=float(session) * 60, dashboard_refresh_s=float(dash),
         processes_refresh_s=float(procs), max_terminals=terminals,
         log_file=Path(log_file).expanduser() if log_file else None,
+        read_only=read_only,
     )

@@ -72,6 +72,16 @@ F. Scheduled tasks, read-only (10).
 - Tests: unit test that every POST route outside the allow-list answers `read_only`, generated
   from the route table so a new route can't slip past; contract test; UI test for the banner and a
   locked button.
+- Built: the error code is `read_only_mode`, not `read_only`, because Files already answers
+  `403 read_only` for a read-only disk and the two must not be confused. (my call)
+- Built: the refusal comes before the `feature_off` and users checks and is not activity; the
+  WebSockets get an allow-list too (`/ws/stats`, `/ws/logs`), so a new stream is refused by
+  default. (my call)
+- Built: the page locks the guarded buttons (Users, Power, Updates installs), the Files toolbar
+  (Upload, New folder, New file), the Services actions and the editor's Save (its text becomes
+  read-only), and hides Processes' **Start a command**. Other change paths (the Files right-click
+  menu and keys, drag and drop, a process's End) are left to the server's `403`, whose message the
+  page shows. (my call: Files and Processes are being reworked by other groups in this round.)
 
 ## A2. Active sessions (item 12)
 
@@ -90,6 +100,14 @@ F. Scheduled tasks, read-only (10).
 - UI: a "Sessions" button in the sidebar footer next to Log out opens a modal listing them
   ("This browser" marked), with "Sign out" per row, "Sign out all others" and a confirmation for
   each. (my call: there is no settings page, and the footer already holds account actions.)
+- Built: `POST /api/sessions/end` takes exactly one key. Ending by id answers `200 {ended: 1}`,
+  `others` `200 {ended: n}`; `204` with the cookie cleared whenever the asker's own session is
+  among those ended (`all`, or its own id). (my call)
+- Built: the browser label is made only of fixed names (Edge, Opera, Firefox, Chrome, Safari on
+  iPhone, iPad, Android, ChromeOS, Windows, macOS, Linux), "Unknown browser" otherwise; the session
+  id is compared in constant time. (my call)
+- Built: the dialog has no Sign out on this browser's own row (Log out does that) and doesn't
+  offer `all`; the route still takes it. (my call)
 
 ## A3. Release checksums (item 7)
 
@@ -100,6 +118,9 @@ F. Scheduled tasks, read-only (10).
   password changes the hash. CHANGELOG and SECURITY.md (supply-chain risk) mention it.
 - No hash printed at start-up. (my call: the edited file never matches, so a printed hash would
   teach people to ignore it.)
+- Built: `.gitattributes` marks `dist/*` `-text`, so a checkout with line-ending conversion
+  (Windows) still matches `SHA256SUMS`; the README uses `--ignore-missing` so one file can be
+  checked alone. (my call)
 
 ## B1. Ports and connections (item 3)
 

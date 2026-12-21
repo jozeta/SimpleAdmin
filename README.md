@@ -15,6 +15,12 @@ will be in version 1.0. The [milestones](#roadmap) show what exists so far.
 
 ### Unreleased
 
+- **Read-only mode** (macOS and Linux): `READ_ONLY = True` lets every section be looked at and
+  nothing be changed; the terminal is off. See [How to](#how-to).
+- **Sessions**: see every browser signed in to SimpleAdmin (address, browser, when it signed in
+  and was last active) and sign one or all others out. See [How to](#how-to).
+- **Release checksums**: `dist/SHA256SUMS` to check a download with. See
+  [Verify your download](#verify-your-download).
 - **Files and the editor** (macOS and Linux): browse the folder SimpleAdmin may use, upload
   (several at once, or drag and drop), download, new folder, rename and delete; open text files up
   to 1 MB in an editor with line numbers, syntax colours and the cursor's line and column, that
@@ -85,9 +91,32 @@ There is nothing to install. Copy the one file for your system to the machine:
 - macOS / Linux: `dist/simpleadmin.py`
 - Windows: `dist/simpleadmin.ps1`
 
-The same files will also be attached to each GitHub release. On a fresh Mac, the first run of
-`python3` asks to install Apple's Command Line Tools; that is the only exception to "nothing to
-install".
+The same files will also be attached to each GitHub release, with `SHA256SUMS`. On a fresh Mac,
+the first run of `python3` asks to install Apple's Command Line Tools; that is the only exception
+to "nothing to install".
+
+### Verify your download
+
+`dist/SHA256SUMS` holds the SHA-256 checksum of both files. Check your copy **before** you edit
+its settings: setting the password changes the file, so an edited copy never matches.
+
+macOS / Linux, with `SHA256SUMS` in the same folder:
+
+```sh
+shasum -a 256 -c SHA256SUMS --ignore-missing   # simpleadmin.py: OK
+```
+
+(`sha256sum -c SHA256SUMS --ignore-missing` does the same on Linux.)
+
+Windows, in PowerShell:
+
+```powershell
+(Get-FileHash .\simpleadmin.ps1 -Algorithm SHA256).Hash.ToLower()
+Select-String simpleadmin.ps1 .\SHA256SUMS   # the two hashes must be the same
+```
+
+SimpleAdmin prints no checksum when it starts: by then its settings have been edited, so it
+would never match.
 
 ### Supported systems
 
@@ -118,13 +147,14 @@ fingerprint. Stop it with Ctrl+C, with the Stop button in the UI, or let the idl
 All settings are at the top of the file, in a clearly marked block grouped into signing in,
 network, sections in the menu, refresh, files and terminal, and advanced. Edit them in any text
 editor and start SimpleAdmin again. A setting with a wrong value stops it at start with a message
-that names the setting. The Windows server reads the newer settings (session timeout, refresh,
-terminals, log file) once it is merged.
+that names the setting. The Windows server reads the newer settings (session timeout, read-only
+mode, refresh, terminals, log file) once it is merged.
 
 | Setting | Default | What it does |
 |---|---|---|
 | `PASSWORD` | `""` (empty) | The login password, in plain text. You choose it; there are no rules. An empty password prints a warning. |
 | `SESSION_TIMEOUT_MINUTES` | `30` | Log a browser out after this long without activity; it must log in again. Activity is anything you do that reaches SimpleAdmin (opening sections, actions, saving, typing in the terminal or editor); graphs and lists that refresh by themselves don't count. Two minutes before, the page counts down with **Stay logged in**. `0` = stay logged in until the server stops; at most 10080 (a week) |
+| `READ_ONLY` | `False` | `True` = every section can be viewed, nothing can be changed, and the terminal is off. The server refuses every change (signing in and out, ending sessions, checking for updates and stopping SimpleAdmin still work; a check refreshes the package tools' lists, e.g. `apt-get update` when run as root) and the page locks the buttons and says why. macOS and Linux for now; the Windows server reads it once merged |
 | `PORT` | `8443` | The port to listen on (1–65535) |
 | `BIND` | `"0.0.0.0"` | The address to listen on |
 | `HTTPS` | `true` | Serve over HTTPS with a self-signed certificate made on first run. If it can't make one, it refuses to start rather than falling back to HTTP. |
@@ -147,6 +177,17 @@ terminals, log file) once it is merged.
 - **Use admin features:** shutdown, restart, other users' processes, most services and updates need
   admin or root. Start SimpleAdmin with `sudo` or as administrator; the UI shows whether it runs
   elevated and explains when an action needs it.
+- **Let someone look without changing anything:** set `READ_ONLY = True` in the settings and
+  start SimpleAdmin again. A banner says **Read-only mode**, buttons that change something are
+  greyed with a lock and explain why when clicked, and the Terminal is off. The server refuses
+  every change even if the page is bypassed. Signing in and out, **Sessions**, checking for updates
+  and **Stop SimpleAdmin** still work.
+- **See who is signed in, and sign them out:** choose **Sessions** at the bottom of the menu. It
+  lists every browser signed in to SimpleAdmin, with its address, browser and system ("Safari on
+  iPhone"), and when it signed in and was last active (24-hour time); **This browser** marks
+  yours. **Sign out** ends one other browser's session at once (its open terminals close and it
+  must log in again); **Sign out all others** ends every one but yours. Both ask first. Use
+  **Log out** for your own.
 - **Reach it through the Windows firewall:** run it as administrator. It then adds a temporary
   firewall rule for its port and removes it when it stops.
 - **Find something in the logs:** open **Logs**. It shows critical, error and warning entries of

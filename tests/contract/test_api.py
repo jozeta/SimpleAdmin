@@ -1601,3 +1601,72 @@ class LogsTests(ContractCase):
         body = client.get("/api/logs/summary?last=60&view=abc123").json()
         self.assertEqual(body["source"], "system")
         self.assertIn("buckets", body)
+
+
+WS_UPGRADE = {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Version": "13",
+              "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="}
+
+
+@unittest.skipIf(KIND == "ps", "Windows read-only mode follows the Windows server (design A1)")
+class ReadOnlyContractTests(ContractCase):
+    CHANGES = (("/api/files/mkdir", {"path": "", "name": "x"}),
+               ("/api/files/text", {"path": "x", "text": ""}),
+               ("/api/processes/end", {"pid": 1}),
+               ("/api/services/action", {"id": "x", "action": "stop"}),
+               ("/api/power", {"action": "restart"}),
+               ("/api/updates/install", {"source": "brew", "ids": []}),
+               ("/api/users/sa-test-user/lock", {"locked": True}))
+
+    def test_changes_are_refused_and_reading_works(self):
+        _, client = self.logged_in(READ_ONLY=True)
+        self.assertIs(client.get("/api/system").json()["read_only"], True)
+        self.assertEqual(client.get("/api/files?path=").status, 200)
+        for path, body in self.CHANGES:
+            resp = client.post(path, body)
+            self.assertEqual((path, resp.status, resp.json()["error"]),
+                             (path, 403, "read_only_mode"))
+        self.assertEqual(client.post("/api/keepalive", {}).status, 204)
+        resp = client.get("/ws/terminal", headers=WS_UPGRADE)
+        self.assertEqual((resp.status, resp.json()["error"]), (403, "read_only_mode"))
+
+    def test_off_by_default(self):
+        _, client = self.logged_in()
+        self.assertIs(client.get("/api/system").json()["read_only"], False)
+
+
+@unittest.skipIf(KIND == "ps", "Windows sessions list follows the Windows server (design A2)")
+class SessionsContractTests(ContractCase):
+    def test_list_and_end(self):
+        running, me = self.logged_in()
+        other = running.client()
+        self.assertEqual(other.login().status, 200)
+        resp = me.get("/api/sessions")
+        self.assertEqual(resp.status, 200)
+        rows = resp.json()["sessions"]
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertEqual(set(row), {"id", "ip", "browser", "since", "last_active", "current"})
+            self.assertNotIn(row["id"], me.cookies["sa_session"])
+        self.assertEqual(sum(r["current"] for r in rows), 1)
+        theirs = next(r["id"] for r in rows if not r["current"])
+        resp = me.post("/api/sessions/end", {"id": theirs})
+        self.assertEqual((resp.status, resp.json()), (200, {"ended": 1}))
+        self.assertEqual(other.get("/api/system").status, 401)
+        self.assertEqual(me.post("/api/sessions/end", {"id": theirs}).status, 404)
+        self.assertEqual(me.post("/api/sessions/end", {"nope": 1}).status, 400)
+        resp = me.post("/api/sessions/end", {"all": True})
+        self.assertEqual(resp.status, 204)
+        self.assertEqual(me.get("/api/system").status, 401)
+
+    def test_ending_a_session_closes_its_terminal(self):
+        running, me = self.logged_in()
+        other = running.client()
+        self.assertEqual(other.login().status, 200)
+        ws = running.ws("/ws/terminal?cols=80&rows=24", client=other)
+        self.addCleanup(ws.close)
+        resp = me.post("/api/sessions/end", {"others": True})
+        self.assertEqual((resp.status, resp.json()), (200, {"ended": 1}))
+        with self.assertRaises(ConnectionError):
+            while True:
+                ws.recv_message(3.0)
+        self.assertEqual(ws.close_code, 1008)

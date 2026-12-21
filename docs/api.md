@@ -29,6 +29,16 @@ SA_SERVER=ps python3 -m unittest tests.contract.test_api -v   # needs PowerShell
   `WS /ws/stats` belong to `dashboard`, `WS /ws/terminal` to `terminal`, `WS /ws/logs` to
   `logs`, and `/api/users` and
   everything under `/api/users/` belong to `users`.
+- **Read-only mode** (`READ_ONLY = True`, Python server; the Windows server follows when merged):
+  after the session and `Origin` checks, every `POST` is refused with
+  `403 {"error": "read_only_mode", "message": "SimpleAdmin runs in read-only mode (READ_ONLY in its settings)."}`
+  except these six, an allow-list so that a route added later is refused by default:
+  `/api/login`, `/api/logout`, `/api/keepalive`, `/api/stop`, `/api/sessions/end` and
+  `/api/updates/check` (signing in or out, staying or stopping, ending sessions, and refreshing the
+  package tools' lists, which reading the waiting updates needs). `WS /ws/terminal` is refused the
+  same way before the upgrade; `WS /ws/stats` and `WS /ws/logs` work. Every `GET` works. The
+  refusal comes before the `feature_off` and users checks and before the body is read, and it is
+  not activity. (A file change on a read-only disk is `403 read_only`, a different code.)
 
 ## Allowed hosts
 
@@ -83,10 +93,12 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `GET /api/session` | none | `{authenticated, version}` |
 | `POST /api/login` `{password}` | origin + header | `200 {ok:true}` and sets the cookie; `401 wrong_password`; `429 too_many_attempts {retry_after}` with a `Retry-After` header (same seconds) |
 | `POST /api/logout` | session | `204` |
-| `GET /api/system` | session | `{hostname, os, os_version, uptime_s, ips[], reach{}, elevated, version, idle_timeout_s, session_timeout_s, refresh{dashboard_s, processes_s}, features{}}` |
+| `GET /api/system` | session | `{hostname, os, os_version, uptime_s, ips[], reach{}, elevated, version, idle_timeout_s, session_timeout_s, refresh{dashboard_s, processes_s}, read_only, features{}}` |
 | `GET /api/stats` | session; `dashboard` on | `{ts, cpu_pct, mem:{total, used}, disks:[{mount, total, used}], gpu_pct, idle_remaining_s}` |
 | `POST /api/keepalive` | session | `204` |
 | `POST /api/stop` | session | `202`; the process exits within 3 s, even with WebSockets open; `409 busy` while updates are being installed |
+| `GET /api/sessions` | session | `{sessions: [{id, ip, browser, since, last_active, current}]}` (see "Sessions") |
+| `POST /api/sessions/end` `{id}` \| `{others: true}` \| `{all: true}` | session + origin + header | `200 {ended}`; `204` with the cookie cleared when this browser's own session is among them; `404 not_found`; `400 bad_request` |
 | `GET /api/users` | session; `users` on | `{elevated, filevault, users[], groups[]}` (see "Users and groups") |
 | `POST /api/users` `{name, full_name, password, groups[]}` | session + origin + header; `users` on; elevated | `201 {user}` |
 | `POST /api/users/<name>/groups` `{add[], remove[]}` | as above | `200 {user}` |
@@ -174,7 +186,8 @@ one (it is sent as an integer when it is whole). `refresh` is `DASHBOARD_REFRESH
 often `WS /ws/stats` pushes a frame, default 2) and `PROCESSES_REFRESH_SECONDS` (how often the
 Processes page asks `GET /api/processes?auto=1`, default 3), each 1 to 60. `features`
 is the `FEATURES` setting (keys `dashboard`, `files`, `editor`, `processes`, `terminal`,
-`services`, `logs`, `updates`, `power`, `users`, each a boolean).
+`services`, `logs`, `updates`, `power`, `users`, each a boolean). `read_only` is the
+`READ_ONLY` setting (see "General").
 
 `GET /api/*` without a session gives `401 not_logged_in`. A WebSocket handshake without a session or
 with a foreign `Origin` is refused before the upgrade: `401` without a session, `403` for a foreign
@@ -785,6 +798,25 @@ open with the changes, says the session ended and offers "Log in again", so the 
 first. The rest of the page is cleared at once, and after 10 minutes the login form comes anyway. Afterwards every `/api/` request gives `401 not_logged_in`, `GET /api/session`
 says `authenticated: false`, and its open WebSockets close with `1008`, so the page shows the login
 form with "Your session ended. Log in again to continue." An ended session never comes back.
+
+## Sessions
+
+Python server; the Windows server follows when merged (contract tests skip `ps`). Every signed-in
+browser has a session. `GET /api/sessions` lists the live ones, the most recently active first:
+`id` is a random 12-character text that names the session (never its cookie token), `ip` the
+address it signed in from, `browser` a short fixed label made from its `User-Agent` (such as
+`Safari on iPhone`, `Firefox on Linux` or `Unknown browser`; the header itself is never sent back),
+`since` the sign-in time and `last_active` the time of its last activity (both ISO 8601 UTC to the
+second, `2026-12-21T09:41:07Z`), and `current` is `true` for the session asking.
+
+`POST /api/sessions/end` takes exactly one of `{"id": "<id>"}`, `{"others": true}` (every session
+but this one) or `{"all": true}`; anything else is `400 bad_request`, an id that isn't live is
+`404 not_found`. An ended session is gone at once: its requests get `401 not_logged_in`, its
+terminals are cut (as at logout) and its `WS /ws/stats` and `WS /ws/logs` close with `1008`. The
+answer is `200 {"ended": <count>}`, or `204` with the cookie cleared when the asking browser's own
+session was ended (`all`, or its own id). The console logs it with who asked (`Signed out the
+session of Firefox on Linux from 192.168.1.7 (by 192.168.1.5)`). It belongs to no `FEATURES` key
+and works in read-only mode.
 
 ## Log file
 

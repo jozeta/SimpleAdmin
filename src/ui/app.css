@@ -820,3 +820,23 @@ body { min-height: 100dvh; }
 .sa-upd-check { width: 20px; height: 20px; margin: 0; align-self: center; flex: none; }
 .sa-upd-log { margin: 0; max-height: 50vh; overflow: auto; padding: var(--lg-space-s); border-radius: var(--lg-radius-s, 8px); background: var(--lg-surface-sunken, rgba(127,127,127,.12)); font: 0.8125rem/1.45 var(--lg-font-mono, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
 .sa-upd-log:empty::before { content: "Waiting for output…"; color: var(--lg-text-muted, inherit); }
+
+/* ---- read-only mode and sessions -------------------------------------------------------------- */
+.sa-read-only-banner { margin-bottom: var(--lg-space-m); }
+.sa-read-only-banner > .sa-i { flex: none; width: 18px; height: 18px; margin-top: 2px; color: var(--lg-tone); }
+.sa-sessions { width: min(560px, calc(100vw - 2 * var(--lg-space-s))); }
+.sa-sessions .lg-btn { min-height: var(--lg-touch); }
+.sa-session-list { display: grid; gap: var(--lg-space-xs); margin: 0; padding: 0; list-style: none; }
+.sa-session { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--lg-space-s);
+              padding: var(--lg-space-s) var(--lg-space-m); border: 1px solid var(--lg-line); border-radius: var(--lg-radius-control); }
+.sa-session[data-current] { border-color: color-mix(in srgb, var(--lg-ok) 40%, var(--lg-line)); }
+.sa-session-main { display: grid; gap: 2px; min-width: 0; flex: 1 1 14rem; }
+.sa-session-name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--lg-space-xs); font-weight: 500; overflow-wrap: anywhere; }
+.sa-session-sub { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.sa-sessions-body .lg-state { padding-block: var(--lg-space-m); }
+@media (max-width: 767.98px) {
+  .sa-footer-actions .lg-btn-danger { grid-column: 1 / -1; }
+}
+@media (max-width: 480px) {
+  .sa-session-end { flex: 1 1 100%; }
+}
