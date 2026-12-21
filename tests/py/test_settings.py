@@ -191,3 +191,54 @@ class LogFileTests(unittest.TestCase):
             self.assertRegex(text, r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d Service x stopped")
             self.assertNotIn("not in the file", text)
             self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+
+class SessionRemainingTests(unittest.TestCase):
+    def test_remaining(self):
+        clock = [0.0]
+        s = sa.Sessions(now=lambda: clock[0], timeout_s=60)
+        tok = s.create()
+        clock[0] += 15
+        self.assertEqual(s.remaining(tok), 45)
+        self.assertIsNone(sa.Sessions(timeout_s=0).remaining(tok))
+        clock[0] += 100
+        self.assertEqual(s.remaining(tok), 0)
+
+    def test_nan_and_infinity_refused(self):
+        for name in ("SESSION_TIMEOUT_MINUTES", "IDLE_TIMEOUT_MINUTES", "DASHBOARD_REFRESH_SECONDS",
+                     "PROCESSES_REFRESH_SECONDS"):
+            for bad in (float("nan"), float("inf")):
+                with self.assertRaises(sa.SettingsError, msg=(name, bad)):
+                    sa.load_settings(base(**{name: bad}))
+        with self.assertRaises(sa.SettingsError):
+            sa.load_settings(base(SESSION_TIMEOUT_MINUTES=10081))  # over a week
+
+
+class LogFileSafetyTests(unittest.TestCase):
+    def test_never_through_a_link_and_owner_only(self):
+        import contextlib
+        import io
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            target = sa.Path(d) / "target"
+            target.write_text("keep\n")
+            link = sa.Path(d) / "sa.log"
+            link.symlink_to(target)
+            sa.set_log_file(link)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                sa.say("one")
+                sa.say("two")  # writing has stopped after the first refusal
+            self.assertEqual(target.read_text(), "keep\n")
+            self.assertEqual(out.getvalue().count("can't be written"), 1)
+            plain = sa.Path(d) / "plain.log"
+            plain.write_text("")
+            os.chmod(plain, 0o644)
+            sa.set_log_file(plain)
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    sa.say("three")
+            finally:
+                sa.set_log_file(None)
+            self.assertEqual(os.stat(plain).st_mode & 0o777, 0o600)
+            self.assertIn("three", plain.read_text())

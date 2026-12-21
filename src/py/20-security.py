@@ -146,6 +146,16 @@ class Sessions:
                 return False
             return True
 
+    def remaining(self, token):
+        """Seconds this session has left without activity; None when sessions don't time out."""
+        if not self._timeout:
+            return None
+        with self._lock:
+            last = self._tokens.get(token)
+            if last is None:
+                return 0.0
+            return max(0.0, self._timeout - (self._now() - last))
+
     def touch(self, token):
         """Activity on this session; an ended one stays ended."""
         with self._lock:

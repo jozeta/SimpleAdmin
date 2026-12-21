@@ -10,6 +10,7 @@ import select
 import signal
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import threading
@@ -81,8 +82,21 @@ def say(line):
         print(line, flush=True)
         if _log_file is None:
             return
+        # Written under the lock, so a slow disk holds up other log lines for that moment. Never
+        # through a link (a planted /tmp link can't send root's log into a system file), only into
+        # a regular file of our own, which is kept readable by its owner only.
         try:
-            fd = os.open(str(_log_file), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            fd = os.open(str(_log_file), os.O_WRONLY | os.O_APPEND | os.O_CREAT
+                         | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+                    raise OSError(errno.EPERM, "not a regular file of this account")
+                if st.st_mode & 0o077:
+                    os.fchmod(fd, 0o600)
+            except OSError:
+                os.close(fd)
+                raise
             with os.fdopen(fd, "a", encoding="utf-8") as f:
                 f.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), line))
         except OSError as exc:
@@ -621,10 +635,12 @@ class Handler(BaseHTTPRequestHandler):
             parts.append("Secure")
         return ("Set-Cookie", "; ".join(parts))
 
-    def _stats(self):
+    def _stats(self, token=None):
         body = self.server.sample_stats()
         left = self.server.idle.remaining()
         body["idle_remaining_s"] = None if left is None else round(left, 1)
+        mine = self.server.sessions.remaining(token or self._token())
+        body["session_remaining_s"] = None if mine is None else round(mine, 1)
         return body
 
     # ---- routes
@@ -770,6 +786,7 @@ class Handler(BaseHTTPRequestHandler):
         body["version"] = __version__
         body["idle_timeout_s"] = int(timeout) if float(timeout).is_integer() else timeout
         settings = self.server.settings
+        body["session_timeout_s"] = _number(settings.session_timeout_s)
         body["refresh"] = {"dashboard_s": _number(settings.dashboard_refresh_s),
                            "processes_s": _number(settings.processes_refresh_s)}
         self._json(200, body)
@@ -978,7 +995,7 @@ class Handler(BaseHTTPRequestHandler):
         src, to, name = self._move_or_copy_fields()
         # each file copied counts as activity, so a long copy isn't cut off by the idle timeout
         if self._files_call(self.server.files.copy, src, to, name,
-                            self.server.idle.touch) is not _FAILED:
+                            self._activity) is not _FAILED:
             self._respond(201)
 
     def _api_files_info(self, token):
@@ -1136,7 +1153,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             now = time.monotonic()
             if now >= next_push:
-                self._ws_send(sock, json.dumps(self._stats()).encode("utf-8"), WS_TEXT)
+                self._ws_send(sock, json.dumps(self._stats(token)).encode("utf-8"), WS_TEXT)
                 next_push = now + self.server.settings.dashboard_refresh_s
             sock.settimeout(max(0.01, min(WS_POLL_S, next_push - time.monotonic())))
             try:

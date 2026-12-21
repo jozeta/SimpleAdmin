@@ -9,9 +9,11 @@ param([switch]$Version)
 # If it is empty, anyone on the allowed networks can log in (a warning is printed at start).
 # It sits in single quotes, so double any ' you use (write it''s for it's).
 $PASSWORD = ''
-# Log a browser out after this many minutes without activity (clicks, typing, saving); it must
-# log in again. Graphs and lists that refresh by themselves don't count. 0 = stay logged in until
-# the server stops.
+# Log a browser out after this many minutes without activity; it must log in again. Activity is
+# anything you do that reaches SimpleAdmin: opening sections, actions, saving, typing in the
+# terminal or editor. Graphs and lists that refresh by themselves don't count. Two minutes before,
+# the page counts down with "Stay logged in". 0 = stay logged in until the server stops (at most
+# 10080, a week).
 $SESSION_TIMEOUT_MINUTES = 30
 # Stop the whole server after this many minutes with no activity from anyone. 0 = never.
 # Two minutes before, the page shows a countdown with "Keep running".
@@ -59,7 +61,8 @@ $SHELL = ''
 $MAX_TERMINALS = 8
 
 # ---- Advanced ----
-# Also write the console log (logins, actions, who did them) to this file, with date and time.
+# Also write the console log (start, refused connections, actions and who did them) to this file,
+# with date and time. It is only ever a regular file of this account, readable by it alone.
 # Empty = only the console. Example: '%USERPROFILE%\simpleadmin.log'.
 $LOG_FILE = ''
 # Where the generated certificate is kept. Empty = %LOCALAPPDATA%\SimpleAdmin.

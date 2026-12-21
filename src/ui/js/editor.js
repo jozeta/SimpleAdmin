@@ -7,7 +7,7 @@
 // Closing with unsaved changes asks first, also for Esc. The text only ever goes into a textarea,
 // and, for colours, into text nodes of a layer under it whose text is transparent on top
 // (highlight.js; off over COLOUR_LIMIT). The footer says where the cursor is.
-import { ApiError, filesApi } from "./api.js";
+import { ApiError, filesApi, noteTyping } from "./api.js";
 import { h, icon, state } from "./dom.js";
 import { languageFor, tokens } from "./highlight.js";
 
@@ -106,6 +106,7 @@ export function openEditor({ path, name, trigger, onSaved }) {
     layer.scrollLeft = area.scrollLeft;
   }
   area.addEventListener("input", () => {
+    noteTyping();  // a long edit keeps the login and the server alive
     numbers();
     refresh();
     position();

@@ -116,7 +116,7 @@ terminals, log file) once it is merged.
 | Setting | Default | What it does |
 |---|---|---|
 | `PASSWORD` | `""` (empty) | The login password, in plain text. You choose it; there are no rules. An empty password prints a warning. |
-| `SESSION_TIMEOUT_MINUTES` | `30` | Log a browser out after this long without activity (clicks, typing, saving); it must log in again. Graphs and lists that refresh by themselves don't count. `0` = stay logged in until the server stops |
+| `SESSION_TIMEOUT_MINUTES` | `30` | Log a browser out after this long without activity; it must log in again. Activity is anything you do that reaches SimpleAdmin (opening sections, actions, saving, typing in the terminal or editor); graphs and lists that refresh by themselves don't count. Two minutes before, the page counts down with **Stay logged in**. `0` = stay logged in until the server stops; at most 10080 (a week) |
 | `PORT` | `8443` | The port to listen on (1–65535) |
 | `BIND` | `"0.0.0.0"` | The address to listen on |
 | `HTTPS` | `true` | Serve over HTTPS with a self-signed certificate made on first run. If it can't make one, it refuses to start rather than falling back to HTTP. |
@@ -125,7 +125,7 @@ terminals, log file) once it is merged.
 | `DASHBOARD_REFRESH_SECONDS` | `2` | How often the dashboard graphs get new figures (1–60 s); the graphs always show the last 5 minutes |
 | `PROCESSES_REFRESH_SECONDS` | `3` | How often the Processes list refreshes by itself (1–60 s) |
 | `MAX_TERMINALS` | `8` | How many terminals may be open at once (1–64) |
-| `LOG_FILE` | `""` | Also write the console log (logins refused, actions and who did them) to this file, with date and time; empty = console only |
+| `LOG_FILE` | `""` | Also write the console log (start, refused connections, actions and who did them) to this file, with date and time; empty = console only. Never written through a link, and kept readable by its owner only |
 | `ALLOWED_NETWORKS` | `["private"]` | Who may connect: `private` means this machine and private LAN addresses; or list CIDRs |
 | `SHELL` | `""` | The terminal's shell; empty means your login shell, or PowerShell on Windows |
 | `FEATURES` | all on | One switch per menu section (`dashboard`, `files`, `editor`, `processes`, `terminal`, `services`, `logs`, `users`, `security`, `updates`, `power`). `False` removes the section from the menu and switches off everything behind it |

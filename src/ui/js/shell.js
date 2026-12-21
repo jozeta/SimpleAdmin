@@ -5,7 +5,7 @@
 // the idle countdown, and when the socket closes without a logout it asks /api/session whether the
 // server is gone (stopped) or the session ended (back to login). With the dashboard turned off in
 // FEATURES there is no stream (the server refuses it); the countdown then runs from the last request.
-import { request, openStats, onActivity, ApiError } from "./api.js";
+import { request, openStats, onActivity, onSessionEnded, ApiError } from "./api.js";
 import { h, icon, state } from "./dom.js";
 import { mark } from "./graphics.js";
 import { startIdleWatch } from "./idle.js";
@@ -48,6 +48,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   let ended = false;            // logged out, stopped or session gone: ignore late socket events
   let tries = 0;
   let reconnectTimer = null;
+  let sessionEstimate = null;   // {value, at}: this browser's login, like idleEstimate
   let idleEstimate = null;      // {value, at}: seconds left at a moment (performance.now())
   let view = null;              // the mounted section: {destroy()}
   let terminal = null;          // the Terminal, kept while the page is open so its shell lives on
@@ -74,6 +75,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     }
     // Loading /api/system was activity: start the estimate here, frames refine it.
     if (system.idle_timeout_s > 0) idleEstimate = { value: system.idle_timeout_s, at: performance.now() };
+    if (system.session_timeout_s > 0) sessionEstimate = { value: system.session_timeout_s, at: performance.now() };
     build();
     if (dashboardOn()) connect();
     idle = startIdleWatch(idleRemaining, keepRunning);
@@ -94,13 +96,23 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   }
 
   // ---- the idle estimate --------------------------------------------------------------------
+  const left = (e) => (!e || e.value === null || e.value === undefined ? null : e.value - (performance.now() - e.at) / 1000);
+  // Whichever runs out first: the server (IDLE_TIMEOUT_MINUTES) or this browser's login.
   function idleRemaining() {
-    if (!idleEstimate || idleEstimate.value === null || idleEstimate.value === undefined) return null;
-    return idleEstimate.value - (performance.now() - idleEstimate.at) / 1000;
+    const server = left(idleEstimate);
+    const mine = left(sessionEstimate);
+    if (mine !== null && (server === null || mine < server)) return { s: mine, session: true };
+    return server;
   }
   onActivity(() => {
     // Every authenticated request restarts the server's idle timer.
     if (system && system.idle_timeout_s > 0) idleEstimate = { value: system.idle_timeout_s, at: performance.now() };
+    if (system && system.session_timeout_s > 0) sessionEstimate = { value: system.session_timeout_s, at: performance.now() };
+  });
+  // Any request answered "not logged in" (the session timed out) goes back to the login form.
+  onSessionEnded(() => {
+    // Before the shell is built (system not loaded yet), load() itself shows the login form.
+    if (!ended && system) end(() => onLoggedOut("Your session ended. Log in again to continue."));
   });
 
   // ---- the stats stream ---------------------------------------------------------------------
@@ -117,6 +129,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       for (const fn of listeners) fn({ type: "recovered" });
     }
     if ("idle_remaining_s" in frame) idleEstimate = { value: frame.idle_remaining_s, at: performance.now() };
+    if ("session_remaining_s" in frame) sessionEstimate = { value: frame.session_remaining_s, at: performance.now() };
     frames.push(frame);
     const keep = historyFrames(system);
     if (frames.length > keep) frames.splice(0, frames.length - keep);

@@ -32,3 +32,33 @@ test.describe("FEATURES", () => {
     await expect(page.getByRole("link", { name: "Services" })).toHaveCount(0);
   });
 });
+
+test.describe("SESSION_TIMEOUT_MINUTES without the dashboard", () => {
+  test.use({ serverSettings: { SESSION_TIMEOUT_MINUTES: 0.05, FEATURES: { dashboard: false } } });
+  test("any request after the session ended goes back to the login form", async ({ page, server }) => {
+    await page.goto(server.base_url + "/");
+    await page.getByLabel("Password").fill(server.password);
+    await page.getByRole("button", { name: "Log in" }).click();
+    await page.getByRole("link", { name: "Processes" }).first().click();
+    await expect(page.locator(".sa-proc").first()).toBeVisible();
+    await page.waitForTimeout(4000);
+    await expect(page.getByLabel("Password")).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText("Your session ended. Log in again to continue.")).toBeVisible();
+  });
+});
+
+test.describe("the session countdown", () => {
+  // 2.1 minutes = 126 s: the countdown (at 120 s or less) appears about 6 s after the last request.
+  test.use({ serverSettings: { SESSION_TIMEOUT_MINUTES: 2.1, IDLE_TIMEOUT_MINUTES: 0 } });
+  test("warns before this browser is logged out, and Stay logged in keeps it", async ({ page, server }) => {
+    await login(page, server);
+    const toast = page.locator(".sa-idle-toast");
+    await expect(toast).toBeVisible({ timeout: 15_000 });
+    await expect(toast).toContainText(/You'll be logged out in (1:\d\d|2:00)/);
+    await toast.getByRole("button", { name: "Stay logged in" }).click();
+    await expect(toast).toBeHidden({ timeout: 3000 });
+    await page.waitForTimeout(4000);
+    await expect(toast).toBeHidden();
+    await expect(page.getByRole("heading", { name: "Dashboard", level: 1 })).toBeVisible();
+  });
+});

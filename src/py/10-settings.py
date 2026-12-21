@@ -1,5 +1,6 @@
 # Settings: reads the config block globals and validates them.
 import ipaddress
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -84,7 +85,9 @@ def _optional(ns, name, default, types, label, low=None, high=None):
     if name not in ns:
         return default
     value = _need(ns, name, types, label)
-    if (low is not None and value < low) or (high is not None and value > high):
+    number = isinstance(value, (int, float))
+    if number and (not math.isfinite(value) or (low is not None and value < low) or (
+            high is not None and value > high)):
         raise SettingsError("%s must be %s" % (name, label))
     return value
 
@@ -98,8 +101,8 @@ def load_settings(ns):
     https = _need(ns, "HTTPS", (bool,), "true or false")
     file_root = _need(ns, "FILE_ROOT", (str,), "text")
     idle = _need(ns, "IDLE_TIMEOUT_MINUTES", (int, float), "a number")
-    if idle < 0:
-        raise SettingsError("IDLE_TIMEOUT_MINUTES must not be negative")
+    if idle < 0 or not math.isfinite(idle):
+        raise SettingsError("IDLE_TIMEOUT_MINUTES must be a number of minutes, 0 or more")
     nets_in = _need(ns, "ALLOWED_NETWORKS", (list, tuple), "a list of CIDR strings")
     shell = _need(ns, "SHELL", (str,), "text")
     feats_in = _need(ns, "FEATURES", (dict,), "a dictionary")
@@ -137,7 +140,7 @@ def load_settings(ns):
         features[name] = value
 
     session = _optional(ns, "SESSION_TIMEOUT_MINUTES", 30, (int, float),
-                        "a number of minutes, 0 or more", low=0)
+                        "a number of minutes from 0 to 10080 (a week)", low=0, high=10080)
     dash = _optional(ns, "DASHBOARD_REFRESH_SECONDS", 2, (int, float),
                      "a number of seconds from 1 to 60", low=1, high=60)
     procs = _optional(ns, "PROCESSES_REFRESH_SECONDS", 3, (int, float),

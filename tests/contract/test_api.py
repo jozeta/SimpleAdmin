@@ -1275,3 +1275,15 @@ class TerminalSettingsTests(ContractCase):
                 log.read_text() if log.exists() else ""):
             time.sleep(0.1)
         self.assertRegex(log.read_text(), r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d Terminal opened")
+
+
+class SessionRemainingContractTests(ContractCase):
+    def test_system_and_stats_say_how_long_the_session_has(self):
+        running, client = self.logged_in(SESSION_TIMEOUT_MINUTES=10, DASHBOARD_REFRESH_SECONDS=1)
+        self.assertEqual(client.get("/api/system").json()["session_timeout_s"], 600)
+        ws = running.ws("/ws/stats", client=client)
+        self.addCleanup(ws.close)
+        left = json.loads(ws.recv_text(5.0))["session_remaining_s"]
+        self.assertTrue(590 <= left <= 600, left)
+        _, other = self.logged_in()  # the default, 30 minutes
+        self.assertEqual(other.get("/api/system").json()["session_timeout_s"], 30 * 60)

@@ -645,3 +645,17 @@ test("a real touch press and hold keeps the menu open after the finger lifts", a
   await expect(menu(page)).toBeVisible();
   await expect(menu(page).getByRole("menuitem", { name: "Rename" })).toBeVisible();
 });
+
+test("typing in the editor counts as activity, at most once a minute", async ({ page, server }) => {
+  await openFiles(page, server);
+  await rowOf(page, "docs").getByRole("button", { name: "Open folder docs" }).click();
+  await rowOf(page, "notes.txt").locator(".sa-file-name").click();
+  const text = page.locator("dialog.sa-editor").getByLabel("Contents of notes.txt");
+  await expect(text).toHaveValue("line one\nline two\n");
+  let keepalives = 0;
+  page.on("request", (r) => { if (r.url().endsWith("/api/keepalive") && r.method() === "POST") keepalives += 1; });
+  await text.press("End");
+  await text.type("typing for a while");
+  await page.waitForTimeout(500);
+  expect(keepalives).toBe(1);
+});
