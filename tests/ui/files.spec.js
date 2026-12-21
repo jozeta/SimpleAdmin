@@ -675,6 +675,7 @@ test("when the session ends with unsaved changes the editor keeps them until Log
   await editor.getByRole("button", { name: "Save" }).click();
   await expect(editor.getByText("Your session ended. Copy your changes now")).toBeVisible();
   await expect(text).toHaveValue(/precious/);
+  await expect(editor.getByText("within 10 minutes")).toBeVisible();
   await expect(page.getByLabel("Password")).toHaveCount(0);
   // Only the editor stays: the rest of SimpleAdmin is gone from the page behind it.
   await expect(page.locator("nav a", { hasText: "Processes" })).toHaveCount(0);

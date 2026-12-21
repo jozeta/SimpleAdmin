@@ -81,7 +81,7 @@ export function openEditor({ path, name, trigger, onSaved }) {
       const again = h("button", { class: "lg-btn lg-btn-primary", text: "Log in again", attrs: { type: "button" } });
       again.addEventListener("click", () => next());
       const banner = h("div", { class: "sa-ed-ended", attrs: { role: "alert" } }, [
-        h("p", { text: "Your session ended. Copy your changes now (select the text and copy it): logging in again closes this editor without saving." }),
+        h("p", { text: "Your session ended. Copy your changes now (select the text and copy it): logging in again, or waiting more than 10 minutes, closes this editor without saving. The login form comes on its own within 10 minutes." }),
         again,
       ]);
       dialog.querySelector(".sa-ed-head").after(banner);

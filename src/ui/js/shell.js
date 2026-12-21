@@ -144,6 +144,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
 
   // ---- the stats stream ---------------------------------------------------------------------
   function connect() {
+    if (ended || holding) return;
     clearTimeout(reconnectTimer);
     if (stream) stream.close();
     stream = openStats(onFrame, onStreamClosed);
@@ -165,14 +166,15 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
 
   async function onStreamClosed() {
     stream = null;
-    if (ended) return;
+    if (ended || holding) return;
     let session;
     try {
       session = await request("GET", "/api/session");
     } catch {
-      return end(onStopped);           // nobody answers: the server has stopped
+      // nobody answers: the server has stopped (but a held editor keeps its text until it's done)
+      return ended || holding ? undefined : end(onStopped);
     }
-    if (ended) return undefined;
+    if (ended || holding) return undefined;
     if (!session || !session.authenticated) return sessionGone();
     tries += 1;
     if (tries <= RECONNECT_TRIES) {
