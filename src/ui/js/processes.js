@@ -3,7 +3,8 @@
 // tab is visible (the refresh asks with auto=1, which the server doesn't count as activity).
 // End (SIGTERM) and Force end (SIGKILL) after a confirmation; Start a command runs one without a
 // shell. Ending another user's process without administrator rights is greyed by the rights rule.
-//   mountProcesses(page) -> {destroy()}
+//   mountProcesses(page, {canStart}) -> {destroy()}   canStart: false hides Start a command
+//   (it needs the terminal feature as well, the server refuses it otherwise)
 // Names and command lines come from the computer: they are only ever set as text.
 import { ApiError, processesApi } from "./api.js";
 import { bytes, h, icon, state } from "./dom.js";
@@ -26,7 +27,16 @@ function describe(err) {
   return err instanceof ApiError ? err.message : "Something went wrong.";
 }
 
-export function mountProcesses(page) {
+// The phone layout has no column headings: a menu sorts instead, each key its natural way.
+const SORTS = [
+  { value: "cpu_pct", label: "CPU, highest first", desc: true },
+  { value: "mem", label: "Memory, largest first", desc: true },
+  { value: "name", label: "Name, A to Z", desc: false },
+  { value: "pid", label: "PID, lowest first", desc: false },
+  { value: "user", label: "User, A to Z", desc: false },
+];
+
+export function mountProcesses(page, { canStart = true } = {}) {
   let data = null;
   let query = "";
   let sort = { key: "cpu_pct", desc: true };
@@ -52,12 +62,21 @@ export function mountProcesses(page) {
     else load({ quiet: true });
   });
   const count = h("p", { class: "sa-proc-count lg-muted lg-small" });
+  const sortId = uid("sa-psort");
+  const sortMenu = h("select", { class: "lg-select", attrs: { id: sortId } }, SORTS.map((o) => h("option", { text: o.label, attrs: { value: o.value } })));
+  sortMenu.addEventListener("change", () => {
+    const o = SORTS.find((x) => x.value === sortMenu.value);
+    sort = { key: o.value, desc: o.desc };
+    render();
+  });
+  const sortField = h("div", { class: "sa-proc-sortby" }, [h("label", { text: "Sort by", attrs: { for: sortId } }), sortMenu]);
   const listHost = h("div");
   page.classList.add("sa-proc-page");
   page.append(
-    h("header", { class: "sa-page-head" }, [h("h1", { class: "sa-page-title", text: "Processes" }), startBtn]),
+    h("header", { class: "sa-page-head" }, [h("h1", { class: "sa-page-title", text: "Processes" }), canStart ? startBtn : null]),
     h("div", { class: "sa-proc-tools" }, [
       h("div", { class: "lg-search sa-proc-search" }, [h("span", { class: "lg-icon sa-i sa-i-search", attrs: { "aria-hidden": "true" } }), search]),
+      sortField,
       pauseBtn,
       count,
     ]),
@@ -121,6 +140,8 @@ export function mountProcesses(page) {
   }
 
   function render() {
+    const match = SORTS.find((o) => o.value === sort.key && o.desc === sort.desc);
+    sortMenu.value = match ? match.value : sort.key;
     const rows = shown();
     count.textContent = query ? `${data.processes.length} processes, ${rows.length} shown` : `${data.processes.length} processes`;
     if (!rows.length) {
@@ -156,7 +177,7 @@ export function mountProcesses(page) {
   function row(p) {
     const name = h("button", { class: "sa-proc-name", text: p.name, attrs: { type: "button", "data-focus-key": `name-${p.pid}`, "aria-label": `Details of ${p.name}, PID ${p.pid}` } });
     name.addEventListener("click", () => details(p, name));
-    return h("tr", { class: "sa-proc", attrs: { "data-pid": String(p.pid) } }, [
+    return h("tr", { class: "sa-proc", attrs: { "data-pid": String(p.pid), "data-mem": String(p.mem) } }, [
       h("td", { class: "sa-proc-name-cell" }, [name, h("span", { class: "sa-proc-cmd lg-muted lg-small", text: p.command })]),
       h("td", { class: "sa-proc-pid", attrs: { "data-label": "PID" }, text: String(p.pid) }),
       h("td", { class: "sa-proc-user", attrs: { "data-label": "User" }, text: p.user }),

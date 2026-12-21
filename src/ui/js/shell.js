@@ -311,7 +311,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     } else if (sec.id === "security") {
       view = mountSecurity(page);
     } else if (sec.id === "processes") {
-      view = mountProcesses(page);
+      view = mountProcesses(page, { canStart: !(system && system.features && system.features.terminal === false) });
     } else {
       page.append(
         h("header", { class: "sa-page-head" }, [h("h1", { class: "sa-page-title", text: sec.label })]),

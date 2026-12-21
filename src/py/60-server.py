@@ -93,6 +93,8 @@ def features_for(path):
     feature = feature_for(path)
     if feature is None:
         return ()
+    if path == "/api/processes/start":
+        return ("processes", "terminal")  # running any command is as strong as the terminal
     return ("files", "editor") if feature == "editor" else (feature,)
 
 
@@ -858,6 +860,8 @@ class Handler(BaseHTTPRequestHandler):
             raise _BadRequest(400, "bad_request", "Send pid, start and force.")
         if self._process_call(self.server.processes.end, body.get("pid"), body.get("start"),
                               body.get("force")) is not _FAILED:
+            say("Process %d %s (from %s)" % (body["pid"], "force-ended" if body["force"]
+                                              else "asked to end", _printable(self._client_ip())))
             self._respond(204)
 
     def _api_processes_start(self, token):
@@ -866,6 +870,9 @@ class Handler(BaseHTTPRequestHandler):
             raise _BadRequest(400, "bad_request", "Send command as text.")
         pid = self._process_call(self.server.processes.start, body["command"])
         if pid is not _FAILED:
+            program = _printable(body["command"].split(None, 1)[0], 80)
+            say("Started %s as process %d (from %s)" % (program, pid,
+                                                        _printable(self._client_ip())))
             self._json(201, {"pid": pid})
 
     def _move_or_copy_fields(self):

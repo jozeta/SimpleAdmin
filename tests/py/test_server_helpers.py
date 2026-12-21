@@ -239,6 +239,9 @@ class UsersRouteTests(unittest.TestCase):
             self.assertEqual(sa.features_for(path), ("files",), path)
         self.assertEqual(sa.features_for("/api/files/text"), ("files", "editor"))
         self.assertEqual(sa.features_for("/api/filesx"), ())
+        self.assertEqual(sa.features_for("/api/processes"), ("processes",))
+        # Starting a command is as strong as the terminal: off when either is off.
+        self.assertEqual(sa.features_for("/api/processes/start"), ("processes", "terminal"))
         self.assertEqual(sa.features_for("/api/system"), ())
 
     def test_password_needs_https_unless_loopback(self):

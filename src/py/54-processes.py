@@ -35,6 +35,20 @@ def parse_linux_stat(line):
             "start": f[19], "rss_pages": int(f[21])}
 
 
+def parse_linux_status(text):
+    """{tgid, uid} from /proc/<pid>/status: the process a thread belongs to, and the real user
+    (the /proc/<pid> folder's owner is root for processes that made themselves non-dumpable,
+    such as ssh-agent)."""
+    out = {"tgid": None, "uid": None}
+    for line in text.splitlines():
+        key, _, value = line.partition(":")
+        if key == "Tgid" and value.split():
+            out["tgid"] = int(value.split()[0])
+        elif key == "Uid" and value.split():
+            out["uid"] = int(value.split()[0])
+    return out
+
+
 def parse_macos_ps(main, args, user_of):
     """Rows from `ps -o pid=,ppid=,uid=,pcpu=,rss=,lstart=,comm=` and `ps -o pid=,args=`."""
     commands = {}
@@ -74,8 +88,9 @@ def split_command(command):
 
 
 class Processes:
-    def __init__(self, elevated):
+    def __init__(self, elevated, home=None):
         self._elevated = elevated
+        self._home = home or os.path.expanduser("~")  # where started commands run
         self._lock = threading.Lock()
         self._prev = None  # Linux: ({pid: (start, ticks)}, monotonic time) of the last listing
         self._users = {}
@@ -103,7 +118,10 @@ class Processes:
             try:
                 with open("/proc/%s/stat" % entry, encoding="utf-8", errors="replace") as f:
                     row = parse_linux_stat(f.read())
-                uid = os.stat("/proc/" + entry).st_uid
+                with open("/proc/%s/status" % entry, encoding="utf-8", errors="replace") as f:
+                    uid = parse_linux_status(f.read())["uid"]
+                if uid is None:
+                    uid = os.stat("/proc/" + entry).st_uid
                 with open("/proc/%s/cmdline" % entry, "rb") as f:
                     argv = f.read().rstrip(b"\x00").split(b"\x00")
             except (OSError, ValueError, IndexError):
@@ -147,9 +165,15 @@ class Processes:
         return parse_macos_ps(main, args, self._user)
 
     def _start_of(self, pid):
-        """The start token of pid now, or None when there is no such process."""
+        """The start token of pid now, or None when there is no such process. On Linux a
+        thread's ID opens in /proc too, but signalling it would hit its whole process (perhaps
+        SimpleAdmin's own): only a process's own ID counts."""
         if sys.platform.startswith("linux"):
             try:
+                with open("/proc/%d/status" % pid, encoding="utf-8", errors="replace") as f:
+                    tgid = parse_linux_status(f.read())["tgid"]
+                if tgid != pid:
+                    return None
                 with open("/proc/%d/stat" % pid, encoding="utf-8", errors="replace") as f:
                     return parse_linux_stat(f.read())["start"]
             except (OSError, ValueError, IndexError):
@@ -189,15 +213,29 @@ class Processes:
 
     # ---- starting
 
+    def _program(self, name):
+        """The absolute path of the program to run, checked where it will run: a relative path
+        from the home folder (the command's working folder), a bare name on PATH without its
+        relative entries ("", "."), which would also point into a different folder."""
+        if name == "~" or name.startswith("~/"):
+            name = os.path.join(self._home, name[2:])  # as a shell would expand it
+        if "/" in name:
+            path = name if os.path.isabs(name) else os.path.join(self._home, name)
+            ok = os.path.isfile(path) and os.access(path, os.X_OK)
+            return os.path.abspath(path) if ok else None
+        dirs = [d for d in os.environ.get("PATH", os.defpath).split(os.pathsep)
+                if d and os.path.isabs(d)]
+        return shutil.which(name, path=os.pathsep.join(dirs))
+
     def start(self, command):
         args = split_command(command)
-        program = shutil.which(args[0])
+        program = self._program(args[0])
         if program is None:
             raise ProcessError(404, "not_found", "There is no program called %s." % args[0])
         try:
             child = subprocess.Popen(args, executable=program, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                     cwd=os.path.expanduser("~"), start_new_session=True,
+                                     cwd=self._home, start_new_session=True,
                                      close_fds=True)
         except PermissionError:
             raise ProcessError(403, "permission_denied", "You may not run %s." % args[0]) \

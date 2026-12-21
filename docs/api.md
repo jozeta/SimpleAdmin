@@ -106,7 +106,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/files/text` `{path, text, expect}` | session + origin + header; `files` and `editor` on | `200 {mtime_ns, size}`; `409 changed`; `413 too_large` |
 | `GET /api/processes[?auto=1]` | session; `processes` on | `{me, elevated, total_mem, processes:[{pid, ppid, name, user, cpu_pct, mem, command, start}]}` (see "Processes"); `auto=1` is not activity |
 | `POST /api/processes/end` `{pid, start, force}` | session + origin + header; `processes` on | `204`; `400 protected`; `404 not_found`; `409 changed`; `403 not_elevated` / `permission_denied` |
-| `POST /api/processes/start` `{command}` | session + origin + header; `processes` on | `201 {pid}`; `400 bad_command`; `404 not_found`; `403 permission_denied` |
+| `POST /api/processes/start` `{command}` | session + origin + header; `processes` and `terminal` on | `201 {pid}`; `400 bad_command`; `404 not_found`; `403 permission_denied` |
 | `GET /api/security` | session; `security` on | `{checks:[{id, title, state, detail, how}], checked_at}` (see "Security checks") |
 | `WS /ws/stats` | session + `Origin` at the handshake; `dashboard` on | A stats object (as `/api/stats`) every 2 s; closed with code 1008 within 1 s of the session ending (logout) |
 
@@ -358,7 +358,10 @@ user's process without administrator rights gives `403 not_elevated`.
 
 Start: `command` is one line of at most 4096 characters, split as a POSIX shell splits words (quotes
 and backslashes) and run as an argument list, never through a shell: `;`, `|`, `>` and `$x` are
-plain text. The program is looked up on `PATH` first (`404 not_found` if missing). It runs in the
+plain text (though `sh -c '…'` runs a shell on purpose: starting a command needs `terminal` on as
+well as `processes`). A program with a `/` in its name is taken from the home folder when relative
+(`./x`, `~/x`), and a bare name is looked up on `PATH` without its relative entries (`404
+not_found` if missing). It runs in the
 home folder as SimpleAdmin's account, in a new session, with no input and its output discarded.
 
 `GET /api/processes?auto=1` is the page's own refresh: it doesn't count as activity for the idle

@@ -496,6 +496,8 @@ body { min-height: 100dvh; }
 .sa-proc-search > input { min-height: var(--lg-touch); padding-left: 34px; }
 .sa-proc-search > .lg-icon { left: 12px; width: 16px; height: 16px; }
 .sa-proc-count { margin: 0 0 0 auto; font-variant-numeric: tabular-nums; }
+.sa-proc-sortby { display: none; align-items: center; gap: var(--lg-space-s); }
+.sa-proc-sortby .lg-select { min-height: var(--lg-touch); }
 .sa-proc-card { padding: 0; overflow: hidden; }
 .sa-proc-card .lg-table-wrap { border: 0; border-radius: 0; }
 .sa-procs { table-layout: fixed; }
@@ -529,5 +531,6 @@ body { min-height: 100dvh; }
   .sa-procs td.sa-proc-act { grid-column: 4; grid-row: 2 / span 2; }
   .sa-procs td.sa-proc-mem { grid-column: 1 / span 3; }
   .sa-proc-count { margin-left: 0; width: 100%; }
+  .sa-proc-sortby { display: flex; }
   .sa-proc-search { max-width: none; }
 }

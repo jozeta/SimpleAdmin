@@ -59,7 +59,9 @@ The design limits who can reach the login, protects the session, and keeps each 
    smaller folder (`"~"` for the home folder) to narrow it. Only the root's own name (`/`, `C:`)
    is sent to the browser, never a full path.
    Processes: "Start a command" runs a program as SimpleAdmin's account, split into words and run
-   without a shell, so it is as powerful as the terminal but can't be turned into shell syntax.
+   without a shell, so `;`, `|` and `$x` in the line are plain text. It is still as powerful as
+   the terminal (`sh -c '…'` runs a shell on purpose), so it is off whenever `FEATURES["terminal"]`
+   is off, as well as with `FEATURES["processes"]`.
    Ending a process checks its start time just before the signal, so a reused PID is never hit,
    and refuses PID 1, SimpleAdmin itself and its parent.
 4. **Server → browser**: a strict CSP with Trusted Types and no inline script; the UI renders every

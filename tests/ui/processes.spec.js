@@ -123,9 +123,22 @@ test("refreshes by itself with auto=1, and Pause stops it", async ({ page, serve
   expect(asks.length).toBe(before);
 });
 
-test("fits a phone without sideways scrolling", async ({ page, server }) => {
+test.describe("with the terminal turned off", () => {
+  test.use({ serverSettings: { FEATURES: { terminal: false } } });
+  test("there is no Start a command", async ({ page, server }) => {
+    await openProcesses(page, server);
+    await expect(page.getByRole("button", { name: "Start a command" })).toHaveCount(0);
+  });
+});
+
+test("fits a phone without sideways scrolling, and sorts there too", async ({ page, server }) => {
   await page.setViewportSize({ width: 375, height: 800 });
   await openProcesses(page, server);
+  const sortBy = page.getByLabel("Sort by");
+  await expect(sortBy).toBeVisible();
+  await sortBy.selectOption("mem");
+  const mems = await page.locator(".sa-proc").evaluateAll((rows) => rows.map((r) => r.dataset.mem).map(Number));
+  expect(mems).toEqual([...mems].sort((a, b) => b - a));
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
   const end = page.locator(".sa-proc-end").first();
   const box = await end.boundingBox();

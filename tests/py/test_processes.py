@@ -35,6 +35,12 @@ class ParseTests(unittest.TestCase):
                                    "start": "Fri Nov  6 08:15:49 2026"})
         self.assertEqual(rows[0]["name"], "launchd")
 
+    def test_linux_status_gives_the_real_owner_and_the_process_id(self):
+        text = ("Name:\tssh-agent\nUmask:\t0077\nState:\tS (sleeping)\nTgid:\t812\n"
+                "Ngid:\t0\nPid:\t815\nPPid:\t1\nUid:\t1000\t1000\t1000\t1000\n")
+        self.assertEqual(sa.parse_linux_status(text), {"tgid": 812, "uid": 1000})
+        self.assertEqual(sa.parse_linux_status("Name:\tx\n"), {"tgid": None, "uid": None})
+
     def test_command_splitting(self):
         self.assertEqual(sa.split_command('sleep 5; touch "a b"'),
                          ["sleep", "5;", "touch", "a b"])
@@ -132,6 +138,59 @@ class Live(unittest.TestCase):
         row = self.row(pid)
         self.assertIsNotNone(row)
         self.assertEqual(row["command"], "sleep 30")
+
+    def test_a_relative_program_is_the_one_in_the_home_folder(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as here:
+            for folder in (home, here):
+                script = os.path.join(folder, "t.sh")
+                with open(script, "w") as f:
+                    f.write("#!/bin/sh\ntouch \"$(dirname \"$0\")/ran\"\n")
+                os.chmod(script, 0o755)
+            procs = sa.Processes(elevated=lambda: False, home=home)
+            old = os.getcwd()
+            os.chdir(here)
+            self.addCleanup(os.chdir, old)
+            procs.start("./t.sh")
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not os.path.exists(os.path.join(home, "ran")):
+                time.sleep(0.05)
+            self.assertTrue(os.path.exists(os.path.join(home, "ran")))
+            self.assertFalse(os.path.exists(os.path.join(here, "ran")))
+            os.remove(os.path.join(home, "t.sh"))
+            self.refused("not_found", procs.start, "./t.sh")
+            old_path = os.environ.get("PATH", "")
+            os.environ["PATH"] = ".:" + old_path
+            self.addCleanup(os.environ.__setitem__, "PATH", old_path)
+            self.refused("not_found", procs.start, "t.sh")  # "." on PATH is not looked in
+            with open(os.path.join(home, "u.sh"), "w") as f:
+                f.write("#!/bin/sh\ntouch \"$(dirname \"$0\")/ran2\"\n")
+            os.chmod(os.path.join(home, "u.sh"), 0o755)
+            os.environ["HOME"] = home
+            self.addCleanup(os.environ.__setitem__, "HOME", os.path.expanduser("~"))
+            procs.start("~/u.sh")
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not os.path.exists(os.path.join(home, "ran2")):
+                time.sleep(0.05)
+            self.assertTrue(os.path.exists(os.path.join(home, "ran2")))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "thread IDs in /proc are Linux")
+    def test_a_thread_id_is_not_a_process(self):
+        import threading
+        ready, done = threading.Event(), threading.Event()
+        box = {}
+
+        def run():
+            box["tid"] = threading.get_native_id()
+            ready.set()
+            done.wait(10)
+        t = threading.Thread(target=run)
+        t.start()
+        self.addCleanup(lambda: (done.set(), t.join()))
+        ready.wait(5)
+        tid = box["tid"]
+        with open(f"/proc/{tid}/stat") as f:
+            start = sa.parse_linux_stat(f.read())["start"]
+        self.refused("not_found", self.procs.end, tid, start, True)
 
     def test_start_refusals(self):
         self.refused("not_found", self.procs.start, "no-such-program-sa-test --x")

@@ -599,6 +599,11 @@ class ProcessesTests(ContractCase):
         _, client = self.logged_in(FEATURES={"processes": False})
         resp = client.get("/api/processes")
         self.assertEqual((resp.status, resp.json()["error"]), (403, "feature_off"))
+        # With the terminal off, the list still works but no command can be started.
+        _, client = self.logged_in(FEATURES={"terminal": False})
+        self.assertEqual(client.get("/api/processes").status, 200)
+        resp = client.post("/api/processes/start", {"command": "sleep 1"})
+        self.assertEqual((resp.status, resp.json()["error"]), (403, "feature_off"))
 
     def test_the_automatic_refresh_is_not_activity(self):  # SLOW (about 4 s)
         running, client = self.logged_in(IDLE_TIMEOUT_MINUTES=0.04)
