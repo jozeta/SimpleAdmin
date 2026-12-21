@@ -384,12 +384,14 @@ class Updates:
                 parts.append("%d of them restart%s the computer." % (
                     restarts, "s" if restarts == 1 else ""))
         else:
-            parts.append("No updates are waiting.")
+            parts.append("No updates are waiting in what was checked." if skipped
+                         else "No updates are waiting.")
         if body["restart_needed"]:
             parts.append("A restart is needed to finish installing updates.")
-        if failed or skipped:
-            parts.append("%s couldn't be checked." % ", ".join(s["name"]
-                                                             for s in failed + skipped))
+        if failed:
+            parts.append("%s couldn't be checked." % ", ".join(s["name"] for s in failed))
+        for s in skipped:  # a fixed reason, said, not a failure: it doesn't lower the state
+            parts.append("%s wasn't checked: %s" % (s["name"], s["note"] or "it was skipped."))
         attention = bool(waiting) or body["restart_needed"]
         how = ""
         if waiting:
@@ -397,6 +399,5 @@ class Updates:
         elif body["restart_needed"]:
             how = "Restart this computer (Power) when it suits."
         return {"id": "updates", "title": title, "how": how,
-                "state": "attention" if attention else ("unknown" if failed or skipped
-                                                        else "ok"),
+                "state": "attention" if attention else ("unknown" if failed else "ok"),
                 "detail": " ".join(parts)}

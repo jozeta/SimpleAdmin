@@ -642,8 +642,9 @@ background, one at a time, and `GET /api/updates` gives the last result:
 `{checking, checked_at (Unix seconds, null: never), elevated, restart_needed, sources:
 [{id, name, note, error, skipped, updates: [{id, name, current, available, restart,
 security}]}]}`. While a check runs, `sources` holds the ones done so far. A `skipped` source
-wasn't asked (its `note` says why): it doesn't count as up to date, and with nothing waiting
-the Security item is `unknown`. The pages look again every
+wasn't asked (its `note` says why): it doesn't count as up to date, and the Security item
+names it in its detail (a fixed reason, such as Homebrew as root, so it doesn't lower the
+state). The pages look again every
 3 s while a check runs, with `?auto=1` on `GET /api/updates` and `GET /api/security`, which
 doesn't count as activity. Opening Updates or Security for the first time, or **Check again**
 on either, starts a check; as root on Debian or Ubuntu that runs `apt-get update`, and

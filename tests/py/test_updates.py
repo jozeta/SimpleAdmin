@@ -295,13 +295,17 @@ class SecurityItemTests(CheckTests):
         self.assertEqual(item["state"], "unknown")
         self.assertIn("Checking for updates", item["detail"])
 
-    def test_a_skipped_tool_keeps_up_to_date_from_being_ok(self):
+    def test_a_skipped_tool_is_said_but_doesnt_lower_the_state(self):
+        # As root Homebrew is always skipped: a fully updated Mac must still be able to be ok,
+        # and the detail must not claim more than was checked.
         u = self.updates({"softwareupdate -l": (0, "No new software available.\n", "")},
                          platform="darwin", have=("softwareupdate", "/opt/homebrew/bin/brew"),
                          elevated=True)
         item = u.summary_check()
-        self.assertEqual(item["state"], "unknown")
-        self.assertIn("Homebrew couldn't be checked", item["detail"])
+        self.assertEqual(item["state"], "ok")
+        self.assertIn("No updates are waiting in what was checked.", item["detail"])
+        self.assertIn("Homebrew wasn't checked: Homebrew refuses to run as root",
+                      item["detail"])
 
     def test_no_tool(self):
         item = self.updates({}, have=()).summary_check()
