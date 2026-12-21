@@ -112,6 +112,14 @@ class Power:
 
     def _go(self, action, argv):
         try:
+            self._go_now(action, argv)
+        except Exception as exc:  # never leave the request pending for ever
+            self._clear(action)
+            self._log("Error: the %s couldn't be started (%s): %s: %s" % (
+                action, " ".join(argv), type(exc).__name__, _printable(exc, 200)))
+
+    def _go_now(self, action, argv):
+        try:
             done = self._run(argv, capture_output=True, text=True, timeout=POWER_TIMEOUT_S,
                              env=_TOOL_ENV, errors="replace")
             failed = done.returncode != 0

@@ -150,6 +150,15 @@ class PowerTests(unittest.TestCase):
         self.assertEqual(len(self.timer.started), 1)
         self.assertTrue(any("didn't answer" in line for line in self.said))
 
+    def test_an_unexpected_error_clears_the_request(self):
+        def broken(argv, **kw):
+            raise ValueError("bad argument")
+        p = self.power(run=broken)
+        p.request("restart")
+        self.timer.fire()
+        self.assertIsNone(p.status()["busy"])
+        self.assertTrue(any(line.startswith("Error") for line in self.said))
+
     def test_the_grace_time_outlasts_a_slow_shutdown(self):
         self.assertGreaterEqual(sa.POWER_GRACE_S, 600)  # systemd: 90 s per stuck service
 
