@@ -498,7 +498,9 @@ entry in the range counted, by time (`buckets` from the first bucket boundary at
 Counting stops after 20 s (`partial_reason: "time"`) or 200 000 entries (`"count"`), with
 `reached` how far back it got. Bucket sizes past 7 days are whole days, so any range gives at
 most 60. Counting has its own two slots, so it never holds up `/api/logs`, and a newer summary of
-the system log from the same login stops the older one (which then answers `partial`). Same
+the system log from the same page stops the older one, which then answers `partial` with
+`partial_reason: "stopped"`. The page is the login plus an optional `view` (1–32 letters and
+digits) the page picks once, so two tabs don't stop each other's counts. Same
 errors as `/api/logs`.
 
 ## Terminal

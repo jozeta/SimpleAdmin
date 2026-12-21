@@ -235,7 +235,7 @@ class FakeLines:
         self.fn = fn
         self.calls = []
 
-    def __call__(self, argv, deadline):
+    def __call__(self, argv, deadline, stop=None):
         self.calls.append(argv)
         return iter(self.fn(argv))
 
@@ -714,18 +714,18 @@ class ReviewFixTests(unittest.TestCase):
     def test_a_search_waits_for_a_free_slot(self):
         logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: []),
                        has_journald=True, max_searches=1, slot_wait=0.2)
-        self.assertTrue(logs._slots.acquire(blocking=False))
-        threading.Timer(0.05, logs._slots.release).start()
+        self.assertTrue(logs._slots["slots"].acquire(blocking=False))
+        threading.Timer(0.05, logs._slots["slots"].release).start()
         logs.search(query())  # got the slot once the other search ended
 
     def test_only_a_few_searches_at_once(self):
         logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: []),
                        has_journald=True, max_searches=1, slot_wait=0.1)
-        self.assertTrue(logs._slots.acquire(blocking=False))
+        self.assertTrue(logs._slots["slots"].acquire(blocking=False))
         with self.assertRaises(sa.LogsError) as cm:
             logs.search(query())
         self.assertEqual(cm.exception.status, 503)
-        logs._slots.release()
+        logs._slots["slots"].release()
         logs.search(query())
 
 
@@ -880,3 +880,44 @@ class SummaryReviewTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 5)
         self.assertTrue(out["first"]["partial"])
         self.assertEqual(second["total"], 10)
+        self.assertEqual(out["first"]["partial_reason"], "stopped")
+
+    def test_a_stop_ends_a_tool_that_prints_nothing(self):
+        stop = threading.Event()
+        threading.Timer(0.3, stop.set).start()
+        started = time.monotonic()
+        with self.assertRaises(sa.LogsTimeUp):
+            list(sa.run_lines(["/bin/sleep", "30"], time.monotonic() + 20, stop))
+        self.assertLess(time.monotonic() - started, 3)
+
+    def test_a_quiet_reader_is_stopped_by_a_newer_summary(self):
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True,
+                       lines=lambda argv, deadline, stop=None: sa.run_lines(
+                           ["/bin/sleep", "30"], deadline, stop))
+        out = {}
+        t = threading.Thread(target=lambda: out.update(
+            first=logs.summary(query(since=NOW - 600, until=NOW), owner="a")), daemon=True)
+        t.start()
+        time.sleep(0.3)
+        started = time.monotonic()
+        threading.Thread(target=logs.summary, args=(query(since=NOW - 600, until=NOW),),
+                         kwargs={"owner": "a"}, daemon=True).start()
+        t.join(5)
+        self.assertFalse(t.is_alive())
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual(out["first"]["partial_reason"], "stopped")
+
+    def test_waiting_counts_dont_crowd_out_searches(self):
+        gate = threading.Event()
+        gate.set()
+        logs = sa.Logs(platform="linux", elevated=True, lines=self.slow_journal(gate),
+                       has_journald=True, max_searches=1, slot_wait=3)
+        stops = []
+        for i in range(sa.LOG_MAX_WAITING + 1):  # one counting, the rest waiting
+            t = threading.Thread(target=logs.summary, args=(query(since=NOW - 600, until=NOW),),
+                                 kwargs={"owner": f"o{i}", "cap": 10 ** 9}, daemon=True)
+            t.start()
+            stops.append(t)
+        time.sleep(0.3)
+        page = logs.search(query(since=NOW - 600, until=NOW, limit=5))  # not 503 busy
+        self.assertEqual(len(page["entries"]), 5)

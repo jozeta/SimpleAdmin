@@ -347,6 +347,17 @@ test.describe("overview", () => {
     await expect(page.locator(".sa-log-overview")).toContainText("The counts couldn't be read");
   });
 
+  test("counts are asked for with this page's own id, so another tab's count doesn't stop them", async ({ page, server }) => {
+    await fake(page);
+    const counts = await fakeSummary(page);
+    await openLogs(page, server);
+    await expect.poll(() => counts.length).toBe(1);
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect.poll(() => counts.length).toBe(2);
+    expect(counts[0].view).toMatch(/^[a-z0-9]{8,32}$/);
+    expect(counts[1].view).toBe(counts[0].view);
+  });
+
   test("a top source filters the search", async ({ page, server }) => {
     const calls = await fake(page);
     await openLogs(page, server);

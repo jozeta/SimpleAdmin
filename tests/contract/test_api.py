@@ -1400,6 +1400,6 @@ class LogsTests(ContractCase):
         self.assertEqual(body["sources"][0]["name"], "simpleadmin")
         resp = client.get("/api/logs/summary?mode=regex&q=(a%2B)%2B")
         self.assertEqual(resp.status, 400)
-        body = client.get("/api/logs/summary?last=60").json()
+        body = client.get("/api/logs/summary?last=60&view=abc123").json()
         self.assertEqual(body["source"], "system")
         self.assertIn("buckets", body)

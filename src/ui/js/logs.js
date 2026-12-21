@@ -248,12 +248,14 @@ export function mountLogs(page) {
     },
   });
   let summarySeq = 0;
+  // This page's id: the server stops an older count of the same page (not another tab's).
+  const view = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
 
   async function count(q) {
     const mine = ++summarySeq;
     overview.loading();
     try {
-      const answer = await logsApi.summary(q);
+      const answer = await logsApi.summary({ ...q, view });
       if (!destroyed && mine === summarySeq) overview.show(answer);
     } catch (err) {
       if (!destroyed && mine === summarySeq) overview.fail(describe(err));

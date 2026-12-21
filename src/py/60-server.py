@@ -1007,9 +1007,12 @@ class Handler(BaseHTTPRequestHandler):
                                    else self.server.logs).search(q))
 
     def _api_logs_summary(self, token):
-        # A login's newer count stops its older one: the page only wants the newest.
+        # A page's newer count stops its older one: it only wants the newest. The owner is the
+        # login and the page's own id, so two tabs don't stop each other's counts.
+        view = self._query().get("view", "")
+        owner = (token, view if re.fullmatch(r"[A-Za-z0-9]{1,32}", view) else "")
         self._logs_call(lambda q: activity_record.summary(q) if q["source"] == "simpleadmin"
-                        else self.server.logs.summary(q, owner=token))
+                        else self.server.logs.summary(q, owner=owner))
 
     def _logs_call(self, run):
         try:
