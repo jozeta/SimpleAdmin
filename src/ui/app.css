@@ -631,3 +631,5 @@ body { min-height: 100dvh; }
                background: color-mix(in srgb, var(--lg-warn) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lg-warn) 26%, transparent); }
 .sa-ed-ended p { margin: 0; flex: 1 1 260px; }
 .sa-ed-ended .lg-btn { min-height: var(--lg-touch); }
+.sa-file.sa-file-reveal { background: color-mix(in srgb, var(--lg-accent) 16%, transparent); box-shadow: inset 3px 0 0 var(--lg-accent); }
+.sa-proc-outside { margin: var(--lg-space-xs) 0 0; }

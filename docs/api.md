@@ -104,7 +104,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `GET /api/files/info?path=` | session; `files` on | `{name, path, type, size, items, partial, mtime, ctime, created, mode, mode_octal, owner, group, link_inside}` |
 | `GET /api/files/text?path=` | session; `files` and `editor` on | `{text, mtime_ns, size}`; `413 too_large` over 1 MiB; `415 not_text` |
 | `POST /api/files/text` `{path, text, expect}` | session + origin + header; `files` and `editor` on | `200 {mtime_ns, size}`; `409 changed`; `413 too_large` |
-| `GET /api/processes[?auto=1]` | session; `processes` on | `{me, elevated, total_mem, processes:[{pid, ppid, name, user, cpu_pct, mem, command, start}]}` (see "Processes"); `auto=1` is not activity |
+| `GET /api/processes[?auto=1]` | session; `processes` on | `{me, elevated, total_mem, processes:[{pid, ppid, name, user, cpu_pct, mem, command, start, path, files_path}]}` (see "Processes"); `auto=1` is not activity |
 | `POST /api/processes/end` `{pid, start, force}` | session + origin + header; `processes` on | `204`; `400 protected`; `404 not_found`; `409 changed`; `403 not_elevated` / `permission_denied` |
 | `POST /api/processes/start` `{command}` | session + origin + header; `processes` and `terminal` on | `201 {pid}`; `400 bad_command`; `404 not_found`; `403 permission_denied` |
 | `GET /api/services` | session; `services` on | `{supported, manager, elevated, services:[{id, name, description, state, detail, pid, boot, scope, needs_admin}]}` (see "Services") |
@@ -356,6 +356,12 @@ multi-threaded program can pass 100; Linux measures it between this listing and 
 over 0.25 s on the first; macOS takes `ps`'s figure), `mem` (resident bytes), `command` (the full
 command line; a Linux kernel thread's is its name in brackets) and `start`, a token of when it
 started (Linux: clock ticks after boot; macOS: `ps`'s `lstart`).
+
+`path` is the full path of the process's program (macOS: `proc_pidpath`, else `ps`'s `comm`
+when it is a full path; Linux: the `/proc/<pid>/exe` link, readable for another user's process
+only as root; `null` when not known or the program was deleted). `files_path` is that path,
+resolved, relative to `FILE_ROOT` as Files names it (`usr/bin/sleep`), or `null` when it is
+outside `FILE_ROOT`, unknown, or `FEATURES["files"]` is off: the page's **Go to file** uses it.
 
 End: `pid` a whole number, `start` the token from the list, `force` `false` for SIGTERM or `true`
 for SIGKILL. The token is checked just before the signal: a PID that now belongs to another process

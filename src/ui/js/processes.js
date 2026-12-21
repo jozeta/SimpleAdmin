@@ -36,7 +36,8 @@ const SORTS = [
   { value: "user", label: "User, A to Z", desc: false },
 ];
 
-export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS } = {}) {
+// goToFile(rel), when given, opens Files at a program's folder (the details' Go to file).
+export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, goToFile = null } = {}) {
   let data = null;
   let query = "";
   let sort = { key: "cpu_pct", desc: true };
@@ -275,7 +276,20 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS }
       ["PID", String(p.pid)],
       ["Parent", parent ? `${parent.name} (PID ${p.ppid})` : `PID ${p.ppid}`],
       ["User", p.user],
+      ...(p.path ? [["Program", p.path]] : []),
     ];
+    // Go to file: the program in Files, when Files is on and the program is inside FILE_ROOT.
+    let goTo = null;
+    if (goToFile && p.files_path) {
+      goTo = h("button", { class: "lg-btn", attrs: { type: "button" } }, [icon("folder"), h("span", { text: "Go to file" })]);
+      goTo.addEventListener("click", () => {
+        close(dialog);
+        goToFile(p.files_path);
+      });
+    }
+    const outside = goToFile && p.path && !p.files_path
+      ? h("p", { class: "sa-proc-outside lg-muted lg-small", text: "Outside the folder Files shows (FILE_ROOT)." })
+      : null;
     const copyBtn = h("button", {
       class: "lg-btn lg-btn-icon sa-proc-copy",
       attrs: { type: "button", "aria-label": "Copy the command line", title: "Copy" },
@@ -300,12 +314,13 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS }
         endedNote,
         h("div", { class: "sa-proc-tiles" }, [cpuTile, memTile]),
         h("dl", { class: "sa-props sa-proc-facts" }, facts.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })])),
+        ...(outside ? [outside] : []),
         h("div", { class: "sa-proc-cmd-block" }, [
           h("div", { class: "sa-proc-cmd-head" }, [h("p", { class: "lg-label", text: "Command line" }), copyBtn]),
           h("p", { class: "sa-proc-cmd-full lg-small", text: p.command }),
         ]),
       ]),
-      h("div", { class: "lg-modal-actions" }, [endButton(p, `dend-${p.pid}`)]),
+      h("div", { class: "lg-modal-actions" }, [...(goTo ? [goTo] : []), endButton(p, `dend-${p.pid}`)]),
     ]);
     // Follow the list's refresh: the same process (PID and start time) or, once it is gone, say so.
     liveDetails = () => {

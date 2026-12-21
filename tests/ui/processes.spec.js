@@ -222,3 +222,38 @@ test("a refresh that misses the process once doesn't leave the dialog saying it 
   await expect(dialog.getByText("This process has ended.")).toBeHidden();
   await expect(dialog.getByRole("button", { name: /End/ })).toBeEnabled();
 });
+
+test.describe("Go to file", () => {
+  test.use({ serverSettings: { FILE_ROOT: "/" } });
+  test("opens Files at the program's folder with the program marked", async ({ page, server }) => {
+    await openProcesses(page, server);
+    const cmd = nap();
+    await startCommand(page, cmd);
+    await search(page).fill(cmd);
+    await page.locator(".sa-proc").filter({ hasText: cmd }).getByRole("button", { name: /^Details of sleep/ }).click();
+    const details = page.getByRole("dialog", { name: "sleep" });
+    await expect(details.getByText("Program", { exact: true })).toBeVisible();
+    await expect(details.locator("dd").filter({ hasText: /\/bin\/sleep$/ })).toBeVisible();
+    await details.getByRole("button", { name: "Go to file" }).click();
+    await expect(page.getByRole("heading", { name: "Files", level: 1 })).toBeVisible();
+    await expect(page).toHaveURL(/#\/files$/);
+    await expect(page.locator(".sa-crumb-current")).toHaveText("bin");
+    const target = page.locator('.sa-file[data-name="sleep"]');
+    await expect(target).toHaveClass(/sa-file-reveal/);
+    await expect(target.locator(".sa-file-name")).toBeFocused();
+  });
+});
+
+test.describe("Go to file outside FILE_ROOT", () => {
+  test.use({ serverSettings: { FILE_ROOT: os.tmpdir() } });
+  test("says why there is no Go to file", async ({ page, server }) => {
+    await openProcesses(page, server);
+    const cmd = nap();
+    await startCommand(page, cmd);
+    await search(page).fill(cmd);
+    await page.locator(".sa-proc").filter({ hasText: cmd }).getByRole("button", { name: /^Details of sleep/ }).click();
+    const details = page.getByRole("dialog", { name: "sleep" });
+    await expect(details.getByText("Outside the folder Files shows (FILE_ROOT).")).toBeVisible();
+    await expect(details.getByRole("button", { name: "Go to file" })).toHaveCount(0);
+  });
+});

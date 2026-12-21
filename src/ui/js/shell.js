@@ -52,6 +52,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   let sessionEstimate = null;   // {value, at}: this browser's login, like idleEstimate
   let idleEstimate = null;      // {value, at}: seconds left at a moment (performance.now())
   let view = null;              // the mounted section: {destroy()}
+  let reveal = null;            // a file for Files to open at and mark (from Go to file)
   let terminal = null;          // the Terminal, kept while the page is open so its shell lives on
   const frames = [];
   const listeners = new Set();
@@ -257,6 +258,13 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   let sectionHost = null;
   const navLinks = [];
 
+  // Files at a file's folder, with the file marked (rel is relative to FILE_ROOT).
+  function goToFile(rel) {
+    reveal = rel;
+    if (location.hash === "#/files") route();
+    else location.hash = "#/files";
+  }
+
   function dashboardOn() {
     return visibleSections().some((sec) => sec.id === "dashboard");
   }
@@ -357,7 +365,8 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     } else if (sec.id === "users") {
       view = mountUsers(page, { os: system && system.os });
     } else if (sec.id === "files") {
-      view = mountFiles(page, { editor: !(system && system.features && system.features.editor === false) });
+      view = mountFiles(page, { editor: !(system && system.features && system.features.editor === false), reveal });
+      reveal = null;
     } else if (sec.id === "security") {
       view = mountSecurity(page);
     } else if (sec.id === "services") {
@@ -366,6 +375,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       view = mountProcesses(page, {
         canStart: !(system && system.features && system.features.terminal === false),
         refreshMs: ((system && system.refresh && system.refresh.processes_s) || 3) * 1000,
+        goToFile: visibleSections().some((s) => s.id === "files") ? goToFile : null,
       });
     } else if (sec.id === "terminal") {
       if (!terminal) terminal = createTerminal();

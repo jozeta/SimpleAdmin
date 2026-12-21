@@ -69,8 +69,43 @@ def parse_macos_ps(main, args, user_of):
                      "cpu_pct": float(pcpu), "mem": int(rss) * 1024,
                      "command": commands.get(int(pid), path),
                      # lstart, as ps writes it ("Fri Nov  6 08:15:49 2026"): the PID-reuse check
-                     "start": "%s %s %2s %s %s" % tuple(parts[5:10])})
+                     "start": "%s %s %2s %s %s" % tuple(parts[5:10]),
+                     # comm is the program's full path, or only a name (kernel_task)
+                     "path": path if path.startswith("/") else None})
     return rows
+
+
+_libproc = None
+
+
+def macos_program_path(pid):
+    """The full path of a macOS process's program (libproc's proc_pidpath), or None."""
+    global _libproc
+    import ctypes
+    try:
+        if _libproc is None:
+            lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+            lib.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+            _libproc = lib
+        buf = ctypes.create_string_buffer(4096)
+        n = _libproc.proc_pidpath(pid, buf, 4096)
+    except (OSError, AttributeError):
+        return None
+    if n <= 0:
+        return None
+    path = buf.raw[:n].decode("utf-8", "replace")
+    return path if path.startswith("/") else None
+
+
+def files_path_of(path, root):
+    """`path` (a full path, already resolved) relative to the folder `root` as Files names it
+    ("usr/bin/python3"), or None when it isn't inside root."""
+    if not path or not path.startswith("/"):
+        return None
+    root = root.rstrip("/")
+    if root and not path.startswith(root + "/"):
+        return None
+    return path[len(root) + 1:] or None
 
 
 def split_command(command):
@@ -128,6 +163,12 @@ class Processes:
                 continue  # gone meanwhile, or unreadable
             row["uid"] = uid
             row["command"] = " ".join(a.decode("utf-8", "replace") for a in argv if a)
+            try:
+                exe = os.readlink("/proc/%s/exe" % entry)  # another user's: only as root
+            except OSError:
+                exe = None
+            row["path"] = exe if exe and exe.startswith("/") and not exe.endswith(" (deleted)") \
+                else None
             out[row["pid"]] = row
         return out, time.monotonic()
 
@@ -150,7 +191,8 @@ class Processes:
                          "user": self._user(r["uid"]),
                          "cpu_pct": round(max(used, 0) * 100.0 / span, 1),
                          "mem": r["rss_pages"] * page,
-                         "command": r["command"] or "[%s]" % r["name"], "start": r["start"]})
+                         "command": r["command"] or "[%s]" % r["name"], "start": r["start"],
+                         "path": r["path"]})
         return rows
 
     def _ps(self, *columns):
@@ -162,7 +204,10 @@ class Processes:
     def _macos(self):
         main = self._ps("pid", "ppid", "uid", "pcpu", "rss", "lstart", "comm")
         args = self._ps("pid", "args")
-        return parse_macos_ps(main, args, self._user)
+        rows = parse_macos_ps(main, args, self._user)
+        for row in rows:  # ps gives only the name for a program started by name ("sleep")
+            row["path"] = macos_program_path(row["pid"]) or row["path"]
+        return rows
 
     def _start_of(self, pid):
         """The start token of pid now, or None when there is no such process. On Linux a
