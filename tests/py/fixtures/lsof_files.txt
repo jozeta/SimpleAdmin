@@ -1,0 +1,13 @@
+p4242
+fcwd
+n/home/zeta/work
+ftxt
+n/usr/bin/python3
+f0
+n/dev/null
+f1
+n/tmp/out file.log
+f3
+n->0x177dc010e874c0
+f4
+n127.0.0.1:8443

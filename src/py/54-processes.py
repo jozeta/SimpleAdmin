@@ -6,6 +6,7 @@ import pwd
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -15,6 +16,18 @@ MAX_COMMAND = 4096          # characters in a command line for "Start a command"
 FIRST_SAMPLE_S = 0.25       # Linux: CPU on the first listing is measured over this long
 PS = "/bin/ps"
 PS_TIMEOUT_S = 10
+LSOF = "/usr/sbin/lsof"     # ships with macOS
+LSOF_TIMEOUT_S = 15
+PROC = "/proc"
+MAX_OPEN_FILES = 200        # open files listed in a process's details
+NO_FILES_NOTE = "Run as root to see this program's open files."
+# /proc/net/tcp's st column
+TCP_STATES = {"01": "established", "02": "syn_sent", "03": "syn_recv", "04": "fin_wait1",
+              "05": "fin_wait2", "06": "time_wait", "07": "close", "08": "close_wait",
+              "09": "last_ack", "0A": "listen", "0B": "closing"}
+# lsof's TST= names, as /proc names them
+LSOF_STATES = {"fin_wait_1": "fin_wait1", "fin_wait_2": "fin_wait2", "syn_received": "syn_recv",
+               "closed": "close"}
 
 
 class ProcessError(Exception):
@@ -114,6 +127,174 @@ def files_path_of(path, root):
     if root and not path.startswith(root + "/"):
         return None
     return path[len(root) + 1:] or None
+
+
+# ---- ports and connections
+
+def _proc_net_address(text, family, little):
+    """("127.0.0.1", 8443) from /proc/net's "0100007F:20FB": the address is in the kernel's
+    byte order per 32-bit word."""
+    host, port = text.split(":")
+    raw = bytes.fromhex(host)
+    if len(raw) != (4 if family == 4 else 16):
+        raise ValueError(text)
+    if little:
+        raw = b"".join(raw[i:i + 4][::-1] for i in range(0, len(raw), 4))
+    return socket.inet_ntop(socket.AF_INET if family == 4 else socket.AF_INET6, raw), \
+        int(port, 16)
+
+
+def parse_proc_net(text, proto, family, little=sys.byteorder == "little"):
+    """Rows of /proc/net/{tcp,tcp6,udp,udp6}, with the socket's uid and inode. A UDP socket
+    bound to a port and not connected is "listen"; one bound to no port is left out."""
+    rows = []
+    for line in text.splitlines()[1:]:
+        f = line.split()
+        if len(f) < 10:
+            continue
+        try:
+            local, local_port = _proc_net_address(f[1], family, little)
+            remote, remote_port = _proc_net_address(f[2], family, little)
+            st, uid, inode = f[3].upper(), int(f[7]), int(f[9])
+        except ValueError:
+            continue
+        if remote_port == 0 and remote in ("0.0.0.0", "::"):
+            remote = remote_port = None
+        if proto == "udp":
+            if local_port == 0:
+                continue
+            state = "listen" if remote is None else "established"
+        else:
+            state = TCP_STATES.get(st, st.lower())
+        rows.append({"proto": proto, "family": family, "local": local, "local_port": local_port,
+                     "remote": remote, "remote_port": remote_port, "state": state,
+                     "uid": uid, "inode": inode})
+    return rows
+
+
+def socket_inode(link):
+    """12345 from an fd link "socket:[12345]", else None."""
+    if link.startswith("socket:[") and link.endswith("]") and link[8:-1].isdigit():
+        return int(link[8:-1])
+    return None
+
+
+def linux_socket_owners():
+    """{socket inode: pid} for every process whose open files this account may read."""
+    owners = {}
+    for entry in os.listdir(PROC):
+        if not entry.isdigit():
+            continue
+        fd_dir = "%s/%s/fd" % (PROC, entry)
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue  # another user's, or gone
+        for fd in fds:
+            try:
+                inode = socket_inode(os.readlink(fd_dir + "/" + fd))
+            except OSError:
+                continue
+            if inode is not None:
+                owners.setdefault(inode, int(entry))
+    return owners
+
+
+def _lsof_endpoint(text, family):
+    """("::1", 631) from lsof's "[::1]:631"; "*" is any address, a port "*" is None."""
+    if text.startswith("["):
+        host, _, port = text[1:].partition("]:")
+    else:
+        host, _, port = text.rpartition(":")
+    if host == "*":
+        host = "0.0.0.0" if family == 4 else "::"
+    return host, int(port) if port.isdigit() else None
+
+
+def parse_lsof_ports(text):
+    """Rows from `lsof -nP -iTCP -iUDP -F pcLnPTt`: a p line starts a process (c its name,
+    L its user), an f line starts one of its files (t IPv4/IPv6, P TCP/UDP, n the addresses,
+    T TST=state). The same socket shared by several processes is listed for each of them."""
+    rows, seen = [], set()
+    proc = {}
+    cur = None
+
+    def flush():
+        if cur is None or "n" not in cur or cur.get("P") not in ("TCP", "UDP"):
+            return
+        family = 6 if cur.get("t") == "IPv6" else 4
+        local, _, remote = cur["n"].partition("->")
+        local, local_port = _lsof_endpoint(local, family)
+        if local_port is None:
+            return  # bound to no port
+        remote, remote_port = _lsof_endpoint(remote, family) if remote else (None, None)
+        proto = cur["P"].lower()
+        if proto == "udp":
+            state = "listen" if remote is None else "established"
+        else:
+            state = cur.get("ST", "").lower()  # the T line "TST=LISTEN"
+            state = LSOF_STATES.get(state, state) or "unknown"
+        row = {"proto": proto, "family": family, "local": local, "local_port": local_port,
+               "remote": remote, "remote_port": remote_port, "state": state,
+               "pid": proc.get("p"), "name": proc.get("c"), "user": proc.get("L")}
+        key = tuple(row.values())
+        if key not in seen:
+            seen.add(key)
+            rows.append(row)
+
+    for line in text.splitlines():
+        if not line:
+            continue
+        tag, value = line[0], line[1:]
+        if tag == "p":
+            flush()
+            cur = None
+            proc = {"p": int(value) if value.isdigit() else None}
+        elif tag in ("c", "L") and cur is None:
+            proc[tag] = value
+        elif tag == "f":
+            flush()
+            cur = {}
+        elif cur is not None and tag == "T":
+            key, _, val = value.partition("=")
+            cur[key] = val
+        elif cur is not None:
+            cur[tag] = value
+    flush()
+    return rows
+
+
+def parse_lsof_files(text):
+    """(cwd, [{fd, path}]) from `lsof -nP -p PID -F fn`: numbered descriptors only (so the list
+    matches Linux's /proc/<pid>/fd), in order."""
+    cwd, files, fd = None, [], None
+    for line in text.splitlines():
+        if line.startswith("f"):
+            fd = line[1:]
+        elif line.startswith("n") and fd is not None:
+            if fd == "cwd":
+                cwd = line[1:]
+            elif fd.isdigit():
+                files.append({"fd": int(fd), "path": line[1:]})
+            fd = None
+    files.sort(key=lambda f: f["fd"])
+    return cwd, files
+
+
+def macos_started(lstart):
+    """Seconds since 1970 from ps's lstart ("Fri Nov  6 08:15:49 2026", local time)."""
+    try:
+        return int(time.mktime(time.strptime(lstart, "%a %b %d %H:%M:%S %Y")))
+    except ValueError:
+        return None
+
+
+def _status_field(text, key):
+    for line in text.splitlines():
+        k, _, value = line.partition(":")
+        if k == key and value.split():
+            return value.split()[0]
+    return None
 
 
 def split_command(command):
@@ -239,6 +420,170 @@ class Processes:
                               env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"})
         parts = proc.stdout.decode("utf-8", "replace").split()
         return "%s %s %2s %s %s" % tuple(parts) if len(parts) == 5 else None
+
+    # ---- ports and connections
+
+    def ports(self):
+        rows = self._linux_ports() if sys.platform.startswith("linux") else self._macos_ports()
+        rows["ports"].sort(key=lambda r: (r["state"] != "listen", r["proto"], r["local_port"],
+                                          r["family"], r["pid"] or 0))
+        return rows
+
+    def _linux_name(self, pid):
+        try:
+            with open("%s/%d/stat" % (PROC, pid), encoding="utf-8", errors="replace") as f:
+                return parse_linux_stat(f.read())["name"]
+        except (OSError, ValueError, IndexError):
+            return None
+
+    def _linux_ports(self):
+        rows = []
+        for table, proto, family in (("tcp", "tcp", 4), ("tcp6", "tcp", 6), ("udp", "udp", 4),
+                                     ("udp6", "udp", 6)):
+            try:
+                with open("%s/net/%s" % (PROC, table), encoding="ascii", errors="replace") as f:
+                    rows += parse_proc_net(f.read(), proto, family)
+            except OSError:
+                continue  # no IPv6, say
+        owners = linux_socket_owners() if rows else {}
+        names = {}
+        for row in rows:
+            pid = owners.get(row.pop("inode"))
+            if pid is not None and pid not in names:
+                names[pid] = self._linux_name(pid)
+            row.update(pid=pid, name=names.get(pid), user=self._user(row.pop("uid")))
+        # Without root, other users' processes' open files can't be read: their sockets have
+        # no owner here.
+        return {"ports": rows, "complete": bool(self._elevated())}
+
+    def _macos_ports(self):
+        try:
+            proc = subprocess.run([LSOF, "-nP", "-w", "-iTCP", "-iUDP", "-F", "pcLnPTt"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  timeout=LSOF_TIMEOUT_S,
+                                  env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"})
+        except OSError:
+            raise ProcessError(502, "failed", "lsof, which lists the ports, couldn't be run.") \
+                from None
+        # lsof sees only this account's processes without root
+        return {"ports": parse_lsof_ports(proc.stdout.decode("utf-8", "replace")),
+                "complete": bool(self._elevated())}
+
+    # ---- one process's details
+
+    def info(self, pid, start):
+        if not isinstance(pid, str) or not pid.isdigit() or len(pid) > 10 \
+                or not isinstance(start, str) or not start:
+            raise ProcessError(400, "bad_request", "Send pid as a whole number and start as "
+                                                   "text.")
+        pid = int(pid)
+        now = self._start_of(pid)
+        if now is None:
+            raise ProcessError(404, "not_found", "That process has already ended.")
+        if now != start:
+            raise ProcessError(409, "changed", "That process has ended and its number now "
+                                               "belongs to another one. Refresh the list.")
+        return self._linux_info(pid) if sys.platform.startswith("linux") \
+            else self._macos_info(pid)
+
+    def _no_files_note(self):
+        return NO_FILES_NOTE if not self._elevated() else "The open files couldn't be read."
+
+    def _linux_info(self, pid):
+        base = "%s/%d" % (PROC, pid)
+        try:
+            with open(base + "/stat", encoding="utf-8", errors="replace") as f:
+                stat = parse_linux_stat(f.read())
+            with open(base + "/status", encoding="utf-8", errors="replace") as f:
+                status = f.read()
+            with open(base + "/cmdline", "rb") as f:
+                argv = f.read().rstrip(b"\x00").split(b"\x00")
+        except (OSError, ValueError, IndexError):
+            raise ProcessError(404, "not_found", "That process has already ended.") from None
+        uid = parse_linux_status(status)["uid"]
+        threads = _status_field(status, "Threads")
+        try:
+            cwd = os.readlink(base + "/cwd")  # another user's: only as root
+        except OSError:
+            cwd = None
+        try:
+            st = os.stat(base + "/root")
+            its_root = (st.st_dev, st.st_ino)
+            st = os.stat("/")
+            cwd_here = linux_program_path(cwd, its_root, (st.st_dev, st.st_ino))
+        except OSError:
+            cwd_here = None
+        try:
+            fds = sorted(int(fd) for fd in os.listdir(base + "/fd") if fd.isdigit())
+        except OSError:
+            fds = None
+        files = []
+        for fd in (fds or [])[:MAX_OPEN_FILES]:
+            try:
+                files.append({"fd": fd, "path": os.readlink("%s/fd/%d" % (base, fd))})
+            except OSError:
+                continue  # closed meanwhile
+        children = []
+        for entry in os.listdir(PROC):
+            if entry.isdigit() and int(entry) != pid:
+                try:
+                    with open("%s/%s/stat" % (PROC, entry), encoding="utf-8",
+                              errors="replace") as f:
+                        row = parse_linux_stat(f.read())
+                except (OSError, ValueError, IndexError):
+                    continue
+                if row["ppid"] == pid:
+                    children.append({"pid": row["pid"], "name": row["name"]})
+        children.sort(key=lambda c: c["pid"])
+        parent_name = self._linux_name(stat["ppid"]) if stat["ppid"] > 0 else None
+        started = None
+        try:
+            with open(PROC + "/stat", encoding="ascii", errors="replace") as f:
+                btime = [line.split()[1] for line in f if line.startswith("btime ")]
+            if btime:
+                started = int(int(btime[0]) + int(stat["start"]) / os.sysconf("SC_CLK_TCK"))
+        except (OSError, ValueError):
+            pass
+        return {"pid": pid, "ppid": stat["ppid"],
+                "parent": {"pid": stat["ppid"], "name": parent_name} if parent_name else None,
+                "children": children,
+                "command": " ".join(a.decode("utf-8", "replace") for a in argv if a)
+                or "[%s]" % stat["name"],
+                "cwd": cwd, "cwd_here": cwd_here, "started": started,
+                "user": self._user(uid) if uid is not None else None,
+                "threads": int(threads) if threads and threads.isdigit() else None,
+                "files": files, "files_total": None if fds is None else len(fds),
+                "files_note": self._no_files_note() if fds is None else None}
+
+    def _macos_info(self, pid):
+        rows = parse_macos_ps(self._ps("pid", "ppid", "uid", "pcpu", "rss", "lstart", "comm"),
+                              self._ps("pid", "args"), self._user)
+        me = next((r for r in rows if r["pid"] == pid), None)
+        if me is None:
+            raise ProcessError(404, "not_found", "That process has already ended.")
+        parent = next((r for r in rows if r["pid"] == me["ppid"] and r["pid"] != pid), None)
+        env = {"LC_ALL": "C", "PATH": "/usr/bin:/bin"}
+        threads = subprocess.run([PS, "-M", "-p", str(pid)], stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, timeout=PS_TIMEOUT_S, env=env)
+        threads = len(threads.stdout.splitlines()) - 1
+        try:
+            proc = subprocess.run([LSOF, "-nP", "-w", "-p", str(pid), "-F", "fn"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  timeout=LSOF_TIMEOUT_S, env=env)
+            cwd, files = parse_lsof_files(proc.stdout.decode("utf-8", "replace"))
+        except OSError:
+            cwd, files = None, []
+        allowed = cwd is not None or bool(files)
+        return {"pid": pid, "ppid": me["ppid"],
+                "parent": {"pid": parent["pid"], "name": parent["name"]} if parent else None,
+                "children": sorted(({"pid": r["pid"], "name": r["name"]} for r in rows
+                                    if r["ppid"] == pid and r["pid"] != pid),
+                                   key=lambda c: c["pid"]),
+                "command": me["command"], "cwd": cwd, "cwd_here": cwd,
+                "started": macos_started(me["start"]), "user": me["user"],
+                "threads": threads if threads > 0 else None,
+                "files": files[:MAX_OPEN_FILES], "files_total": len(files) if allowed else None,
+                "files_note": None if allowed else self._no_files_note()}
 
     # ---- ending
 

@@ -626,6 +626,66 @@ class ProcessesTests(ContractCase):
                         "an automatic refresh kept the server up")
 
 
+@unittest.skipIf(KIND == "ps", "Windows ports and details follow the Windows server (CLAUDE.md)")
+class ProcessDetailsTests(ContractCase):
+    PORT_KEYS = {"proto", "family", "local", "local_port", "remote", "remote_port", "state",
+                 "pid", "name", "user"}
+    INFO_KEYS = {"pid", "ppid", "parent", "children", "command", "cwd", "cwd_files_path",
+                 "started", "user", "threads", "files", "files_total", "files_note"}
+
+    def start_of(self, client, pid):
+        rows = client.get("/api/processes").json()["processes"]
+        return next(r["start"] for r in rows if r["pid"] == pid)
+
+    def test_ports_show_the_servers_own(self):
+        running, client = self.logged_in()
+        body = client.get("/api/processes/ports").json()
+        self.assertEqual(set(body), {"ports", "complete"})
+        self.assertIsInstance(body["complete"], bool)
+        own = [r for r in body["ports"] if r["pid"] == running.proc.pid
+               and r["state"] == "listen" and r["proto"] == "tcp"]
+        self.assertTrue(own, body["ports"][:5])
+        self.assertEqual(set(own[0]), self.PORT_KEYS)
+        self.assertEqual(own[0]["local_port"], running.port)
+        self.assertIn(own[0]["family"], (4, 6))
+
+    def test_info_of_the_server(self):
+        running, client = self.logged_in(FILE_ROOT="/")
+        pid = running.proc.pid
+        start = urllib.parse.quote(self.start_of(client, pid))
+        resp = client.get(f"/api/processes/info?pid={pid}&start={start}")
+        self.assertEqual(resp.status, 200)
+        info = resp.json()
+        self.assertEqual(set(info), self.INFO_KEYS)
+        self.assertEqual(info["pid"], pid)
+        self.assertIsNotNone(info["cwd"])
+        self.assertEqual(info["cwd_files_path"], os.path.realpath(info["cwd"])[1:] or None)
+        self.assertGreater(info["files_total"], 0)
+        self.assertIsNone(info["files_note"])
+        self.assertIn("simpleadmin", info["command"])
+
+    def test_info_refusals(self):
+        running, client = self.logged_in()
+        pid = running.proc.pid
+        for query, status, code in (("pid=x&start=1", 400, "bad_request"),
+                                    (f"pid={pid}", 400, "bad_request"),
+                                    ("pid=999999&start=1", 404, "not_found"),
+                                    (f"pid={pid}&start=nope", 409, "changed")):
+            resp = client.get("/api/processes/info?" + query)
+            self.assertEqual((resp.status, resp.json()["error"]), (status, code), query)
+
+    def test_feature_off(self):
+        _, client = self.logged_in(FEATURES={"processes": False})
+        for path in ("/api/processes/ports", "/api/processes/info?pid=1&start=1"):
+            resp = client.get(path)
+            self.assertEqual((resp.status, resp.json()["error"]), (403, "feature_off"), path)
+
+    def test_the_automatic_refresh_of_ports_is_not_activity(self):  # SLOW (about 4 s)
+        running, client = self.logged_in(IDLE_TIMEOUT_MINUTES=0.04)  # 2.4 s
+        self.assertTrue(_exits_while_polled(running, client, "/api/processes/ports?auto=1"),
+                        "an automatic refresh kept the server up")
+
+
 @unittest.skipIf(KIND == "ps", "Windows security checks follow the Windows server (CLAUDE.md)")
 class SecurityTests(ContractCase):
     STATES = {"ok", "attention", "unknown"}
