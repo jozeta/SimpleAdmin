@@ -187,6 +187,8 @@ test.describe("editor colours and position", () => {
       return range.getBoundingClientRect().x;
     });
     await expect(editor.locator(".sa-ed-status")).not.toHaveText("");
+    // the dialog scales in: measure both once it has settled, not at two moments of the animation
+    await editor.evaluate((d) => Promise.all(d.getAnimations().map((a) => a.finished)));
     const title = await textX(editor.locator(".lg-modal-title"));
     expect(Math.abs(title - await textX(editor.locator(".sa-ed-status")))).toBeLessThan(1);
   });

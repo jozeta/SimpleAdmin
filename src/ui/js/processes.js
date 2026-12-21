@@ -3,6 +3,10 @@
 // tab is visible (the refresh asks with auto=1, which the server doesn't count as activity).
 // End (SIGTERM) and Force end (SIGKILL) after a confirmation; Start a command runs one without a
 // shell. Ending another user's process without administrator rights is greyed by the rights rule.
+// A switch shows Programs or Ports (the TCP and UDP ports in use, with the program behind each;
+// the page address remembers it as #/processes?view=ports), a Tree box indents each process
+// under its parent, and the details dialog reads the process's parent, children, working folder,
+// open files and connections (docs/superpowers/specs/2026-12-21-picked-features-design.md B1, B2).
 //   mountProcesses(page, {canStart}) -> {destroy()}   canStart: false hides Start a command
 //   (it needs the terminal feature as well, the server refuses it otherwise)
 // Names and command lines come from the computer: they are only ever set as text.
@@ -22,6 +26,13 @@ const COLUMNS = [
   { key: "mem", cls: "mem", label: "Memory" },
 ];
 const fold = (v) => String(v).toLocaleLowerCase();
+const whenFmt = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const MAX_DEPTH = 8;  // the tree indents no deeper than this, so a phone keeps room for the name
+const STATES = { listen: "Listening", established: "Established", syn_sent: "Connecting", syn_recv: "Being connected", time_wait: "Closed, waiting", close_wait: "Closing (other side done)" };
+const stateText = (st) => STATES[st] || (st.charAt(0).toUpperCase() + st.slice(1)).replace(/_/g, " ");
+const endpoint = (addr, port) => (addr.includes(":") ? `[${addr}]:${port}` : `${addr}:${port}`);
+const protoText = (r) => `${r.proto.toUpperCase()}${r.family === 6 ? " (IPv6)" : ""}`;
+const viewFromHash = () => (new URLSearchParams(location.hash.split("?").slice(1).join("?")).get("view") === "ports" ? "ports" : "programs");
 
 function describe(err) {
   return err instanceof ApiError ? err.message : "Something went wrong.";
@@ -45,7 +56,12 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
   let destroyed = false;
   let timer = 0;
   let loading = false;
+  let again = null;  // {auto} of the load(s) asked for while one ran: auto only if all of them were
   let liveDetails = null;  // the open details dialog's update, run after each refresh
+  let view = viewFromHash();
+  let tree = false;
+  let ports = null;        // the last GET /api/processes/ports answer
+  let portQuery = "";
   const overlays = new Set();
 
   // ---- page frame -----------------------------------------------------------------------------
@@ -73,18 +89,62 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
   });
   const sortField = h("div", { class: "sa-proc-sortby" }, [h("label", { text: "Sort by", attrs: { for: sortId } }), sortMenu]);
   const listHost = h("div");
+  // Programs | Ports
+  const viewId = uid("sa-pview");
+  const viewSwitch = h("div", { class: "lg-segmented sa-proc-views", attrs: { role: "radiogroup", "aria-label": "Show" } },
+    [["programs", "Programs"], ["ports", "Ports"]].flatMap(([value, label]) => {
+      const input = h("input", { attrs: { type: "radio", name: viewId, value, id: `${viewId}-${value}`, ...(view === value ? { checked: true } : {}) } });
+      input.addEventListener("change", () => { if (input.checked) setView(value); });
+      return [input, h("label", { text: label, attrs: { for: input.id } })];
+    }));
+  const treeBox = h("input", { class: "lg-check", attrs: { type: "checkbox", id: uid("sa-ptree") } });
+  treeBox.addEventListener("change", () => {
+    tree = treeBox.checked;
+    if (data) render();
+  });
+  const treeField = h("label", { class: "sa-check sa-proc-tree", attrs: { for: treeBox.id, title: "Show each process under the one that started it" } }, [treeBox, h("span", { text: "Tree" })]);
+  const portSearch = h("input", { class: "lg-input", attrs: { type: "search", "aria-label": "Filter ports", placeholder: "Filter port, address, program or user", autocomplete: "off", spellcheck: "false" } });
+  portSearch.addEventListener("input", () => {
+    portQuery = fold(portSearch.value.trim());
+    if (ports) render();
+  });
+  const listenBox = h("input", { class: "lg-check", attrs: { type: "checkbox", id: uid("sa-plisten"), checked: true } });
+  listenBox.addEventListener("change", () => { if (ports) render(); });
+  const listenField = h("label", { class: "sa-check sa-port-listen", attrs: { for: listenBox.id } }, [listenBox, h("span", { text: "Listening only" })]);
+  const programTools = [h("div", { class: "lg-search sa-proc-search" }, [h("span", { class: "lg-icon sa-i sa-i-search", attrs: { "aria-hidden": "true" } }), search]), sortField, treeField];
+  const portTools = [h("div", { class: "lg-search sa-proc-search" }, [h("span", { class: "lg-icon sa-i sa-i-search", attrs: { "aria-hidden": "true" } }), portSearch]), listenField];
   page.classList.add("sa-proc-page");
   page.append(
     h("header", { class: "sa-page-head" }, [h("h1", { class: "sa-page-title", text: "Processes" }), canStart ? startBtn : null]),
-    h("div", { class: "sa-proc-tools" }, [
-      h("div", { class: "lg-search sa-proc-search" }, [h("span", { class: "lg-icon sa-i sa-i-search", attrs: { "aria-hidden": "true" } }), search]),
-      sortField,
-      pauseBtn,
-      count,
-    ]),
+    viewSwitch,
+    h("div", { class: "sa-proc-tools" }, [...programTools, ...portTools, pauseBtn, count]),
     listHost,
   );
   drawPause();
+  showTools();
+
+  function showTools() {
+    for (const el of programTools) el.hidden = view !== "programs";
+    for (const el of portTools) el.hidden = view !== "ports";
+  }
+
+  function setView(next) {
+    if (next === view) return;
+    view = next;
+    // replaceState: no history step, and no hashchange that would build the page again
+    history.replaceState(null, "", view === "ports" ? "#/processes?view=ports" : "#/processes");
+    showTools();
+    count.textContent = "";
+    // render only a view whose data has arrived; otherwise show its loading state and load it
+    // (a load already running is followed by another, see load())
+    if (!(view === "ports" ? ports && data : data)) {
+      listHost.replaceChildren(state({ kind: "loading", title: view === "ports" ? "Loading ports…" : "Loading processes…" }));
+      load();
+    } else {
+      render();
+      load({ quiet: true });
+    }
+  }
 
   function drawPause() {
     pauseBtn.setAttribute("aria-pressed", String(paused));
@@ -94,17 +154,29 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
   // ---- loading and the refresh ----------------------------------------------------------------
   async function load({ quiet = false, auto = false } = {}) {
     clearTimeout(timer);
-    if (loading) return;
+    if (loading) {
+      // a load is running, maybe for the other view: run another one as soon as it ends
+      again = { auto: auto && (again ? again.auto : true) };
+      return;
+    }
     loading = true;
-    if (!quiet && !data) listHost.replaceChildren(state({ kind: "loading", title: "Loading processes…" }));
+    const forPorts = view === "ports";
+    const had = forPorts ? ports : data;
+    if (!quiet && !had) listHost.replaceChildren(state({ kind: "loading", title: forPorts ? "Loading ports…" : "Loading processes…" }));
     try {
-      data = await processesApi.list(auto);
+      // The Ports view needs the process list as well: a port's program opens its details, and
+      // ending it needs the process's start time.
+      const [list, portList] = await Promise.all([processesApi.list(auto), forPorts ? processesApi.ports(auto) : null]);
+      data = list;
+      if (forPorts) ports = portList;
     } catch (err) {
       if (destroyed) return;
-      if (!data) {
+      if (view !== (forPorts ? "ports" : "programs")) {
+        // switched meanwhile: the other view loads for itself
+      } else if (!(forPorts ? ports : data)) {
         const retry = h("button", { class: "lg-btn", text: "Try again", attrs: { type: "button" } });
         retry.addEventListener("click", () => load());
-        listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "error", title: "Couldn't load the processes", text: describe(err), actions: [retry] })]));
+        listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "error", title: forPorts ? "Couldn't load the ports" : "Couldn't load the processes", text: describe(err), actions: [retry] })]));
         count.textContent = "";
       } else if (!auto) {
         toast("Couldn't refresh the list", { type: "bad", description: describe(err) });
@@ -113,9 +185,15 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
       loading = false;
     }
     if (destroyed) return;
-    if (data) {
+    if (view === "ports" ? ports && data : data) {
       render();
       if (liveDetails) liveDetails();
+    }
+    if (again) {
+      const next = again;
+      again = null;
+      load({ quiet: true, auto: next.auto });
+      return;
     }
     schedule();
   }
@@ -141,10 +219,39 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
       const by = col.text ? fold(x).localeCompare(fold(y)) : x - y;
       return by * dir || a.pid - b.pid;
     });
-    return rows;
+    return tree ? asTree(rows) : rows.map((p) => ({ p, depth: 0 }));
+  }
+
+  // The sorted rows as a tree: each under its parent, siblings in the sort's order. A process
+  // whose parent isn't shown (filtered out, or not listed) starts a tree of its own.
+  function asTree(rows) {
+    const shownPids = new Set(rows.map((p) => p.pid));
+    const kids = new Map();
+    const roots = [];
+    for (const p of rows) {
+      if (p.ppid !== p.pid && shownPids.has(p.ppid)) {
+        if (!kids.has(p.ppid)) kids.set(p.ppid, []);
+        kids.get(p.ppid).push(p);
+      } else roots.push(p);
+    }
+    const out = [];
+    const seen = new Set();
+    const walk = (p, depth) => {
+      if (seen.has(p.pid)) return;
+      seen.add(p.pid);
+      out.push({ p, depth });
+      for (const c of kids.get(p.pid) || []) walk(c, depth + 1);
+    };
+    for (const p of roots) walk(p, 0);
+    for (const p of rows) walk(p, 0);  // a loop of parents (a PID reused meanwhile): still shown
+    return out;
   }
 
   function render() {
+    if (view === "ports") {
+      renderPorts();
+      return;
+    }
     const match = SORTS.find((o) => o.value === sort.key && o.desc === sort.desc);
     sortMenu.value = match ? match.value : sort.key;
     const rows = shown();
@@ -172,7 +279,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     const table = h("table", { class: "lg-table sa-procs" }, [
       h("caption", { class: "lg-sr-only", text: "Processes on this computer" }),
       h("thead", {}, [head]),
-      h("tbody", {}, rows.map(row)),
+      h("tbody", {}, rows.map(({ p, depth }) => row(p, depth))),
     ]);
     listHost.replaceChildren(h("section", { class: "lg-card sa-proc-card" }, [h("div", { class: "lg-table-wrap" }, [table])]));
     if (focused !== null) {
@@ -181,16 +288,86 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     }
   }
 
-  function row(p) {
+  function row(p, depth) {
     const name = h("button", { class: "sa-proc-name", text: p.name, attrs: { type: "button", "data-focus-key": `name-${p.pid}`, "aria-label": `Details of ${p.name}, PID ${p.pid}` } });
     name.addEventListener("click", () => details(p, name));
-    return h("tr", { class: "sa-proc", attrs: { "data-pid": String(p.pid), "data-mem": String(p.mem) } }, [
-      h("td", { class: "sa-proc-name-cell" }, [name, h("span", { class: "sa-proc-cmd lg-muted lg-small", text: p.command })]),
+    const cell = h("td", { class: "sa-proc-name-cell" }, [name, h("span", { class: "sa-proc-cmd lg-muted lg-small", text: p.command })]);
+    if (depth) {
+      cell.style.setProperty("--sa-depth", String(Math.min(depth, MAX_DEPTH)));
+      cell.classList.add("sa-proc-nested");
+    }
+    return h("tr", { class: "sa-proc", attrs: { "data-pid": String(p.pid), "data-mem": String(p.mem), "data-depth": String(depth) } }, [
+      cell,
       h("td", { class: "sa-proc-pid", attrs: { "data-label": "PID" }, text: String(p.pid) }),
       h("td", { class: "sa-proc-user", attrs: { "data-label": "User" }, text: p.user }),
       h("td", { class: "sa-proc-cpu", attrs: { "data-label": "CPU" }, text: `${p.cpu_pct.toFixed(1)} %` }),
       h("td", { class: "sa-proc-mem", attrs: { "data-label": "Memory" }, text: bytes(p.mem) }),
       h("td", { class: "sa-proc-act" }, [endButton(p, `end-${p.pid}`)]),
+    ]);
+  }
+
+  // ---- ports ----------------------------------------------------------------------------------
+  function portRows() {
+    const listeningOnly = listenBox.checked;
+    return ports.ports.filter((r) => (!listeningOnly || r.state === "listen") && (!portQuery || [
+      protoText(r), endpoint(r.local, r.local_port), r.remote ? endpoint(r.remote, r.remote_port) : "",
+      stateText(r.state), r.name || "", r.user || "", r.pid === null ? "" : String(r.pid),
+    ].some((v) => fold(v).includes(portQuery))));
+  }
+
+  function renderPorts() {
+    const rows = portRows();
+    const total = ports.ports.length;
+    count.textContent = rows.length === total ? `${total} ports` : `${total} ports, ${rows.length} shown`;
+    const focused = document.activeElement && listHost.contains(document.activeElement) ? document.activeElement.dataset.focusKey || "" : null;
+    const note = ports.complete ? null : h("p", { class: "sa-port-note lg-muted lg-small", text: "Run as root to see which program owns every port." });
+    let body;
+    if (!rows.length) {
+      const filtered = portSearch.value.trim();
+      body = h("section", { class: "lg-card" }, [state({
+        kind: "empty",
+        iconName: filtered ? "search" : "activity",
+        title: filtered ? `No port matches “${filtered}”.` : listenBox.checked ? "Nothing is listening on a port." : "No ports are in use.",
+      })]);
+    } else {
+      const head = h("tr", {}, [
+        ["proto", "Protocol"], ["local", "Local address"], ["remote", "Remote"], ["state", "State"], ["prog", "Program"], ["user", "User"],
+      ].map(([cls, label]) => h("th", { class: `sa-port-${cls}`, text: label, attrs: { scope: "col" } })).concat(
+        h("th", { class: "sa-proc-act", attrs: { scope: "col" } }, [h("span", { class: "lg-sr-only", text: "End" })]),
+      ));
+      const table = h("table", { class: "lg-table sa-ports" }, [
+        h("caption", { class: "lg-sr-only", text: "Ports in use on this computer" }),
+        h("thead", {}, [head]),
+        h("tbody", {}, rows.map(portRow)),
+      ]);
+      body = h("section", { class: "lg-card sa-proc-card" }, [h("div", { class: "lg-table-wrap" }, [table])]);
+    }
+    listHost.replaceChildren(...(note ? [note] : []), body);
+    if (focused !== null) {
+      const again = focused && listHost.querySelector(`[data-focus-key="${CSS.escape(focused)}"]`);
+      (again || portSearch).focus({ preventScroll: true });
+    }
+  }
+
+  function portRow(r) {
+    const key = `${r.proto}${r.family}-${r.local}-${r.local_port}-${r.remote}-${r.remote_port}-${r.pid}`;
+    // The program, when it is in the process list (its start time guards the details and End).
+    const p = r.pid === null ? null : data.processes.find((q) => q.pid === r.pid);
+    let prog;
+    if (p) {
+      prog = h("button", { class: "sa-proc-name sa-port-prog", text: r.name || p.name, attrs: { type: "button", "data-focus-key": `pname-${key}`, "aria-label": `Details of ${p.name}, PID ${p.pid}` } });
+      prog.addEventListener("click", () => details(p, prog));
+    } else {
+      prog = h("span", { class: "sa-port-prog" + (r.name ? "" : " lg-muted"), text: r.name ? `${r.name} (PID ${r.pid})` : "Unknown" });
+    }
+    return h("tr", { class: "sa-port", attrs: { "data-state": r.state } }, [
+      h("td", { class: "sa-port-proto", attrs: { "data-label": "Protocol" }, text: protoText(r) }),
+      h("td", { class: "sa-port-local", text: endpoint(r.local, r.local_port) }),
+      h("td", { class: "sa-port-remote", attrs: { "data-label": "Remote" }, text: r.remote ? endpoint(r.remote, r.remote_port) : "–" }),
+      h("td", { class: "sa-port-state", attrs: { "data-label": "State" }, text: stateText(r.state) }),
+      h("td", { class: "sa-port-prog-cell" }, [prog]),
+      h("td", { class: "sa-port-user", attrs: { "data-label": "User" }, text: r.user || "–" }),
+      h("td", { class: "sa-proc-act" }, p ? [endButton(p, `pend-${key}`)] : []),
     ]);
   }
 
@@ -276,7 +453,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     const parent = data.processes.find((q) => q.pid === p.ppid);
     const facts = [
       ["PID", String(p.pid)],
-      ["Parent", parent ? `${parent.name} (PID ${p.ppid})` : `PID ${p.ppid}`],
+      ["Parent", parent ? processLink(parent.pid, parent.name) : `PID ${p.ppid}`],
       ["User", p.user],
       ...(p.path ? [["Program", p.path]] : []),
     ];
@@ -304,6 +481,21 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
         toast("The command line couldn't be copied. Select it and copy it instead.", { type: "bad" });
       }
     });
+    // A process named in the details (parent, child): a link to its own details, when listed.
+    function processLink(pid, name) {
+      const q = data.processes.find((x) => x.pid === pid);
+      if (!q) return `${name} (PID ${pid})`;
+      const link = h("button", { class: "sa-proc-name sa-pinfo-link", attrs: { type: "button", "aria-label": `Details of ${name}, PID ${pid}` } }, [
+        h("span", { text: name }), h("span", { class: "lg-muted", text: ` PID ${pid}` }),
+      ]);
+      link.addEventListener("click", () => {
+        close(dialog);
+        details(q, trigger);
+      });
+      return link;
+    }
+    const factList = h("dl", { class: "sa-props sa-proc-facts" }, facts.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", {}, [v])]));
+    const more = h("div", { class: "sa-pinfo", attrs: { "aria-live": "polite" } }, [state({ kind: "loading", title: "Reading its files and connections…" })]);
     const dialog = h("dialog", { class: "lg-modal sa-proc-modal sa-proc-details", attrs: { "aria-labelledby": id } }, [
       h("header", { class: "sa-modal-head" }, [
         h("div", { class: "sa-modal-heading" }, [
@@ -315,12 +507,13 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
       h("div", { class: "lg-modal-body sa-modal-body" }, [
         endedNote,
         h("div", { class: "sa-proc-tiles" }, [cpuTile, memTile]),
-        h("dl", { class: "sa-props sa-proc-facts" }, facts.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })])),
+        factList,
         ...(outside ? [outside] : []),
         h("div", { class: "sa-proc-cmd-block" }, [
           h("div", { class: "sa-proc-cmd-head" }, [h("p", { class: "lg-label", text: "Command line" }), copyBtn]),
           h("p", { class: "sa-proc-cmd-full lg-small", text: p.command }),
         ]),
+        more,
       ]),
       h("div", { class: "lg-modal-actions" }, [...(goTo ? [goTo] : []), endButton(p, `dend-${p.pid}`)]),
     ]);
@@ -341,6 +534,63 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     dialog.querySelector(".sa-proc-end").addEventListener("click", () => close(dialog), { capture: true });
     open(dialog, trigger);
     closeBtn.focus();
+    readMore();
+
+    // The parts read for this process alone: started, threads, children, working folder, open
+    // files (from /api/processes/info) and connections (its rows of /api/processes/ports).
+    async function readMore() {
+      let info;
+      let conns = null;
+      try {
+        [info, conns] = await Promise.all([
+          processesApi.info(p.pid, p.start),
+          processesApi.ports().then((r) => r, () => null),  // the details stand without them
+        ]);
+      } catch (err) {
+        if (dialog.isConnected) more.replaceChildren(state({ kind: "error", title: "Couldn't read its details", text: describe(err) }));
+        return;
+      }
+      if (!dialog.isConnected) return;
+      const add = (k, v) => factList.append(h("dt", { text: k }), h("dd", {}, [v]));
+      if (info.started !== null) add("Started", whenFmt.format(new Date(info.started * 1000)));
+      if (info.threads !== null) add("Threads", String(info.threads));
+      const section = (title, body) => h("section", { class: "sa-pinfo-part" }, [h("h3", { class: "lg-label sa-pinfo-title", text: title }), ...body]);
+      const note = (text) => h("p", { class: "lg-muted lg-small sa-pinfo-note", text });
+      const parts = [];
+      if (info.children.length) {
+        parts.push(section(`Children (${info.children.length})`, [h("ul", { class: "sa-pinfo-list sa-pinfo-kids" }, info.children.map((c) => h("li", {}, [processLink(c.pid, c.name)])))]));
+      }
+      let cwdGo = null;
+      if (goToFile && info.cwd_files_path) {
+        cwdGo = h("button", { class: "lg-btn lg-btn-icon sa-proc-copy", attrs: { type: "button", "aria-label": "Go to the working folder", title: "Go to the folder in Files" } }, [icon("folder")]);
+        cwdGo.addEventListener("click", () => {
+          close(dialog);
+          goToFile(info.cwd_files_path);
+        });
+      }
+      parts.push(section("Working folder", [h("div", { class: "sa-pinfo-cwd" }, [
+        h("p", { class: "sa-pinfo-path lg-small", text: info.cwd || "Unknown" }), cwdGo,
+      ])]));
+      const files = [];
+      if (info.files_note) files.push(note(info.files_note));
+      else if (!info.files_total) files.push(note("No open files."));
+      else {
+        files.push(note(`${info.files_total} open file${info.files_total === 1 ? "" : "s"}`));
+        files.push(h("ul", { class: "sa-pinfo-list sa-pinfo-files" }, info.files.map((f) => h("li", {}, [
+          h("span", { class: "sa-pinfo-fd lg-muted", text: String(f.fd) }), h("span", { class: "sa-pinfo-path", text: f.path }),
+        ]))));
+        if (info.files_total > info.files.length) files.push(note(`The first ${info.files.length} are shown.`));
+      }
+      parts.push(section("Open files", files));
+      const mine = conns ? conns.ports.filter((r) => r.pid === p.pid) : [];
+      parts.push(section("Connections", !conns ? [note("The connections couldn't be read.")]
+        : !mine.length ? [note(conns.complete ? "No network connections." : "No network connections that SimpleAdmin can see.")]
+          : [h("ul", { class: "sa-pinfo-list sa-pinfo-conns" }, mine.map((r) => h("li", {}, [
+            h("span", { class: "sa-pinfo-fd lg-muted", text: protoText(r) }),
+            h("span", { class: "sa-pinfo-path", text: `${endpoint(r.local, r.local_port)}${r.remote ? ` → ${endpoint(r.remote, r.remote_port)}` : ""} · ${stateText(r.state)}` }),
+          ])))]));
+      more.replaceChildren(...parts);
+    }
   }
 
   // ---- starting -------------------------------------------------------------------------------

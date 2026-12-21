@@ -119,6 +119,8 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/files/text` `{path, text, expect}` | session + origin + header; `files` and `editor` on | `200 {mtime_ns, size}`; `409 changed`; `413 too_large` |
 | `GET /api/processes[?auto=1]` | session; `processes` on | `{me, elevated, total_mem, processes:[{pid, ppid, name, user, cpu_pct, mem, command, start, path, files_path}]}` (see "Processes"); `auto=1` is not activity |
 | `POST /api/processes/end` `{pid, start, force}` | session + origin + header; `processes` on | `204`; `400 protected`; `404 not_found`; `409 changed`; `403 not_elevated` / `permission_denied` |
+| `GET /api/processes/ports[?auto=1]` | session; `processes` on | `{ports:[{proto, family, local, local_port, remote, remote_port, state, pid, name, user}], complete}` (see "Ports and connections"); `auto=1` is not activity |
+| `GET /api/processes/info?pid=N&start=S` | session; `processes` on | `{pid, ppid, parent, children[], command, cwd, cwd_files_path, started, user, threads, files[], files_total, files_note}` (see "Process details"); `400 bad_request`; `404 not_found`; `409 changed` |
 | `POST /api/processes/start` `{command}` | session + origin + header; `processes` and `terminal` on | `201 {pid}`; `400 bad_command`; `404 not_found`; `403 permission_denied` |
 | `GET /api/services` | session; `services` on | `{supported, manager, elevated, services:[{id, name, description, state, detail, pid, boot, scope, needs_admin}]}` (see "Services") |
 | `GET /api/services/info?id=` | as above | `{id, name, path, program, pid, last_exit, boot, keepalive}`; `404 not_found` |
@@ -399,6 +401,45 @@ home folder as SimpleAdmin's account, in a new session, with no input and its ou
 
 `GET /api/processes?auto=1` is the page's own refresh: it doesn't count as activity for the idle
 timeout, so an open Processes page doesn't keep an idle server running.
+
+### Ports and connections
+
+`GET /api/processes/ports` lists the TCP and UDP sockets that have a port, listening ones first.
+Each row: `proto` (`tcp` or `udp`), `family` (4 or 6), `local` and `local_port` (`0.0.0.0` or `::`
+for every address), `remote` and `remote_port` (`null` when not connected), `state` (TCP:
+`listen`, `established`, `syn_sent`, `syn_recv`, `fin_wait1`, `fin_wait2`, `time_wait`, `close`,
+`close_wait`, `last_ack`, `closing`; UDP: `listen` when bound and not connected, else
+`established`), and the owning process's `pid`, `name` and `user`. A UDP socket bound to no port
+is left out.
+
+Linux reads `/proc/net/{tcp,tcp6,udp,udp6}` and finds each socket's process through
+`/proc/<pid>/fd`; `user` comes from the socket itself, so it is known even when the process isn't.
+macOS runs `lsof -nP -iTCP -iUDP -F pcLnPTt`. Without administrator rights another user's process's
+open files can't be read: on Linux its sockets have `pid` and `name` `null`, on macOS they aren't
+listed at all. `complete` is whether SimpleAdmin runs as administrator / root, so the page can say
+so. `auto=1` is the page's refresh and doesn't count as activity.
+
+### Process details
+
+`GET /api/processes/info?pid=N&start=S` gives one process's details. `start` is the token from the
+list: a PID that now belongs to another process gives `409 changed`, one that has ended `404
+not_found`, a `pid` that isn't a whole number or a missing `start` `400 bad_request`.
+
+- `ppid`, and `parent` `{pid, name}` (`null` when there is none or it can't be read), `children`
+  `[{pid, name}]` in PID order.
+- `command`: the full command line; `user`; `threads` (or `null`); `started`: when it started, in
+  seconds since 1970 (UTC).
+- `cwd`: its working folder, or `null` when it can't be read. `cwd_files_path`: that folder relative
+  to `FILE_ROOT` as Files names it, or `null` when outside `FILE_ROOT`, in another root (a Linux
+  container), or `FEATURES["files"]` is off.
+- `files`: its open file descriptors `[{fd, path}]` in number order, the first 200; `files_total`
+  how many there are. Sockets and pipes appear as the system names them (`socket:[123]`, an
+  address, `->0x…`). When they can't be read, `files` is `[]`, `files_total` and `cwd` are `null`,
+  and `files_note` says why ("Run as root to see this program's open files."); else `files_note`
+  is `null`.
+
+Linux reads `/proc/<pid>/{stat,status,cmdline,cwd,fd}`; macOS runs `ps` and `lsof -nP -p PID -F
+fn` (numbered descriptors only, like Linux).
 
 ## Services
 

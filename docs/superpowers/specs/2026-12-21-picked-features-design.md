@@ -138,6 +138,14 @@ F. Scheduled tasks, read-only (10).
   B2), user; filter box; "Listening only" checkbox on by default. When `complete` is false a note
   says "Run as root to see which program owns every port." Ending a process from here reuses the
   existing end confirmation.
+- Built as: UDP has no states, so a UDP socket bound to a port and not connected is `listen` (so
+  "Listening only" shows it) and a connected one `established`; a socket bound to no port (lsof's
+  `*:*`, port 0 in /proc) is left out. (my call) `complete` is simply "runs as root": on Linux
+  `user` still comes from /proc/net for an ownerless socket, on macOS other users' sockets are not
+  listed at all. (my call) TCP states use /proc's names in lower case (`fin_wait1`, `syn_recv`,
+  `close`); lsof's are mapped to them. (my call) The Ports view also loads the process list each
+  refresh, so a port's program opens its details and End has the start time; a port whose process
+  isn't in that list shows its name and PID without a link. (my call)
 
 ## B2. Process details and tree (item 22)
 
@@ -152,6 +160,17 @@ F. Scheduled tasks, read-only (10).
   Open files (first 200, with a count), Connections (rows of B1 for this PID).
 - Tree: a "Tree" checkbox above the list shows processes indented under their parent (sorting
   then applies among siblings). (my call: a toggle, not a separate view.)
+- Built as: `pid` in the query is digits, `start` required (`400 bad_request` otherwise), `404
+  not_found` / `409 changed` as for ending. `started` is seconds since 1970 (Linux: `btime` plus
+  the start ticks; macOS: `lstart`), shown in 24-hour local time. (my call) `files` holds
+  numbered descriptors only on both systems (macOS's `txt`/`mem` entries left out), as `{fd: n,
+  path}` in number order; when they can't be read `files` is `[]`, `files_total` and `cwd` are
+  `null`. (my call) An extra field `cwd_files_path` (the working folder relative to `FILE_ROOT`,
+  null outside it, in another root on Linux, or with Files off) drives the folder button; Go to
+  opens Files at the folder's parent with the folder marked, like Go to file. (my call) On macOS
+  SimpleAdmin's own `ps`/`lsof` runs are not listed as its children. (my call) Tree: a process
+  whose parent isn't shown (search, or not listed) starts its own tree; the indent stops growing
+  after 8 levels; the Tree box is not kept in the address. (my call)
 
 ## C1. File search (item 17)
 

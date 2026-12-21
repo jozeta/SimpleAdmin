@@ -52,7 +52,8 @@ FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard",
                  "/api/power": "power"}
 WS_PATHS = ("/ws/stats", "/ws/terminal", "/ws/logs")
 # ?auto=1 on these: a page refreshing itself, not activity
-AUTO_REFRESH_PATHS = ("/api/processes", "/api/updates", "/api/updates/job", "/api/security")
+AUTO_REFRESH_PATHS = ("/api/processes", "/api/processes/ports", "/api/updates",
+                      "/api/updates/job", "/api/security")
 # READ_ONLY: the only POSTs answered, an allow-list so that a route added later is refused. They
 # sign in or out, keep the server running, stop it, end sessions (all reduce access), or refresh
 # the package tools' lists (what reading the waiting updates needs).
@@ -797,6 +798,8 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", "/api/processes"): self._api_processes,
             ("POST", "/api/processes/end"): self._api_processes_end,
             ("POST", "/api/processes/start"): self._api_processes_start,
+            ("GET", "/api/processes/ports"): self._api_processes_ports,
+            ("GET", "/api/processes/info"): self._api_processes_info,
             ("GET", "/api/services"): self._api_services,
             ("GET", "/api/services/info"): self._api_services_info,
             ("POST", "/api/services/action"): self._api_services_action,
@@ -1110,6 +1113,20 @@ class Handler(BaseHTTPRequestHandler):
             files_on = self.server.settings.features.get("files", True)
             for row in result["processes"]:
                 row["files_path"] = self.server.files_path(row["path"]) if files_on else None
+            self._json(200, result)
+
+    def _api_processes_ports(self, token):
+        result = self._process_call(self.server.processes.ports)
+        if result is not _FAILED:
+            self._json(200, result)
+
+    def _api_processes_info(self, token):
+        q = self._query()
+        result = self._process_call(self.server.processes.info, q.get("pid"), q.get("start"))
+        if result is not _FAILED:
+            here = result.pop("cwd_here")
+            files_on = self.server.settings.features.get("files", True)
+            result["cwd_files_path"] = self.server.files_path(here) if files_on else None
             self._json(200, result)
 
     def _api_processes_end(self, token):
