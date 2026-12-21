@@ -48,23 +48,33 @@ function ctrlOf(data) {
 
 // A link printed in the terminal (OSC 8) can show one address and point to another: ask first,
 // showing where it really goes. Only web addresses open, in a new tab without an opener.
+// The address is parsed first: what the dialog shows is the parsed host (punycode for lookalike
+// letters) and the full address with hidden characters (bidi, zero-width) percent-encoded, never
+// the printed text; one with a user name or password (https://bank.example@evil.example) is refused.
 export function openLink(uri, trigger) {
-  if (!/^https?:\/\//i.test(uri)) return null;
+  let url;
+  try {
+    url = new URL(uri);
+  } catch {
+    return null;
+  }
+  if (!(url.protocol === "https:" || url.protocol === "http:") || url.username || url.password) return null;
   const id = `sa-tlink-${Date.now()}`;
   const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button" } });
   const go = h("button", { class: "lg-btn lg-btn-primary", text: "Open link", attrs: { type: "button" } });
   const dialog = h("dialog", { class: "lg-modal sa-term-link", attrs: { "aria-labelledby": id } }, [
     h("h2", { class: "lg-modal-title", text: "Open this link?", attrs: { id } }),
     h("div", { class: "lg-modal-body sa-modal-body" }, [
-      h("p", { class: "sa-modal-text", text: "A program in the terminal printed it. It goes to:" }),
-      h("p", { class: "sa-term-link-uri", text: uri }),
+      h("p", { class: "sa-modal-text", text: "A program in the terminal printed it. It goes to the site" }),
+      h("p", { class: "sa-term-link-host", text: url.host }),
+      h("p", { class: "sa-term-link-uri", text: url.href }),
     ]),
     h("div", { class: "lg-modal-actions" }, [cancel, go]),
   ]);
   const close = () => LadaGlass.overlay.close(dialog, "");
   cancel.addEventListener("click", close);
   go.addEventListener("click", () => {
-    window.open(uri, "_blank", "noopener,noreferrer");
+    window.open(url.href, "_blank", "noopener,noreferrer");
     close();
   });
   document.body.append(dialog);
@@ -231,7 +241,7 @@ export function createTerminal() {
       screenReaderMode: true,
       // Links printed in the terminal (OSC 8): only web addresses, after asking (openLink).
       linkHandler: {
-        activate: (_event, uri) => openLink(uri, host),
+        activate: (_event, uri) => openLink(uri, term.textarea),  // focus comes back to typing
         allowNonHttpProtocols: false,
       },
       theme: colours(view),

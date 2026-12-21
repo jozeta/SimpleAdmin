@@ -16,7 +16,7 @@ export default [
         Intl: "readonly", LadaGlass: "readonly", HTMLElement: "readonly", Event: "readonly", crypto: "readonly", CSS: "readonly",
         getComputedStyle: "readonly",
         navigator: "readonly",
-        ResizeObserver: "readonly",
+        ResizeObserver: "readonly", URL: "readonly",
       },
     },
     plugins: { "no-unsanitized": nounsanitized },

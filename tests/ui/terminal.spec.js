@@ -109,13 +109,45 @@ test("a link printed in the terminal asks first and shows where it really goes",
   }, uri);
   expect(await call("javascript:alert(1)")).toBe(false);  // never anything but a web address
   expect(await call("file:///etc/passwd")).toBe(false);
-  expect(await call("https://evil.example/login")).toBe(true);
+  expect(await call("https://bank.example@evil.example/")).toBe(false);  // a user name hides the host
+  expect(await call("not a url")).toBe(false);
+  // What the dialog shows is parsed: the real host, hidden characters encoded.
+  expect(await call("https://evil.example/\u202Egro.elpmaxe//:sptth")).toBe(true);
   const dialog = page.getByRole("dialog", { name: "Open this link?" });
-  await expect(dialog.locator(".sa-term-link-uri")).toHaveText("https://evil.example/login");
+  await expect(dialog.locator(".sa-term-link-host")).toHaveText("evil.example");
+  await expect(dialog.locator(".sa-term-link-uri")).toHaveText("https://evil.example/%E2%80%AEgro.elpmaxe//:sptth");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await call("https://xn--pypal-4ve.example/")).toBe(true);
+  await expect(dialog.locator(".sa-term-link-host")).toHaveText("xn--pypal-4ve.example");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  expect(await call("https://pаypal.example/")).toBe(true);  // a Cyrillic а: shown as punycode
+  await expect(dialog.locator(".sa-term-link-host")).toHaveText(/^xn--/);
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toHaveCount(0);
   expect(await page.evaluate(() => window.__opened.length)).toBe(0);
   await call("https://example.org/");
   await dialog.getByRole("button", { name: "Open link" }).click();
   expect(await page.evaluate(() => window.__opened)).toEqual([["https://example.org/", "_blank", "noopener,noreferrer"]]);
+});
+
+test("after a link's dialog, typing goes to the terminal again", async ({ page, server }) => {
+  await openTerminal(page, server);
+  await run(page, "printf '\\033]8;;https://example.org/\\033\\\\LINKTEXT\\033]8;;\\033\\\\\\n'");
+  const link = screen(page).getByText("LINKTEXT", { exact: true });
+  await expect(link).toBeVisible();
+  // xterm finds links under the real pointer (its screen layer covers the text).
+  const box = await link.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 4 });
+  await page.waitForTimeout(300);
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  const dialog = page.getByRole("dialog", { name: "Open this link?" });
+  await expect(dialog.locator(".sa-term-link-host")).toHaveText("example.org");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+  await page.keyboard.type("echo F$((3+4))F");
+  await page.keyboard.press("Enter");
+  await expect(screen(page)).toContainText("F7F");
 });

@@ -546,6 +546,7 @@ body { min-height: 100dvh; }
 .sa-term-link-uri { margin: 0; padding: var(--lg-space-s) var(--lg-space-m); font-family: var(--lg-mono); font-size: var(--lg-fs-mono);
                     overflow-wrap: anywhere; border: 1px solid var(--lg-line); border-radius: var(--lg-radius-small); background: var(--lg-field); }
 .sa-term-link .lg-btn { min-height: var(--lg-touch); }
+.sa-term-link-host { margin: 0; font-size: var(--lg-fs-title); font-weight: 600; overflow-wrap: anywhere; }
 .sa-term-status[data-state="ended"], .sa-term-status[data-state="lost"], .sa-term-status[data-state="failed"] { color: var(--lg-text); font-weight: 600; }
 .sa-term-frame { padding: var(--lg-space-s); background: var(--sa-term-bg); overflow: hidden; }
 .sa-term-host { height: clamp(18rem, calc(100dvh - 13rem), 200rem); min-width: 0; }
