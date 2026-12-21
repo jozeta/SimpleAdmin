@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import select
 import signal
 import socket
 import ssl
@@ -47,7 +48,12 @@ BAD_HOST_TEXT = ("This address isn't allowed. Open one of the addresses SimpleAd
 
 # Paths that belong to one FEATURES switch; the rest are always on.
 FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard",
-                 "/api/security": "security"}
+                 "/api/security": "security", "/ws/terminal": "terminal"}
+WS_PATHS = ("/ws/stats", "/ws/terminal")
+TERMINAL_SEND_TIMEOUT_S = 30.0  # a slow phone link may take a while to take a burst of output
+TERMINAL_GRACE_S = 2.0          # SIGHUP, then SIGKILL after this long
+TERMINAL_CUT_S = 1.0            # logout or stop: a terminal socket still open after this is cut
+TERMINAL_FRAMES_PER_TURN = 64   # frames read before the session and stop checks run again
 
 _USERS_ACTION_RE = re.compile(
     r"^/api/users/([a-z_][a-z0-9_-]{0,31})/(groups|password|lock|delete)$")
@@ -589,7 +595,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _route(self, method):
         path = self._path()
-        if method == "GET" and not path.startswith("/api/") and path != "/ws/stats":
+        if method == "GET" and not path.startswith("/api/") and path not in WS_PATHS:
             asset = ASSETS.get(path)
             if asset is None:
                 self._respond(404, b"404 Not Found\n", "text/plain; charset=utf-8")
@@ -621,6 +627,7 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/api/keepalive"): self._api_keepalive,
             ("POST", "/api/stop"): self._api_stop,
             ("GET", "/ws/stats"): self._ws_stats,
+            ("GET", "/ws/terminal"): self._ws_terminal,
         }
         action = users_action(path)
         if path == "/api/users":
@@ -637,7 +644,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._respond(404, b"404 Not Found\n", "text/plain; charset=utf-8")
             return
-        if path in ("/api/session", "/api/login", "/ws/stats"):
+        if path in ("/api/session", "/api/login") or path in WS_PATHS:
             handler()
             return
         token = self._session()
@@ -713,6 +720,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_logout(self, token):
         self.server.sessions.drop(token)
+        self.server.cut_terminals(token)
         self._respond(204, headers=[self._cookie("", max_age=0)])
 
     def _api_system(self, token):
@@ -978,16 +986,17 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- WebSocket
 
-    def _ws_stats(self):
+    def _ws_checks(self):
+        """The session token if this upgrade request passes the checks, else None (answered)."""
         token = self._session()
         if token is None:
             self._error(401, "not_logged_in", "Log in first.")
-            return
+            return None
         if not self._origin_ok():
             self._error(403, "bad_origin", "The request did not come from this page.")
-            return
+            return None
         if not self._feature_on(self._path()):
-            return
+            return None
         key = self.headers.get("Sec-WebSocket-Key", "")
         upgrade = self.headers.get("Upgrade", "").lower() == "websocket"
         connection = "upgrade" in self.headers.get("Connection", "").lower()
@@ -998,21 +1007,35 @@ class Handler(BaseHTTPRequestHandler):
         version_ok = self.headers.get("Sec-WebSocket-Version") == "13"
         if not (upgrade and connection and key_ok and version_ok):
             self._error(400, "bad_request", "Expected a WebSocket upgrade.")
-            return
+            return None
+        return token
+
+    def _ws_accept(self):
         self.close_connection = True
+        key = self.headers.get("Sec-WebSocket-Key", "")
         self._respond(101, headers=[("Upgrade", "websocket"), ("Connection", "Upgrade"),
                                     ("Sec-WebSocket-Accept", ws_accept_key(key))])
+
+    def _ws_run(self, loop, *args):
+        """Run a WebSocket loop, counted so that stopping waits for it to close."""
         with self.server.ws_tracker:
             self.server.ws_count += 1
         try:
-            self._ws_loop(self.connection, token)
+            loop(*args)
         finally:
             with self.server.ws_tracker:
                 self.server.ws_count -= 1
                 self.server.ws_tracker.notify_all()
 
-    def _ws_send(self, sock, payload, opcode):
-        sock.settimeout(WS_SEND_TIMEOUT_S)
+    def _ws_stats(self):
+        token = self._ws_checks()
+        if token is None:
+            return
+        self._ws_accept()
+        self._ws_run(self._ws_loop, self.connection, token)
+
+    def _ws_send(self, sock, payload, opcode, timeout=WS_SEND_TIMEOUT_S):
+        sock.settimeout(timeout)
         sock.sendall(encode_frame(payload, opcode))
 
     def _ws_close(self, sock, code):
@@ -1053,6 +1076,138 @@ class Handler(BaseHTTPRequestHandler):
             if opcode == WS_PING:
                 self._ws_send(sock, payload, WS_PONG)
             # Pongs and data frames from the client are ignored in this version.
+
+    def _ws_terminal(self):
+        token = self._ws_checks()
+        if token is None:
+            return
+        try:
+            cols, rows = terminal_size(self._query())
+            shell = terminal_shell(self.server.settings.shell)
+        except TerminalError as exc:
+            self._error(exc.status, exc.code, exc.message)
+            return
+        if not self.server.terminal_slot(+1):
+            self._error(503, "busy", "%d terminals are open already: close one first."
+                        % TERMINAL_MAX)
+            return
+        client = _printable(self._client_ip())
+        try:
+            home = os.path.expanduser("~")
+            try:
+                session = PtySession(shell, cols, rows, home, terminal_env(os.environ, home))
+            except OSError as exc:
+                self._error(500, "no_shell", "The shell couldn't be started: %s"
+                            % _printable(exc.strerror or exc))
+                return
+            self._ws_accept()
+            say("Terminal opened (from %s)" % client)
+            # The shell is ended inside the counted part, so that stopping waits for it.
+            self._ws_run(self._terminal_session, self.connection, token, session, client)
+        finally:
+            self.server.terminal_slot(-1)
+
+    def _terminal_session(self, sock, token, session, client):
+        self.server.terminal_register(token, sock)
+        try:
+            self._terminal_loop(sock, token, session)
+        finally:
+            self.server.terminal_unregister(token, sock)
+            session.close(grace=TERMINAL_GRACE_S)
+            say("Terminal closed (from %s)" % client)
+
+    def _terminal_loop(self, sock, token, session):
+        """Shell output -> binary frames; binary frames -> shell input (activity); text frames
+        -> control. Ends when the shell exits, the page goes, the session ends or the server
+        stops."""
+        reader = SocketReader(sock)
+        last_data = None  # opcode of the last data frame, for continuation frames
+        backlog = False   # frames already received but not read yet (the per-turn limit)
+        while True:
+            if self.server.stopping.is_set():
+                self._ws_close(sock, 1001)
+                return
+            if not self.server.sessions.valid(token):
+                self._ws_close(sock, 1008)
+                return
+            waiting = [session.fd] if session.pending else []
+            try:
+                readable, writable, _ = select.select([sock, session.fd], waiting, [],
+                                                      0 if backlog else WS_POLL_S)
+            except (OSError, ValueError):
+                return
+            if backlog and sock not in readable:
+                # Read already: in SocketReader's buffer or TLS's, which select can't see.
+                readable.append(sock)
+            if writable:
+                session.flush()
+            if session.fd in readable:
+                data = session.read()
+                if data is None:
+                    self._terminal_exit(sock, session)
+                    return
+                if data:
+                    self._ws_send(sock, data, WS_BINARY, TERMINAL_SEND_TIMEOUT_S)
+            elif session.poll() is not None and not readable:
+                self._terminal_exit(sock, session)
+                return
+            if sock not in readable:
+                continue
+            # Every frame that has arrived (TLS may hold several already decrypted), up to a
+            # limit, so a client that never pauses can't keep the checks above from running.
+            sock.settimeout(0.02)
+            backlog = False
+            for _ in range(TERMINAL_FRAMES_PER_TURN):
+                try:
+                    opcode, payload = read_frame(reader)
+                except socket.timeout:
+                    reader.rewind()
+                    break
+                except WebSocketError as exc:
+                    self._ws_close(sock, exc.code)
+                    return
+                except (ConnectionError, OSError):
+                    return
+                reader.commit()
+                if opcode == 0x0:
+                    opcode = last_data
+                if opcode == WS_BINARY:
+                    last_data = WS_BINARY
+                    # Typing is activity; output never is, nor the page terminal's own answers
+                    # to queries in the output (they would let printed text keep the server up).
+                    if not is_terminal_report(payload):
+                        self.server.idle.touch()
+                    try:
+                        session.write(payload)
+                    except OverflowError:
+                        self._ws_close(sock, 1009)
+                        return
+                elif opcode == WS_TEXT:
+                    last_data = WS_TEXT
+                    try:
+                        msg = parse_control(payload.decode("utf-8"))
+                    except ValueError:  # includes bad UTF-8 and bad JSON
+                        self._ws_close(sock, 1003)
+                        return
+                    if msg is not None:
+                        session.resize(msg["cols"], msg["rows"])
+                elif opcode == WS_CLOSE:
+                    self._ws_close(sock, 1000)
+                    return
+                elif opcode == WS_PING:
+                    self._ws_send(sock, payload, WS_PONG)
+            else:
+                backlog = True  # the limit, not a pause: the rest is read on the next turn
+
+    def _terminal_exit(self, sock, session):
+        """The shell has ended: say how, then close normally."""
+        code = session.close(grace=TERMINAL_GRACE_S)
+        try:
+            self._ws_send(sock, json.dumps({"type": "exit", "code": code}).encode("utf-8"),
+                          WS_TEXT)
+        except OSError:
+            return
+        self._ws_close(sock, 1000)
 
 
 def _is_unspecified(bind):
@@ -1098,6 +1253,8 @@ class Server(ThreadingHTTPServer):
         self.stop_requested = threading.Event()
         self.ws_tracker = threading.Condition()
         self.ws_count = 0
+        self._terminals = 0
+        self._terminal_socks = {}  # session token -> its open terminal sockets
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self._local = threading.local()
         self._sampler = StatsSampler()
@@ -1224,6 +1381,47 @@ class Server(ThreadingHTTPServer):
             return
         say("Warning: connection error: %s: %s" % (type(exc).__name__, _printable(exc)))
 
+    def terminal_slot(self, change):
+        """Take (+1) or give back (-1) one of the TERMINAL_MAX places; False when none is free."""
+        with self.ws_tracker:
+            if change > 0 and self._terminals >= TERMINAL_MAX:
+                return False
+            self._terminals += change
+            return True
+
+    def terminal_register(self, token, sock):
+        with self.ws_tracker:
+            self._terminal_socks.setdefault(token, set()).add(sock)
+
+    def terminal_unregister(self, token, sock):
+        with self.ws_tracker:
+            socks = self._terminal_socks.get(token, set())
+            socks.discard(sock)
+            if not socks:
+                self._terminal_socks.pop(token, None)
+
+    def cut_terminals(self, token=None, after=TERMINAL_CUT_S):
+        """Logout (one session's) or stop (all): a terminal normally notices within a quarter of
+        a second and closes with its code; one stuck sending to a slow client is cut after
+        `after` seconds, which ends its loop and its shell."""
+        def cut():
+            with self.ws_tracker:
+                if token is None:
+                    socks = [s for group in self._terminal_socks.values() for s in group]
+                else:
+                    socks = list(self._terminal_socks.get(token, ()))
+            for sock in socks:
+                try:
+                    # The TCP socket only: SSLSocket.shutdown would drop its TLS state while the
+                    # handler thread may still be sending, and the next piece would go out
+                    # unencrypted. A plain shutdown makes that send fail instead.
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        timer = threading.Timer(after, cut)
+        timer.daemon = True
+        timer.start()
+
     def wait_for_websockets(self, timeout):
         deadline = time.monotonic() + timeout
         with self.ws_tracker:
@@ -1344,8 +1542,10 @@ def main(argv):
             if idle.expired():
                 break
         server.stopping.set()
+        server.cut_terminals()
         server.shutdown()
-        server.wait_for_websockets(1.0)
+        # Long enough for a terminal's shell to get its SIGKILL if it ignores the hang-up.
+        server.wait_for_websockets(TERMINAL_CUT_S + TERMINAL_GRACE_S + 1.0)
         server.sessions.clear()
         server.server_close()
         say("SimpleAdmin stopped.")

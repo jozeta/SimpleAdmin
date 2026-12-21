@@ -209,13 +209,20 @@ class Client:
 class WebSocket:
     """Minimal test-only client: masked text frames, close, ping replies."""
 
-    def __init__(self, running: Running, path: str, *, origin="default", cookies=None):
+    def __init__(self, running: Running, path: str, *, origin="default", cookies=None,
+                 rcvbuf=None):
         self.status = None
         self.headers = []
         self.close_code = None
         if origin == "default":
             origin = running.base_url
-        raw = socket.create_connection((running.host, running.port), timeout=10)
+        if rcvbuf:  # a small window, to play a slow client whose server-side sends block
+            raw = socket.socket(socket.AF_INET6 if ":" in running.host else socket.AF_INET)
+            raw.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+            raw.settimeout(10)
+            raw.connect((running.host, running.port))
+        else:
+            raw = socket.create_connection((running.host, running.port), timeout=10)
         sock = raw
         try:
             if running.scheme == "https":
@@ -288,6 +295,40 @@ class WebSocket:
 
     def send_text(self, text: str):
         self._send_frame(0x1, text.encode("utf-8"))
+
+    def send_binary(self, data: bytes):
+        self._send_frame(0x2, data)
+
+    def recv_message(self, timeout=5.0):
+        """Next data message as ("text", str) or ("binary", bytes); errors as recv_text."""
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"no websocket message within {timeout:.1f} s")
+            self.sock.settimeout(remaining)
+            try:
+                b1, b2 = self._read(2)
+                length = b2 & 0x7F
+                if length == 126:
+                    length = struct.unpack(">H", self._read(2))[0]
+                elif length == 127:
+                    length = struct.unpack(">Q", self._read(8))[0]
+                payload = self._read(length)
+            except socket.timeout:
+                raise TimeoutError(f"no websocket message within {timeout:.1f} s") from None
+            opcode = b1 & 0x0F
+            if opcode == 0x1:
+                return "text", payload.decode("utf-8")
+            if opcode == 0x2:
+                return "binary", payload
+            if opcode == 0x8:
+                self.closed = True
+                if len(payload) >= 2:
+                    self.close_code = struct.unpack(">H", payload[:2])[0]
+                raise ConnectionError("websocket closed by server")
+            if opcode == 0x9:
+                self._send_frame(0xA, payload)
 
     def recv_text(self, timeout=5.0):
         """Next text message; raises TimeoutError if none arrives, ConnectionError on close."""
@@ -388,8 +429,10 @@ class Running:
     def client(self) -> Client:
         return Client(self)
 
-    def ws(self, path, *, client: Client | None = None, origin="default") -> WebSocket:
-        return WebSocket(self, path, origin=origin, cookies=client.cookies if client else None)
+    def ws(self, path, *, client: Client | None = None, origin="default",
+           rcvbuf=None) -> WebSocket:
+        return WebSocket(self, path, origin=origin, cookies=client.cookies if client else None,
+                         rcvbuf=rcvbuf)
 
     def wait_exit(self, timeout):
         """Return the exit code, or None if the process is still running after ``timeout`` s."""

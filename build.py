@@ -23,7 +23,7 @@ CONTENT_TYPES = {
     ".woff2": "font/woff2",
 }
 # Vendored files that are documentation, not served assets.
-NOT_SERVED = {"VERSION", "CHANGELOG.md"}
+NOT_SERVED = {"VERSION", "CHANGELOG.md", "LICENSE", "PATCHES.md"}
 CHUNK = 76
 
 
