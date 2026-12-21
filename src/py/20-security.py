@@ -120,48 +120,136 @@ class LoginLimiter:
             return entry[0] if entry else 0
 
 
-class Sessions:
-    """In-memory session tokens, each with the time of its last activity. One left without
-    activity for timeout_s ends (SESSION_TIMEOUT_MINUTES; 0 = never)."""
+def _utc_iso(seconds):
+    """A wall-clock time as ISO 8601 UTC with a Z, to the second."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
 
-    def __init__(self, now=time.monotonic, timeout_s=0):
+
+# User-Agent tokens, most specific first: Edge and Opera also say Chrome, Chrome also says Safari.
+_BROWSERS = (("Edg/", "Edge"), ("EdgA/", "Edge"), ("EdgiOS/", "Edge"), ("OPR/", "Opera"),
+             ("Firefox/", "Firefox"), ("FxiOS/", "Firefox"), ("CriOS/", "Chrome"),
+             ("HeadlessChrome/", "Chrome"), ("Chromium/", "Chrome"), ("Chrome/", "Chrome"),
+             ("Safari/", "Safari"))
+_SYSTEMS = (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("CrOS", "ChromeOS"),
+            ("Windows", "Windows"), ("Macintosh", "macOS"), ("Linux", "Linux"))
+
+
+def browser_label(user_agent):
+    """A short browser and system name from a User-Agent ("Safari on iPhone"). Only fixed names
+    come out: the header is untrusted and can be long."""
+    ua = user_agent[:1024] if isinstance(user_agent, str) else ""
+    browser = next((name for token, name in _BROWSERS if token in ua), "Unknown browser")
+    system = next((name for token, name in _SYSTEMS if token in ua), None)
+    return "%s on %s" % (browser, system) if system else browser
+
+
+class _Session:
+    __slots__ = ("id", "ip", "browser", "since", "last", "last_wall")
+
+    def __init__(self, ip, browser, mono, wall):
+        self.id = secrets.token_urlsafe(9)  # shown to every signed-in browser: never the token
+        self.ip = ip
+        self.browser = browser
+        self.since = wall
+        self.last = mono
+        self.last_wall = wall
+
+
+class Sessions:
+    """In-memory session tokens, each with an id that can be shown (never the token), the client's
+    address and browser, and the time of its last activity. One left without activity for
+    timeout_s ends (SESSION_TIMEOUT_MINUTES; 0 = never)."""
+
+    def __init__(self, now=time.monotonic, timeout_s=0, wall=time.time):
         self._now = now
+        self._wall = wall
         self._timeout = timeout_s
         self._lock = threading.Lock()
-        self._tokens = {}
+        self._tokens = {}  # token -> _Session
 
-    def create(self):
+    def create(self, ip="", browser="Unknown browser"):
         token = secrets.token_urlsafe(32)
         with self._lock:
-            self._tokens[token] = self._now()
+            self._tokens[token] = _Session(ip, browser, self._now(), self._wall())
         return token
+
+    def _expired(self, session, now):
+        return bool(self._timeout) and now - session.last > self._timeout
+
+    def _live(self, token):
+        """The session of this token, or None; an expired one is dropped. Hold the lock."""
+        session = self._tokens.get(token)
+        if session is None:
+            return None
+        if self._expired(session, self._now()):
+            del self._tokens[token]
+            return None
+        return session
 
     def valid(self, token):
         with self._lock:
-            last = self._tokens.get(token)
-            if last is None:
-                return False
-            if self._timeout and self._now() - last > self._timeout:
-                del self._tokens[token]
-                return False
-            return True
+            return self._live(token) is not None
 
     def remaining(self, token):
         """Seconds this session has left without activity; None when sessions don't time out."""
         if not self._timeout:
             return None
         with self._lock:
-            last = self._tokens.get(token)
-            if last is None:
+            session = self._tokens.get(token)
+            if session is None:
                 return 0.0
-            return max(0.0, self._timeout - (self._now() - last))
+            return max(0.0, self._timeout - (self._now() - session.last))
 
     def touch(self, token):
         """Activity on this session; an ended one stays ended."""
         with self._lock:
-            if token in self._tokens and not (
-                    self._timeout and self._now() - self._tokens[token] > self._timeout):
-                self._tokens[token] = self._now()
+            session = self._live(token)
+            if session is not None:
+                session.last = self._now()
+                session.last_wall = self._wall()
+
+    def describe(self, token):
+        """{"id", "ip", "browser"} of this session, or None."""
+        with self._lock:
+            session = self._live(token)
+            if session is None:
+                return None
+            return {"id": session.id, "ip": session.ip, "browser": session.browser}
+
+    def listing(self, current=None):
+        """Every live session, newest activity first, the one of `current` marked."""
+        with self._lock:
+            now = self._now()
+            for token in [t for t, s in self._tokens.items() if self._expired(s, now)]:
+                del self._tokens[token]
+            rows = sorted(self._tokens.items(), key=lambda item: item[1].last, reverse=True)
+            return [{"id": s.id, "ip": s.ip, "browser": s.browser, "since": _utc_iso(s.since),
+                     "last_active": _utc_iso(s.last_wall), "current": token == current}
+                    for token, s in rows]
+
+    def end(self, session_id):
+        """End the session with this id; its token, or None if there is no such session."""
+        with self._lock:
+            for token, session in list(self._tokens.items()):
+                if hmac.compare_digest(session.id, str(session_id)):
+                    del self._tokens[token]
+                    return token
+        return None
+
+    def end_others(self, token):
+        """End every session but this token's; the tokens ended."""
+        with self._lock:
+            ended = [t for t in self._tokens if t != token]
+            for t in ended:
+                del self._tokens[t]
+        return ended
+
+    def end_all(self):
+        """End every session; the tokens ended."""
+        with self._lock:
+            ended = list(self._tokens)
+            self._tokens.clear()
+        return ended
 
     def drop(self, token):
         with self._lock:

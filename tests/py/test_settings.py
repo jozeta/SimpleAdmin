@@ -295,3 +295,25 @@ class LogFileFifoTests(unittest.TestCase):
             sa.set_log_file(None)
             self.assertTrue(finished, "say() blocked on a FIFO")
             self.assertIn("can't be written", out.getvalue())
+
+
+class ReadOnlySettingTests(unittest.TestCase):
+    def test_default_is_off(self):
+        self.assertIs(sa.load_settings(base()).read_only, False)
+
+    def test_true(self):
+        self.assertIs(sa.load_settings(base(READ_ONLY=True)).read_only, True)
+
+    def test_only_true_or_false(self):
+        for bad in (1, "yes", None):
+            with self.assertRaises(sa.SettingsError, msg=bad) as cm:
+                sa.load_settings(base(READ_ONLY=bad))
+            self.assertIn("READ_ONLY", str(cm.exception))
+
+    def test_in_the_python_block_under_signing_in(self):
+        from pathlib import Path
+        py = (Path(__file__).resolve().parents[2] / "src/templates/head.py").read_text()
+        self.assertIn("\nREAD_ONLY = False\n", py)
+        signing = py.index("# ---- Signing in ----")
+        network = py.index("# ---- Network ----")
+        self.assertTrue(signing < py.index("\nREAD_ONLY = False\n") < network)

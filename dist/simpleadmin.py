@@ -17,6 +17,8 @@ SESSION_TIMEOUT_MINUTES = 30
 # Stop the whole server after this many minutes with no activity from anyone. 0 = never.
 # Two minutes before, the page shows a countdown with "Keep running".
 IDLE_TIMEOUT_MINUTES = 30
+# True = every section can be viewed, nothing can be changed, and the terminal is off.
+READ_ONLY = False
 
 # ---- Network ----
 # Port to listen on.
@@ -18439,6 +18441,7 @@ class Settings:
     processes_refresh_s: float = 3.0
     max_terminals: int = 8
     log_file: Optional[Path] = None
+    read_only: bool = False
 
 
 _LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
@@ -18540,6 +18543,7 @@ def load_settings(ns):
     terminals = _optional(ns, "MAX_TERMINALS", 8, (int,), "a whole number from 1 to 64",
                           low=1, high=64)
     log_file = _optional(ns, "LOG_FILE", "", (str,), "text (a file path, or empty)")
+    read_only = _optional(ns, "READ_ONLY", False, (bool,), "True or False")
 
     return Settings(
         password=password, port=port, bind=bind, https=https,
@@ -18551,6 +18555,7 @@ def load_settings(ns):
         session_timeout_s=float(session) * 60, dashboard_refresh_s=float(dash),
         processes_refresh_s=float(procs), max_terminals=terminals,
         log_file=Path(log_file).expanduser() if log_file else None,
+        read_only=read_only,
     )
 
 # Security core: network allow-list, password check, login back-off, sessions.
@@ -18675,48 +18680,136 @@ class LoginLimiter:
             return entry[0] if entry else 0
 
 
-class Sessions:
-    """In-memory session tokens, each with the time of its last activity. One left without
-    activity for timeout_s ends (SESSION_TIMEOUT_MINUTES; 0 = never)."""
+def _utc_iso(seconds):
+    """A wall-clock time as ISO 8601 UTC with a Z, to the second."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
 
-    def __init__(self, now=time.monotonic, timeout_s=0):
+
+# User-Agent tokens, most specific first: Edge and Opera also say Chrome, Chrome also says Safari.
+_BROWSERS = (("Edg/", "Edge"), ("EdgA/", "Edge"), ("EdgiOS/", "Edge"), ("OPR/", "Opera"),
+             ("Firefox/", "Firefox"), ("FxiOS/", "Firefox"), ("CriOS/", "Chrome"),
+             ("HeadlessChrome/", "Chrome"), ("Chromium/", "Chrome"), ("Chrome/", "Chrome"),
+             ("Safari/", "Safari"))
+_SYSTEMS = (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("CrOS", "ChromeOS"),
+            ("Windows", "Windows"), ("Macintosh", "macOS"), ("Linux", "Linux"))
+
+
+def browser_label(user_agent):
+    """A short browser and system name from a User-Agent ("Safari on iPhone"). Only fixed names
+    come out: the header is untrusted and can be long."""
+    ua = user_agent[:1024] if isinstance(user_agent, str) else ""
+    browser = next((name for token, name in _BROWSERS if token in ua), "Unknown browser")
+    system = next((name for token, name in _SYSTEMS if token in ua), None)
+    return "%s on %s" % (browser, system) if system else browser
+
+
+class _Session:
+    __slots__ = ("id", "ip", "browser", "since", "last", "last_wall")
+
+    def __init__(self, ip, browser, mono, wall):
+        self.id = secrets.token_urlsafe(9)  # shown to every signed-in browser: never the token
+        self.ip = ip
+        self.browser = browser
+        self.since = wall
+        self.last = mono
+        self.last_wall = wall
+
+
+class Sessions:
+    """In-memory session tokens, each with an id that can be shown (never the token), the client's
+    address and browser, and the time of its last activity. One left without activity for
+    timeout_s ends (SESSION_TIMEOUT_MINUTES; 0 = never)."""
+
+    def __init__(self, now=time.monotonic, timeout_s=0, wall=time.time):
         self._now = now
+        self._wall = wall
         self._timeout = timeout_s
         self._lock = threading.Lock()
-        self._tokens = {}
+        self._tokens = {}  # token -> _Session
 
-    def create(self):
+    def create(self, ip="", browser="Unknown browser"):
         token = secrets.token_urlsafe(32)
         with self._lock:
-            self._tokens[token] = self._now()
+            self._tokens[token] = _Session(ip, browser, self._now(), self._wall())
         return token
+
+    def _expired(self, session, now):
+        return bool(self._timeout) and now - session.last > self._timeout
+
+    def _live(self, token):
+        """The session of this token, or None; an expired one is dropped. Hold the lock."""
+        session = self._tokens.get(token)
+        if session is None:
+            return None
+        if self._expired(session, self._now()):
+            del self._tokens[token]
+            return None
+        return session
 
     def valid(self, token):
         with self._lock:
-            last = self._tokens.get(token)
-            if last is None:
-                return False
-            if self._timeout and self._now() - last > self._timeout:
-                del self._tokens[token]
-                return False
-            return True
+            return self._live(token) is not None
 
     def remaining(self, token):
         """Seconds this session has left without activity; None when sessions don't time out."""
         if not self._timeout:
             return None
         with self._lock:
-            last = self._tokens.get(token)
-            if last is None:
+            session = self._tokens.get(token)
+            if session is None:
                 return 0.0
-            return max(0.0, self._timeout - (self._now() - last))
+            return max(0.0, self._timeout - (self._now() - session.last))
 
     def touch(self, token):
         """Activity on this session; an ended one stays ended."""
         with self._lock:
-            if token in self._tokens and not (
-                    self._timeout and self._now() - self._tokens[token] > self._timeout):
-                self._tokens[token] = self._now()
+            session = self._live(token)
+            if session is not None:
+                session.last = self._now()
+                session.last_wall = self._wall()
+
+    def describe(self, token):
+        """{"id", "ip", "browser"} of this session, or None."""
+        with self._lock:
+            session = self._live(token)
+            if session is None:
+                return None
+            return {"id": session.id, "ip": session.ip, "browser": session.browser}
+
+    def listing(self, current=None):
+        """Every live session, newest activity first, the one of `current` marked."""
+        with self._lock:
+            now = self._now()
+            for token in [t for t, s in self._tokens.items() if self._expired(s, now)]:
+                del self._tokens[token]
+            rows = sorted(self._tokens.items(), key=lambda item: item[1].last, reverse=True)
+            return [{"id": s.id, "ip": s.ip, "browser": s.browser, "since": _utc_iso(s.since),
+                     "last_active": _utc_iso(s.last_wall), "current": token == current}
+                    for token, s in rows]
+
+    def end(self, session_id):
+        """End the session with this id; its token, or None if there is no such session."""
+        with self._lock:
+            for token, session in list(self._tokens.items()):
+                if hmac.compare_digest(session.id, str(session_id)):
+                    del self._tokens[token]
+                    return token
+        return None
+
+    def end_others(self, token):
+        """End every session but this token's; the tokens ended."""
+        with self._lock:
+            ended = [t for t in self._tokens if t != token]
+            for t in ended:
+                del self._tokens[t]
+        return ended
+
+    def end_all(self):
+        """End every session; the tokens ended."""
+        with self._lock:
+            ended = list(self._tokens)
+            self._tokens.clear()
+        return ended
 
     def drop(self, token):
         with self._lock:
@@ -26262,13 +26355,21 @@ FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard",
 WS_PATHS = ("/ws/stats", "/ws/terminal", "/ws/logs")
 # ?auto=1 on these: a page refreshing itself, not activity
 AUTO_REFRESH_PATHS = ("/api/processes", "/api/updates", "/api/updates/job", "/api/security")
+# READ_ONLY: the only POSTs answered, an allow-list so that a route added later is refused. They
+# sign in or out, keep the server running, stop it, end sessions (all reduce access), or refresh
+# the package tools' lists (what reading the waiting updates needs).
+READ_ONLY_POSTS = ("/api/login", "/api/logout", "/api/keepalive", "/api/stop",
+                   "/api/sessions/end", "/api/updates/check")
+READ_ONLY_WS = ("/ws/stats", "/ws/logs")  # the terminal is off
+READ_ONLY_TEXT = "SimpleAdmin runs in read-only mode (READ_ONLY in its settings)."
 TERMINAL_SEND_TIMEOUT_S = 30.0  # a slow phone link may take a while to take a burst of output
 TERMINAL_GRACE_S = 2.0          # SIGHUP, then SIGKILL after this long
 TERMINAL_CUT_S = 1.0            # logout or stop: a terminal socket still open after this is cut
 TERMINAL_FRAMES_PER_TURN = 64   # frames read before the session and stop checks run again
 
+USERS_ACTIONS = ("groups", "password", "lock", "delete")
 _USERS_ACTION_RE = re.compile(
-    r"^/api/users/([a-z_][a-z0-9_-]{0,31})/(groups|password|lock|delete)$")
+    r"^/api/users/([a-z_][a-z0-9_-]{0,31})/(%s)$" % "|".join(USERS_ACTIONS))
 USERS_NOT_ELEVATED_TEXT = "Run SimpleAdmin as administrator / root to manage users."
 USERS_NEEDS_HTTPS_TEXT = "Passwords can only be sent over HTTPS."
 USERS_NOT_SUPPORTED_TEXT = "Managing users is not supported on this system."
@@ -26941,6 +27042,41 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._respond(200, asset[1], asset[0])
             return
+        routes = self._routes(path)
+        handler = routes.get((method, path))
+        if handler is None:
+            if any(p == path for _, p in routes):
+                self._error(405, "method_not_allowed", "This method is not allowed here.")
+            elif path.startswith("/api/"):
+                self._error(404, "not_found", "There is no such API endpoint.")
+            else:
+                self._respond(404, b"404 Not Found\n", "text/plain; charset=utf-8")
+            return
+        if path in ("/api/session", "/api/login") or path in WS_PATHS:
+            handler()
+            return
+        token = self._session()
+        if token is None:
+            self._error(401, "not_logged_in", "Log in first.")
+            return
+        if method == "POST" and not self._post_checks_ok():
+            self._error(403, "bad_origin", "The request did not come from this page.")
+            return
+        if method == "POST" and self.server.settings.read_only and path not in READ_ONLY_POSTS:
+            self._error(403, "read_only_mode", READ_ONLY_TEXT)
+            return
+        if not self._feature_on(path):
+            return
+        if feature_for(path) == "users" and not self._users_gate(method, path):
+            return
+        # Only requests that pass every check count as activity, and not a page's own refresh
+        # (auto=1 on these): an open page must not keep an idle server running.
+        if not (path in AUTO_REFRESH_PATHS and self._query().get("auto") == "1"):
+            self._activity()
+        handler(token)
+
+    def _routes(self, path):
+        """The route table, (method, path) -> handler, with the users routes for this path."""
         routes = {
             ("GET", "/api/session"): self._api_session,
             ("POST", "/api/login"): self._api_login,
@@ -26977,6 +27113,8 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", "/api/logs/files"): self._api_logs_files,
             ("POST", "/api/keepalive"): self._api_keepalive,
             ("POST", "/api/stop"): self._api_stop,
+            ("GET", "/api/sessions"): self._api_sessions,
+            ("POST", "/api/sessions/end"): self._api_sessions_end,
             ("GET", "/ws/stats"): self._ws_stats,
             ("GET", "/ws/terminal"): self._ws_terminal,
             ("GET", "/ws/logs"): self._ws_logs,
@@ -26987,34 +27125,7 @@ class Handler(BaseHTTPRequestHandler):
             routes[("POST", path)] = self._api_users_create
         elif action is not None:
             routes[("POST", path)] = self._api_users_action
-        handler = routes.get((method, path))
-        if handler is None:
-            if any(p == path for _, p in routes):
-                self._error(405, "method_not_allowed", "This method is not allowed here.")
-            elif path.startswith("/api/"):
-                self._error(404, "not_found", "There is no such API endpoint.")
-            else:
-                self._respond(404, b"404 Not Found\n", "text/plain; charset=utf-8")
-            return
-        if path in ("/api/session", "/api/login") or path in WS_PATHS:
-            handler()
-            return
-        token = self._session()
-        if token is None:
-            self._error(401, "not_logged_in", "Log in first.")
-            return
-        if method == "POST" and not self._post_checks_ok():
-            self._error(403, "bad_origin", "The request did not come from this page.")
-            return
-        if not self._feature_on(path):
-            return
-        if feature_for(path) == "users" and not self._users_gate(method, path):
-            return
-        # Only requests that pass every check count as activity, and not a page's own refresh
-        # (auto=1 on these): an open page must not keep an idle server running.
-        if not (path in AUTO_REFRESH_PATHS and self._query().get("auto") == "1"):
-            self._activity()
-        handler(token)
+        return routes
 
     def _users_gate(self, method, path):
         """The checks every users route passes before its body is read; False once answered."""
@@ -27069,7 +27180,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.server.limiter.succeeded(ip)
         self.server.idle.touch()
-        token = self.server.sessions.create()
+        token = self.server.sessions.create(self._client_ip(),
+                                            browser_label(self.headers.get("User-Agent")))
         say("Logged in (from %s)" % _printable(self._client_ip()))
         self._json(200, {"ok": True}, headers=[self._cookie(token)])
 
@@ -27096,6 +27208,7 @@ class Handler(BaseHTTPRequestHandler):
         body["session_timeout_s"] = _number(settings.session_timeout_s)
         body["refresh"] = {"dashboard_s": _number(settings.dashboard_refresh_s),
                            "processes_s": _number(settings.processes_refresh_s)}
+        body["read_only"] = settings.read_only
         self._json(200, body)
 
     def _api_stats(self, token):
@@ -27471,6 +27584,44 @@ class Handler(BaseHTTPRequestHandler):
         name, action = users_action(self._path())
         self._users_change(name, action)
 
+    def _api_sessions(self, token):
+        self._json(200, {"sessions": self.server.sessions.listing(current=token)})
+
+    def _api_sessions_end(self, token):
+        """End one session by id, every other one, or all. Each one's terminals are cut; its log
+        follows and stats stream notice within a quarter of a second."""
+        body = self._read_json()
+        keys = set(body) if isinstance(body, dict) else set()
+        ok = (keys == {"id"} and isinstance(body["id"], str) and body["id"]) or \
+             (keys == {"others"} and body["others"] is True) or \
+             (keys == {"all"} and body["all"] is True)
+        if not ok:
+            raise _BadRequest(400, "bad_request",
+                              'Send {"id": ...}, {"others": true} or {"all": true}.')
+        sessions = self.server.sessions
+        if "id" in keys:
+            row = next((r for r in sessions.listing(current=token) if r["id"] == body["id"]), None)
+            found = sessions.end(body["id"])
+            if found is None:
+                self._error(404, "not_found", "That session has already ended.")
+                return
+            ended = [found]
+            what = "its own session" if found == token else "the session of %s from %s" % (
+                row["browser"], _printable(row["ip"])) if row else "a session"
+        elif "others" in keys:
+            ended = sessions.end_others(token)
+            what = "%d other session%s" % (len(ended), "" if len(ended) == 1 else "s")
+        else:
+            ended = sessions.end_all()
+            what = "every session"
+        for gone in ended:
+            self.server.cut_terminals(gone)
+        say("Signed out %s (by %s)" % (what, _printable(self._client_ip())))
+        if token in ended:
+            self._respond(204, headers=[self._cookie("", max_age=0)])
+        else:
+            self._json(200, {"ended": len(ended)})
+
     def _api_keepalive(self, token):
         self._respond(204)
 
@@ -27493,6 +27644,9 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if not self._origin_ok():
             self._error(403, "bad_origin", "The request did not come from this page.")
+            return None
+        if self.server.settings.read_only and self._path() not in READ_ONLY_WS:
+            self._error(403, "read_only_mode", READ_ONLY_TEXT)
             return None
         if not self._feature_on(self._path()):
             return None
