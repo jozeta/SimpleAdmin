@@ -597,6 +597,18 @@ class LinuxCheckTests(unittest.TestCase):
                                  "[SeatDefaults]\nautologin-user=me\n"})
         self.assertEqual(checks["auto_login"]["state"], "attention")
 
+    def test_lightdm_old_and_new_default_names_are_one_section(self):
+        checks = self.bad(**{"/etc/gdm3/custom.conf": None,
+                             "/usr/share/lightdm/lightdm.conf.d/50-x.conf":
+                                 "[Seat:*]\nautologin-user=\n",
+                             "/etc/lightdm/lightdm.conf": "[SeatDefaults]\nautologin-user=kiosk\n"})
+        self.assertEqual(checks["auto_login"]["state"], "attention")
+        checks = self.bad(**{"/etc/gdm3/custom.conf": None,
+                             "/usr/share/lightdm/lightdm.conf.d/50-x.conf":
+                                 "[SeatDefaults]\nautologin-user=kiosk\n",
+                             "/etc/lightdm/lightdm.conf": "[Seat:*]\nautologin-user=\n"})
+        self.assertEqual(checks["auto_login"]["state"], "ok")
+
     def test_a_shadow_too_big_to_read_cannot_tell(self):
         checks = self.bad(**{"/etc/shadow": "x" * 2_000_000})
         self.assertEqual(checks["empty_passwords"]["state"], "unknown")

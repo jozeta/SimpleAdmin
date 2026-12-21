@@ -610,8 +610,10 @@ def ini_value(text, section, key):
     return value
 
 
-def ini_sections(text):
-    """{section: {key (lowercase): last value}} of an INI-style file."""
+def ini_sections(text, aliases=None):
+    """{section: {key (lowercase): last value}} of an INI-style file. aliases maps a section
+    name to the one it stands for, so the last value of either wins."""
+    aliases = aliases or {}
     out, current = {}, ""
     for line in (text or "").splitlines():
         line = line.strip()
@@ -619,6 +621,7 @@ def ini_sections(text):
             continue
         if line.startswith("[") and line.endswith("]"):
             current = line[1:-1].strip()
+            current = aliases.get(current, current)
             continue
         if "=" in line:
             k, v = line.split("=", 1)
@@ -629,10 +632,8 @@ def ini_sections(text):
 def lightdm_autologin(text):
     """True if any seat logs in by itself. [Seat:*] (or the old [SeatDefaults]) is the default
     each [Seat:name] inherits unless it sets the key itself."""
-    sections = ini_sections(text)
-    default = {}
-    for name in ("SeatDefaults", "Seat:*"):
-        default.update(sections.get(name, {}))
+    sections = ini_sections(text, aliases={"SeatDefaults": "Seat:*"})
+    default = sections.get("Seat:*", {})
 
     def auto(values):
         return bool(values.get("autologin-user")) or _truthy(values.get("autologin-guest"))
