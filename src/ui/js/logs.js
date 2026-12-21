@@ -122,10 +122,21 @@ function describe(err) {
   return err instanceof ApiError ? err.message : "Something went wrong.";
 }
 
-// One id per page load, kept in memory: leaving Logs and coming back reuses it (the new count
-// replaces the old), and a copied tab has its own (sessionStorage would be copied with it).
-// After a reload the old count runs out on its own, within 20 seconds.
-const PAGE_ID = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+// One id per tab: leaving Logs and coming back, or reloading, keeps it (the new count replaces
+// the old one on the server). It is kept in sessionStorage but only reused on a reload: a copied
+// tab, or one opened from this one, gets a copy of sessionStorage and must not share the id.
+const PAGE_ID = (() => {
+  const fresh = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+  try {
+    const nav = performance.getEntriesByType("navigation")[0];
+    const kept = sessionStorage.getItem("sa-logs-view");
+    if (nav && nav.type === "reload" && /^[a-f0-9]{16}$/.test(kept || "")) return kept;
+    sessionStorage.setItem("sa-logs-view", fresh);
+  } catch {
+    // no storage: one id per page load
+  }
+  return fresh;
+})();
 
 export function mountLogs(page) {
   let destroyed = false;

@@ -348,7 +348,7 @@ test.describe("overview", () => {
   });
 
   test("counts are asked for with this page's own id, so another tab's count doesn't stop them", async ({ page, server }) => {
-    await page.addInitScript(() => sessionStorage.setItem("sa-logs-view", "0123456789abcdef"));
+    await page.addInitScript(() => { if (!sessionStorage.getItem("sa-seeded")) { sessionStorage.setItem("sa-seeded", "1"); sessionStorage.setItem("sa-logs-view", "0123456789abcdef"); } });
     await fake(page);
     const counts = await fakeSummary(page);
     await openLogs(page, server);
@@ -363,6 +363,10 @@ test.describe("overview", () => {
     await page.getByRole("link", { name: "Logs" }).first().click();
     await expect.poll(() => counts.length).toBe(3);
     expect(counts[2].view).toBe(counts[0].view);
+    // and a reload keeps it too, so the reloaded page's count replaces the one before
+    await page.reload();
+    await expect.poll(() => counts.length).toBe(4);
+    expect(counts[3].view).toBe(counts[0].view);
   });
 
   test("a top source filters the search", async ({ page, server }) => {
