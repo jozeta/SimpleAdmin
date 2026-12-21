@@ -111,14 +111,27 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     if (system && system.session_timeout_s > 0) sessionEstimate = { value: system.session_timeout_s, at: performance.now() };
   });
   // The login has ended: to the login form, unless an editor holds unsaved changes, which then
-  // stays open with "Log in again" so they can be copied first.
+  // stays open with "Log in again" so they can be copied first. Only the editor stays: the rest of
+  // SimpleAdmin leaves the page at once, and after HOLD_MS the login form comes anyway, so an
+  // unattended browser doesn't keep showing this computer.
+  const HOLD_MS = 10 * 60_000;
   let holding = false;
   function sessionGone() {
     if (ended || holding) return undefined;
     const go = () => end(() => onLoggedOut("Your session ended. Log in again to continue."));
     if (holdForUnsaved(go)) {
       holding = true;
+      clearTimeout(reconnectTimer);
       if (stream) stream.close();
+      stream = null;
+      if (idle) idle.stop();
+      if (terminal) terminal.destroy();
+      terminal = null;
+      window.removeEventListener("hashchange", route);
+      root.replaceChildren(h("main", { class: "sa-boot", attrs: { id: "main" } }, [
+        state({ kind: "empty", title: "Your session ended", text: "Copy your unsaved changes from the editor, then log in again." }),
+      ]));
+      setTimeout(go, HOLD_MS);
       return undefined;
     }
     return go();

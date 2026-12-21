@@ -517,7 +517,7 @@ is the setting in seconds (0 = never), and `session_remaining_s` in each `/api/s
 out), so the page shows a 2-minute countdown with "Stay logged in" when the session runs out
 before the server does. If the session ends while the editor has unsaved changes, the editor stays
 open with the changes, says the session ended and offers "Log in again", so the text can be copied
-first. Afterwards every `/api/` request gives `401 not_logged_in`, `GET /api/session`
+first. The rest of the page is cleared at once, and after 10 minutes the login form comes anyway. Afterwards every `/api/` request gives `401 not_logged_in`, `GET /api/session`
 says `authenticated: false`, and its open WebSockets close with `1008`, so the page shows the login
 form with "Your session ended. Log in again to continue." An ended session never comes back.
 

@@ -68,13 +68,15 @@ export function openEditor({ path, name, trigger, onSaved }) {
     body,
   ]);
 
-  const dirty = () => expect !== null && area.value !== saved;
+  const dirty = () => !gone && expect !== null && area.value !== saved;
   let loggedOut = false;
+  let afterLogout = null;
   const handle = {
     dirty,
     sessionEnded(next) {
       if (loggedOut) return;
       loggedOut = true;
+      afterLogout = next;
       save.disabled = true;
       const again = h("button", { class: "lg-btn lg-btn-primary", text: "Log in again", attrs: { type: "button" } });
       again.addEventListener("click", () => next());
@@ -175,7 +177,9 @@ export function openEditor({ path, name, trigger, onSaved }) {
   document.body.append(dialog);
   LadaGlass.overlay.open(dialog, { trigger: trigger || document.activeElement, modal: true, onClose: () => {
     gone = true;
+    openEditors.delete(handle);
     dialog.remove();
+    if (afterLogout) afterLogout();  // closed while held after the session ended: on to login
   } });
   closeBtn.focus();
   load();
