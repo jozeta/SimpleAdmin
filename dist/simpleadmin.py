@@ -22114,11 +22114,13 @@ import grp
 import io
 import os
 import pwd
+import re
 import secrets
 import stat
 import sys
 import threading
 import time
+import unicodedata
 import urllib.parse
 
 MAX_NAME_BYTES = 255
@@ -22138,6 +22140,20 @@ MAX_COUNT_ENTRIES = 100_000  # Properties stops counting a folder here...
 COUNT_SECONDS = 3.0  # ...or after this long, and says the count is partial
 MAX_COPY_ENTRIES = 100_000  # a bigger copy is refused (copy it in parts, or in the terminal)
 COPY_COUNT_SECONDS = 30.0  # counting what a copy holds takes at most this long
+MAX_SEARCH_RESULTS = 500  # a search stops at this many results...
+SEARCH_SECONDS = 20.0  # ...or after this long, and says so
+MAX_SEARCH_DEPTH = 32  # folders below the start that a search looks into
+MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024  # a content search reads files up to this size
+MAX_SEARCH_QUERY = 200  # characters
+SNIPPET_CHARS = 200
+# The real paths whose permissions or owner a change asks about first: these folders and all they
+# hold, plus the top folders below (only themselves: what is in /home is the users' own).
+SYSTEM_TREES = ("/bin", "/sbin", "/usr", "/lib", "/lib32", "/lib64", "/libx32", "/boot", "/etc",
+                "/dev", "/proc", "/sys", "/run", "/System", "/Library", "/private/etc",
+                "/private/var/db", "/var/db", "/var/lib")
+SYSTEM_FOLDERS = frozenset({"/", "/home", "/Users", "/var", "/private", "/private/var", "/opt",
+                            "/root", "/srv", "/tmp", "/private/tmp", "/mnt", "/media", "/Volumes",
+                            "/Applications", "/snap"})
 _COPYING = threading.Lock()  # one copy at a time, so two can't both pass the free-space check
 CHUNK = 64 * 1024
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -22715,7 +22731,8 @@ class FileArea:
             dfd = self._folder_fd(self.inside(""))
             try:
                 st = os.fstat(dfd)
-                return self._info_of("", "", "dir", st, None, dfd, None)
+                return self._info_of("", "", "dir", st, None, dfd, None,
+                                     fd_path(dfd) or self.root)
             finally:
                 os.close(dfd)
         sfd, name, lst = self._source(rel, "read this")
@@ -22738,11 +22755,11 @@ class FileArea:
             elif stat.S_ISREG(lst.st_mode):
                 kind = "file"
             return self._info_of(name, self.rel(where), kind, st, link_inside, sfd,
-                                 name if kind == "dir" else None)
+                                 name if kind == "dir" else None, where)
         finally:
             os.close(sfd)
 
-    def _info_of(self, name, path, kind, st, link_inside, dfd, count_name):
+    def _info_of(self, name, path, kind, st, link_inside, dfd, count_name, real):
         hide = kind == "link" and link_inside is None  # not even the length of the target
         out = {"name": name, "path": path, "type": kind,
                "size": st.st_size if kind != "dir" and not hide else 0,
@@ -22751,7 +22768,9 @@ class FileArea:
                "created": getattr(st, "st_birthtime", None),
                "mode": stat.filemode(st.st_mode)[1:], "mode_octal": "%04o" % stat.S_IMODE(
                    st.st_mode), "owner": _owner(st.st_uid), "group": _group(st.st_gid),
-               "link_inside": link_inside}
+               "link_inside": link_inside, "system": False}
+        # A system file (is_system_path, or on /proc or /sys): the web app asks before changing it.
+        out["system"] = is_system_path(real) or _fs_type(st.st_dev) in PSEUDO_FS
         if kind == "dir":
             deadline = time.monotonic() + COUNT_SECONDS
             if count_name is None:  # the top folder: count what dfd itself holds
@@ -22760,6 +22779,123 @@ class FileArea:
                 items, size, partial = _tree_count(dfd, count_name, deadline)
             out.update(items=items, size=size, partial=partial)
         return out
+
+    # ---- search
+
+    def search(self, rel, q, content):
+        """Entries below the folder rel whose name matches q (case-insensitive; * and ? are
+        wildcards, otherwise any part of the name) and, with content, regular text files that
+        hold q. Never follows a link, never leaves the disk the search starts on (so /proc, /sys
+        and network mounts are skipped from "/"), and stops at MAX_SEARCH_RESULTS results,
+        MAX_SEARCH_DEPTH folders down or after SEARCH_SECONDS."""
+        match = _name_matcher(q)
+        needle = _fold(q) if content else None
+        real = self.inside(rel)
+        dfd = self._folder_fd(real, "search this folder")
+        results = []
+        stop = {"reason": None}
+        deadline = time.monotonic() + SEARCH_SECONDS
+        try:
+            folder = os.path.realpath(fd_path(dfd) or real)
+            dev = os.fstat(dfd).st_dev
+            if needle is not None and _fs_type(dev) in PSEUDO_FS:
+                needle = None  # reading a /proc or /sys file can do something: names only
+
+            def over():
+                if len(results) >= MAX_SEARCH_RESULTS:
+                    stop["reason"] = "limit"
+                elif time.monotonic() > deadline:
+                    stop["reason"] = "time"
+                return stop["reason"] is not None
+
+            def walk(fd, here, depth):
+                try:
+                    names = sorted(os.listdir(fd), key=lambda n: (n.lower(), n))
+                except OSError:
+                    return  # unreadable: skipped
+                folders = []
+                for name in names:
+                    if over():
+                        return
+                    try:
+                        lst = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    except OSError:
+                        continue
+                    hit, line, snippet = match(name), None, None
+                    if needle is not None and stat.S_ISREG(lst.st_mode) and \
+                            0 < lst.st_size <= MAX_SEARCH_FILE_BYTES:
+                        found = _find_in_file(fd, name, needle)
+                        if found is not None:
+                            hit, (line, snippet) = True, found
+                    if hit:
+                        kind, st = self._kind(here, name, lst)
+                        results.append({"path": self.rel(os.path.join(here, name)), "kind": kind,
+                                        "size": st.st_size if kind == "file" else 0,
+                                        "mtime": st.st_mtime, "line": line,
+                                        "snippet": snippet})
+                    if stat.S_ISDIR(lst.st_mode) and lst.st_dev == dev:
+                        folders.append(name)
+                if depth >= MAX_SEARCH_DEPTH:
+                    return
+                for name in folders:
+                    if over():
+                        return
+                    try:
+                        sub = os.open(name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW |
+                                      os.O_NONBLOCK, dir_fd=fd)
+                    except OSError:
+                        continue
+                    try:
+                        if os.fstat(sub).st_dev == dev:  # not a disk mounted here meanwhile
+                            walk(sub, os.path.join(here, name), depth + 1)
+                    finally:
+                        os.close(sub)
+
+            walk(dfd, folder, 0)
+        finally:
+            os.close(dfd)
+        return {"results": results, "truncated": stop["reason"] is not None,
+                "reason": stop["reason"]}
+
+    # ---- permissions and owner
+
+    def chmod(self, rel, mode, recursive):
+        """Sets the permission bits of the entry rel (and, with recursive, of every file and
+        folder in it). mode is 3-4 octal digits whose special bits (setuid, setgid, sticky)
+        must be the entry's own: they are never changed here. A link is refused at the top and
+        skipped inside, never followed. -> {changed, skipped}"""
+        new = _parse_mode(mode)
+        sfd, name, st = self._source(rel, "change its permissions")
+        try:
+            _changeable(st)
+            if stat.S_IMODE(st.st_mode) & 0o7000 != new & 0o7000:
+                raise FilesError(400, "special_bits", "Setuid, setgid and sticky can't be changed "
+                                                      "here; keep them as they are.")
+            perm = new & 0o777
+            return _change_tree(
+                sfd, name, st, recursive,
+                lambda fd, cur: os.fchmod(fd, (cur & 0o7000) | perm),
+                lambda dfd, n, cur: _chmod_entry(dfd, n, (cur & 0o7000) | perm),
+                "change its permissions")
+        finally:
+            os.close(sfd)
+
+    def chown(self, rel, owner, group, recursive):
+        """Gives the entry rel (and, with recursive, everything in it) to owner and/or group
+        (names, or numbers; "" keeps it). Root only. Links as chmod. -> {changed, skipped}"""
+        if os.geteuid() != 0:
+            raise FilesError(403, "not_elevated", CHOWN_NOT_ELEVATED_TEXT)
+        uid, gid = owner_ids(owner, group)
+        sfd, name, st = self._source(rel, "change its owner")
+        try:
+            _changeable(st)
+            return _change_tree(
+                sfd, name, st, recursive,
+                lambda fd, cur: os.fchown(fd, uid, gid),
+                lambda dfd, n, cur: os.chown(n, uid, gid, dir_fd=dfd, follow_symlinks=False),
+                "change its owner")
+        finally:
+            os.close(sfd)
 
     # ---- text (the editor)
 
@@ -22819,6 +22955,202 @@ class FileArea:
         finally:
             os.close(dfd)
         return {"mtime_ns": str(after.st_mtime_ns), "size": after.st_size}
+
+
+CHOWN_NOT_ELEVATED_TEXT = ("Changing the owner needs administrator rights. Start SimpleAdmin with "
+                           "sudo.")
+
+
+def _fold(text):
+    return unicodedata.normalize("NFC", text).casefold()
+
+
+def _name_matcher(q):
+    """match(name) for a search: case-insensitive, * and ? wildcards over the whole name,
+    otherwise any part of it."""
+    if not isinstance(q, str) or not q.strip() or len(q) > MAX_SEARCH_QUERY or \
+            any(ord(ch) < 32 or ord(ch) == 127 for ch in q):
+        raise FilesError(400, "bad_request", "Type what to look for: up to %d characters on one "
+                                             "line." % MAX_SEARCH_QUERY)
+    want = _fold(q)
+    if "*" in want or "?" in want:
+        pattern = re.compile("".join(".*" if ch == "*" else "." if ch == "?" else re.escape(ch)
+                                     for ch in want), re.S)
+        return lambda name: pattern.fullmatch(_fold(name)) is not None
+    return lambda name: want in _fold(name)
+
+
+def _find_in_file(dfd, name, needle):
+    """(line number, snippet) of the first line of the regular file name (in dfd) that holds
+    needle (folded), or None: also for a file that isn't text (a NUL in its first 8 KiB) or
+    can't be read. Never through a link, never anything but a regular file."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | _O_NOFOLLOW, dir_fd=dfd)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_SEARCH_FILE_BYTES:
+            return None
+        chunks, total = [], 0
+        while total <= MAX_SEARCH_FILE_BYTES:
+            chunk = os.read(fd, CHUNK)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    if total > MAX_SEARCH_FILE_BYTES or b"\x00" in data[:8192]:
+        return None
+    for number, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
+        line = line.strip()
+        folded = _fold(line)
+        at = folded.find(needle)
+        if at < 0:
+            continue
+        if len(line) <= SNIPPET_CHARS:
+            return number, line
+        if len(folded) != len(line):  # folding changed the length (ß -> ss): the place is near
+            at = at * len(line) // max(len(folded), 1)
+        start = max(0, min(at - SNIPPET_CHARS // 3, len(line) - SNIPPET_CHARS))
+        return number, line[start:start + SNIPPET_CHARS]
+    return None
+
+
+def is_system_path(real):
+    """True for a real path whose permissions or owner matter to the system as a whole: in
+    SYSTEM_TREES, or one of SYSTEM_FOLDERS itself. The web app asks before changing one."""
+    real = real.rstrip("/") or "/"
+    return real in SYSTEM_FOLDERS or any(real == top or real.startswith(top + "/")
+                                         for top in SYSTEM_TREES)
+
+
+def _parse_mode(mode):
+    if not isinstance(mode, str) or not re.fullmatch(r"[0-7]{3,4}", mode):
+        raise FilesError(400, "bad_mode", "Give the permissions as 3 or 4 octal digits, such as "
+                                          "0644.")
+    return int(mode, 8)
+
+
+def owner_ids(owner, group):
+    """(uid, gid) for chown from user and group names (or numbers); "" keeps that one (-1)."""
+    for value in (owner, group):
+        if not isinstance(value, str) or len(value) > 256 or \
+                any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise FilesError(400, "bad_request", "Send owner and group as names.")
+    if not owner and not group:
+        raise FilesError(400, "bad_request", "Give an owner, a group or both.")
+    return (_id_of(owner, pwd.getpwnam, "pw_uid", "unknown_user", "user"),
+            _id_of(group, grp.getgrnam, "gr_gid", "unknown_group", "group"))
+
+
+def _id_of(name, lookup, field, code, word):
+    if not name:
+        return -1
+    try:
+        return getattr(lookup(name), field)
+    except KeyError:
+        if name.isdigit() and name.isascii() and int(name) < 2 ** 32 - 1:
+            return int(name)  # a number with no name, as chown takes it
+        raise FilesError(400, code, "There's no %s with that name on this computer." % word) \
+            from None
+
+
+def _changeable(st):
+    if stat.S_ISLNK(st.st_mode):
+        raise FilesError(400, "is_link", "A link's own permissions and owner aren't changed "
+                                         "here. Change what it points to instead.")
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+        raise FilesError(400, "not_a_file", "Only files and folders can be changed here.")
+
+
+def _chmod_entry(dfd, name, mode):
+    """chmod of the entry name in dfd itself, never through a link: fchmodat without following
+    (macOS), or on Linux, which has no such call, through an O_PATH descriptor of it."""
+    if os.chmod in os.supports_follow_symlinks:
+        os.chmod(name, mode, dir_fd=dfd, follow_symlinks=False)
+        return
+    o_path = getattr(os, "O_PATH", None)
+    if o_path is None:
+        raise FilesError(500, "not_supported", "This system can't change permissions safely.")
+    fd = os.open(name, o_path | _O_NOFOLLOW, dir_fd=dfd)
+    try:
+        if stat.S_ISLNK(os.fstat(fd).st_mode):
+            raise FilesError(409, "changed", "It changed while this was being done.")
+        os.chmod("/proc/self/fd/%d" % fd, mode)  # the open object, not a name that could change
+    finally:
+        os.close(fd)
+
+
+def _change_tree(dfd, name, st, recursive, on_fd, on_entry, doing):
+    """Runs a permission or owner change on name in dfd (lstat st) and, with recursive, first on
+    everything in it: on_fd(fd, mode) for a folder it holds open, on_entry(dfd, name, mode)
+    for anything else. A bigger tree than copy takes is refused before anything changes; links
+    and special files inside are skipped, as is what can't be changed. -> {changed, skipped}"""
+    counts = {"changed": 0, "skipped": 0}
+    if recursive and stat.S_ISDIR(st.st_mode):
+        deadline = time.monotonic() + COPY_COUNT_SECONDS
+        seen, _, partial = _tree_count(dfd, name, deadline, MAX_COPY_ENTRIES)
+        if partial and (seen >= MAX_COPY_ENTRIES or time.monotonic() > deadline):
+            raise FilesError(400, "too_many", "This folder holds too much to change here (over "
+                             "%d items). Change it in parts, or use the terminal."
+                             % MAX_COPY_ENTRIES)
+    try:
+        _change_at(dfd, name, st, recursive, on_fd, on_entry, 0, counts)
+    except FileNotFoundError:
+        raise _not_found() from None
+    except PermissionError:
+        raise _denied(doing) from None
+    return counts
+
+
+def _change_at(dfd, name, st, recursive, on_fd, on_entry, depth, counts):
+    if not (recursive and stat.S_ISDIR(st.st_mode)):
+        on_entry(dfd, name, st.st_mode)
+        counts["changed"] += 1
+        return
+    # A folder: its contents first, then itself through its open descriptor, so a mode that
+    # takes away the way in still reaches everything. One that can't be opened yet is changed
+    # first, which may open it.
+    flags = os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        cfd = os.open(name, flags, dir_fd=dfd)
+    except PermissionError:
+        on_entry(dfd, name, st.st_mode)
+        try:
+            cfd = os.open(name, flags, dir_fd=dfd)
+        except PermissionError:
+            counts["changed"] += 1
+            counts["skipped"] += 1  # what it holds
+            return
+    try:
+        if depth >= MAX_DELETE_DEPTH:
+            counts["skipped"] += 1  # what it holds, too deep to reach
+        else:
+            for child in os.listdir(cfd):
+                try:
+                    cst = os.stat(child, dir_fd=cfd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if not (stat.S_ISREG(cst.st_mode) or stat.S_ISDIR(cst.st_mode)):
+                    counts["skipped"] += 1  # a link (never followed), a device, a FIFO
+                    continue
+                try:
+                    _change_at(cfd, child, cst, True, on_fd, on_entry, depth + 1, counts)
+                except (PermissionError, FileNotFoundError):
+                    counts["skipped"] += 1
+                except FilesError as exc:
+                    if exc.code != "changed":
+                        raise
+                    counts["skipped"] += 1
+        on_fd(cfd, os.fstat(cfd).st_mode)
+    finally:
+        os.close(cfd)
+    counts["changed"] += 1
 
 
 def _same_entry(dfd, a, b):
@@ -27976,6 +28308,9 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/api/files/move"): self._api_files_move,
             ("POST", "/api/files/copy"): self._api_files_copy,
             ("GET", "/api/files/info"): self._api_files_info,
+            ("GET", "/api/files/search"): self._api_files_search,
+            ("POST", "/api/files/chmod"): self._api_files_chmod,
+            ("POST", "/api/files/chown"): self._api_files_chown,
             ("GET", "/api/processes"): self._api_processes,
             ("POST", "/api/processes/end"): self._api_processes_end,
             ("POST", "/api/processes/start"): self._api_processes_start,
@@ -28407,6 +28742,45 @@ class Handler(BaseHTTPRequestHandler):
     def _api_files_info(self, token):
         result = self._files_call(self.server.files.info, self._query().get("path", ""))
         if result is not _FAILED:
+            self._json(200, result)
+
+    def _api_files_search(self, token):
+        query = self._query()
+        content = query.get("content", "0")
+        if content not in ("0", "1"):
+            raise _BadRequest(400, "bad_request", "content is 0 or 1.")
+        result = self._files_call(self.server.files.search, query.get("path", ""),
+                                  query.get("q", ""), content == "1")
+        if result is not _FAILED:
+            self._json(200, result)
+
+    def _change_fields(self, *names):
+        body = self._body_fields("path", *names)
+        recursive = body.get("recursive", False)
+        if not isinstance(recursive, bool):
+            raise _BadRequest(400, "bad_request", "Send recursive as true or false.")
+        return body, recursive
+
+    def _api_files_chmod(self, token):
+        body, recursive = self._change_fields("mode")
+        result = self._files_call(self.server.files.chmod, body["path"], body["mode"], recursive)
+        if result is not _FAILED:
+            self._file_said("Changed permissions of %s to %s" + (" (with everything in it)"
+                                                                 if recursive else ""),
+                            body["path"], body["mode"])
+            self._json(200, result)
+
+    def _api_files_chown(self, token):
+        if not self.server.is_elevated():
+            self._error(403, "not_elevated", CHOWN_NOT_ELEVATED_TEXT)
+            return
+        body, recursive = self._change_fields("owner", "group")
+        result = self._files_call(self.server.files.chown, body["path"], body["owner"],
+                                  body["group"], recursive)
+        if result is not _FAILED:
+            self._file_said("Changed owner of %s to %s:%s" + (" (with everything in it)"
+                                                              if recursive else ""),
+                            body["path"], body["owner"], body["group"])
             self._json(200, result)
 
     def _api_files_upload(self, token):

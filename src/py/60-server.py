@@ -795,6 +795,9 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/api/files/move"): self._api_files_move,
             ("POST", "/api/files/copy"): self._api_files_copy,
             ("GET", "/api/files/info"): self._api_files_info,
+            ("GET", "/api/files/search"): self._api_files_search,
+            ("POST", "/api/files/chmod"): self._api_files_chmod,
+            ("POST", "/api/files/chown"): self._api_files_chown,
             ("GET", "/api/processes"): self._api_processes,
             ("POST", "/api/processes/end"): self._api_processes_end,
             ("POST", "/api/processes/start"): self._api_processes_start,
@@ -1226,6 +1229,45 @@ class Handler(BaseHTTPRequestHandler):
     def _api_files_info(self, token):
         result = self._files_call(self.server.files.info, self._query().get("path", ""))
         if result is not _FAILED:
+            self._json(200, result)
+
+    def _api_files_search(self, token):
+        query = self._query()
+        content = query.get("content", "0")
+        if content not in ("0", "1"):
+            raise _BadRequest(400, "bad_request", "content is 0 or 1.")
+        result = self._files_call(self.server.files.search, query.get("path", ""),
+                                  query.get("q", ""), content == "1")
+        if result is not _FAILED:
+            self._json(200, result)
+
+    def _change_fields(self, *names):
+        body = self._body_fields("path", *names)
+        recursive = body.get("recursive", False)
+        if not isinstance(recursive, bool):
+            raise _BadRequest(400, "bad_request", "Send recursive as true or false.")
+        return body, recursive
+
+    def _api_files_chmod(self, token):
+        body, recursive = self._change_fields("mode")
+        result = self._files_call(self.server.files.chmod, body["path"], body["mode"], recursive)
+        if result is not _FAILED:
+            self._file_said("Changed permissions of %s to %s" + (" (with everything in it)"
+                                                                 if recursive else ""),
+                            body["path"], body["mode"])
+            self._json(200, result)
+
+    def _api_files_chown(self, token):
+        if not self.server.is_elevated():
+            self._error(403, "not_elevated", CHOWN_NOT_ELEVATED_TEXT)
+            return
+        body, recursive = self._change_fields("owner", "group")
+        result = self._files_call(self.server.files.chown, body["path"], body["owner"],
+                                  body["group"], recursive)
+        if result is not _FAILED:
+            self._file_said("Changed owner of %s to %s:%s" + (" (with everything in it)"
+                                                              if recursive else ""),
+                            body["path"], body["owner"], body["group"])
             self._json(200, result)
 
     def _api_files_upload(self, token):
