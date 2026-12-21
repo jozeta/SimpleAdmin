@@ -551,6 +551,66 @@ class FilesTests(ContractCase):
         self.assertFalse(os.path.exists(os.path.join(self.root, "x")))
 
 
+@unittest.skipIf(KIND == "ps", "Windows processes follow the Windows server (CLAUDE.md)")
+class ProcessesTests(ContractCase):
+    def rows(self, client):
+        resp = client.get("/api/processes")
+        self.assertEqual(resp.status, 200)
+        return {r["pid"]: r for r in resp.json()["processes"]}
+
+    def test_list_start_and_end(self):
+        _, client = self.logged_in()
+        body = client.get("/api/processes").json()
+        self.assertEqual(set(body), {"me", "elevated", "total_mem", "processes"})
+        row = next(iter(body["processes"]))
+        self.assertEqual(set(row), {"pid", "ppid", "name", "user", "cpu_pct", "mem", "command",
+                                    "start"})
+        self.assertTrue(any("simpleadmin" in r["command"] for r in body["processes"]))
+        resp = client.post("/api/processes/start", {"command": "sleep 30"})
+        self.assertEqual(resp.status, 201)
+        pid = resp.json()["pid"]
+        started = self.rows(client)[pid]
+        self.assertEqual(started["command"], "sleep 30")
+        resp = client.post("/api/processes/end", {"pid": pid, "start": started["start"],
+                                                  "force": False})
+        self.assertEqual(resp.status, 204)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and pid in self.rows(client):
+            time.sleep(0.1)
+        self.assertNotIn(pid, self.rows(client))
+
+    def test_refusals(self):
+        _, client = self.logged_in()
+        for body, status, code in (
+                ({"pid": "1", "start": "x", "force": False}, 400, "bad_request"),
+                ({"pid": 1, "start": "x", "force": False}, 400, "protected"),
+                ({"pid": 999999, "start": "x", "force": False}, 404, "not_found")):
+            resp = client.post("/api/processes/end", body)
+            self.assertEqual((resp.status, resp.json()["error"]), (status, code), body)
+        for body, status, code in (({"command": ""}, 400, "bad_command"),
+                                   ({"command": 5}, 400, "bad_request"),
+                                   ({"command": "no-such-program-sa"}, 404, "not_found")):
+            resp = client.post("/api/processes/start", body)
+            self.assertEqual((resp.status, resp.json()["error"]), (status, code), body)
+        self.assertEqual(client.post("/api/processes/start", {"command": "sleep 1"},
+                                     xsa=False).status, 403)
+
+    def test_feature_off(self):
+        _, client = self.logged_in(FEATURES={"processes": False})
+        resp = client.get("/api/processes")
+        self.assertEqual((resp.status, resp.json()["error"]), (403, "feature_off"))
+
+    def test_the_automatic_refresh_is_not_activity(self):  # SLOW (about 4 s)
+        running, client = self.logged_in(IDLE_TIMEOUT_MINUTES=0.04)
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and running.wait_exit(0.5) is None:
+            try:
+                client.get("/api/processes?auto=1")
+            except OSError:
+                break
+        self.assertIsNotNone(running.wait_exit(5), "an automatic refresh kept the server up")
+
+
 @unittest.skipIf(KIND == "ps", "Windows security checks follow the Windows server (CLAUDE.md)")
 class SecurityTests(ContractCase):
     STATES = {"ok", "attention", "unknown"}

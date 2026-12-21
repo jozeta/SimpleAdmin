@@ -59,7 +59,7 @@ export async function request(method, path, body) {
     const message = (data && typeof data.message === "string" && data.message) || `The server answered ${res.status}.`;
     throw new ApiError(code, message, res.status, data);
   }
-  if (activityListener && !NOT_ACTIVITY.has(path)) activityListener();
+  if (activityListener && !NOT_ACTIVITY.has(path) && !/[?&]auto=1(?:&|$)/.test(path)) activityListener();
   return data;
 }
 
@@ -149,6 +149,13 @@ export const filesApi = {
     });
     return { promise, abort: () => xhr.abort() };
   },
+};
+
+export const processesApi = {
+  // auto: the page's own refresh, which the server doesn't count as activity
+  list: (auto = false) => request("GET", auto ? "/api/processes?auto=1" : "/api/processes"),
+  end: (pid, start, force) => request("POST", "/api/processes/end", { pid, start, force }),
+  start: (command) => request("POST", "/api/processes/start", { command }),
 };
 
 export const securityApi = {

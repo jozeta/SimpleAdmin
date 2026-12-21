@@ -1,0 +1,133 @@
+// Browser tests for the Processes section, against the real server and this machine's processes.
+import os from "node:os";
+import { test, expect, login } from "./fixtures.js";
+
+const ME = os.userInfo().username;
+
+async function openProcesses(page, server) {
+  await login(page, server);
+  await page.getByRole("link", { name: "Processes" }).first().click();
+  await expect(page.getByRole("heading", { name: "Processes", level: 1 })).toBeVisible();
+  await expect(page.locator(".sa-proc").first()).toBeVisible();
+}
+// A sleep long and unlikely enough to be told apart from anything else running.
+const nap = () => `sleep ${700000 + Math.floor(Math.random() * 99999)}`;
+const search = (page) => page.getByRole("searchbox", { name: "Search processes" });
+
+async function startCommand(page, command) {
+  await page.getByRole("button", { name: "Start a command" }).click();
+  const dialog = page.getByRole("dialog", { name: "Start a command" });
+  await dialog.getByLabel("Command").fill(command);
+  await dialog.getByRole("button", { name: "Start" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".lg-toast").filter({ hasText: /^Started/ }).first()).toBeVisible();
+}
+
+test("lists processes, sorted by CPU, and sorts and searches", async ({ page, server, cspErrors }) => {
+  await openProcesses(page, server);
+  await expect(page.locator("th.sa-proc-cpu")).toHaveAttribute("aria-sort", "descending");
+  const cpus = await page.locator("td.sa-proc-cpu").evaluateAll((els) => els.map((e) => parseFloat(e.textContent)));
+  expect(cpus).toEqual([...cpus].sort((a, b) => b - a));
+  await page.locator("th.sa-proc-pid").getByRole("button").click();
+  await expect(page.locator("th.sa-proc-pid")).toHaveAttribute("aria-sort", "ascending");
+  const pids = await page.locator("td.sa-proc-pid").evaluateAll((els) => els.map((e) => Number(e.textContent)));
+  expect(pids).toEqual([...pids].sort((a, b) => a - b));
+  await search(page).fill(String(pids[pids.length - 1]));
+  await expect(page.locator(".sa-proc")).toHaveCount(1);
+  await expect(page.locator(".sa-proc-count")).toContainText("1 shown");
+  await search(page).fill("no-such-process-anywhere");
+  await expect(page.getByText("No process matches")).toBeVisible();
+  expect(cspErrors).toEqual([]);
+});
+
+test("start a command, then end it after a confirmation", async ({ page, server }) => {
+  await openProcesses(page, server);
+  const cmd = nap();
+  await startCommand(page, cmd);
+  await search(page).fill(cmd);
+  const row = page.locator(".sa-proc").filter({ hasText: cmd });
+  await expect(row).toHaveCount(1);
+  await row.getByRole("button", { name: /^End sleep/ }).click();
+  const dialog = page.getByRole("dialog", { name: "End sleep?" });
+  await expect(dialog.getByText(cmd)).toBeVisible();
+  await dialog.getByRole("button", { name: "End", exact: true }).click();
+  await expect(page.locator(".lg-toast").filter({ hasText: "sleep was asked to end" })).toBeVisible();
+  await expect(row).toHaveCount(0, { timeout: 8000 });
+});
+
+test("details show the full command, and Force end stops it", async ({ page, server }) => {
+  await openProcesses(page, server);
+  const cmd = nap();
+  await startCommand(page, cmd);
+  await search(page).fill(cmd);
+  const row = page.locator(".sa-proc").filter({ hasText: cmd });
+  await row.getByRole("button", { name: /^Details of sleep/ }).click();
+  const details = page.getByRole("dialog", { name: "sleep" });
+  await expect(details.getByText("Parent PID")).toBeVisible();
+  await expect(details.locator(".sa-proc-cmd-full")).toHaveText(cmd);
+  await details.getByRole("button", { name: /^End sleep/ }).click();
+  await page.getByRole("dialog", { name: "End sleep?" }).getByRole("button", { name: "Force end" }).click();
+  await expect(page.locator(".lg-toast").filter({ hasText: "sleep was stopped" })).toBeVisible();
+  await expect(row).toHaveCount(0, { timeout: 8000 });
+});
+
+test("a command line is only ever text", async ({ page, server }) => {
+  await openProcesses(page, server);
+  const cmd = `import time; time.sleep(${nap().split(" ")[1]})`;
+  await startCommand(page, `python3 -c "${cmd}" "<img src=x onerror=window.pwned=1>"`);
+  await search(page).fill(cmd);
+  await expect(page.locator(".sa-proc").filter({ hasText: "<img src=x" })).toHaveCount(1);
+  await expect(page.locator(".sa-procs img")).toHaveCount(0);
+  expect(await page.evaluate(() => window.pwned)).toBeUndefined();
+  const row = page.locator(".sa-proc").filter({ hasText: "<img src=x" });
+  await row.getByRole("button", { name: /^End / }).click();
+  await page.getByRole("dialog", { name: /^End / }).getByRole("button", { name: "End", exact: true }).click();
+  await expect(row).toHaveCount(0, { timeout: 8000 });
+});
+
+test("a command that doesn't exist says so in the dialog", async ({ page, server }) => {
+  await openProcesses(page, server);
+  await page.getByRole("button", { name: "Start a command" }).click();
+  const dialog = page.getByRole("dialog", { name: "Start a command" });
+  await dialog.getByLabel("Command").fill("no-such-program-sa-ui");
+  await dialog.getByRole("button", { name: "Start" }).click();
+  await expect(dialog.getByText("There is no program called no-such-program-sa-ui.")).toBeVisible();
+  await expect(dialog.getByLabel("Command")).toHaveAttribute("aria-invalid", "true");
+});
+
+test("another user's process needs administrator rights", async ({ page, server }) => {
+  test.skip(process.getuid && process.getuid() === 0, "root may end anything");
+  await openProcesses(page, server);
+  await page.getByRole("button", { name: "Pause" }).click();
+  const pid = await page.locator(".sa-proc").evaluateAll((rows, me) => {
+    const theirs = rows.find((r) => r.querySelector("td.sa-proc-user").textContent !== me && r.dataset.pid !== "1");
+    return theirs && theirs.dataset.pid;
+  }, ME);
+  test.skip(!pid, "no other user's process here");
+  const end = page.locator(`.sa-proc[data-pid="${pid}"] .sa-proc-end`);
+  await expect(end).toHaveAttribute("aria-disabled", "true");
+  await end.click({ force: true });  // aria-disabled: Playwright waits otherwise
+  await expect(page.locator(".lg-toast").filter({ hasText: "administrator rights" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("refreshes by itself with auto=1, and Pause stops it", async ({ page, server }) => {
+  const asks = [];
+  page.on("request", (r) => { if (r.url().includes("/api/processes")) asks.push(r.url()); });
+  await openProcesses(page, server);
+  await expect.poll(() => asks.filter((u) => u.endsWith("?auto=1")).length, { timeout: 8000 }).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "Pause" }).click();
+  await expect(page.getByRole("button", { name: "Resume" })).toHaveAttribute("aria-pressed", "true");
+  const before = asks.length;
+  await page.waitForTimeout(4000);
+  expect(asks.length).toBe(before);
+});
+
+test("fits a phone without sideways scrolling", async ({ page, server }) => {
+  await page.setViewportSize({ width: 375, height: 800 });
+  await openProcesses(page, server);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  const end = page.locator(".sa-proc-end").first();
+  const box = await end.boundingBox();
+  expect(box.height).toBeGreaterThanOrEqual(43.9);  // 44 px, give or take rounding
+});

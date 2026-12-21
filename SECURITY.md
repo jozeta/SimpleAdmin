@@ -58,6 +58,10 @@ The design limits who can reach the login, protects the session, and keeps each 
    the whole system, including `/etc`, `C:\Windows` and other users' folders. Set `FILE_ROOT` to a
    smaller folder (`"~"` for the home folder) to narrow it. Only the root's own name (`/`, `C:`)
    is sent to the browser, never a full path.
+   Processes: "Start a command" runs a program as SimpleAdmin's account, split into words and run
+   without a shell, so it is as powerful as the terminal but can't be turned into shell syntax.
+   Ending a process checks its start time just before the signal, so a reused PID is never hit,
+   and refuses PID 1, SimpleAdmin itself and its parent.
 4. **Server → browser**: a strict CSP with Trusted Types and no inline script; the UI renders every
    value from the computer with `textContent`.
 

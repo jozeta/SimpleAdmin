@@ -58,7 +58,8 @@ src/templates/     head.py / head.ps1: shebang, param block and the config block
 src/py/NN-*.py     macOS/Linux backend, in numbered parts joined in order by build.py
                    (45-accounts, 46-accounts-linux, 47-accounts-macos: users and groups;
                    48-checks: the Security section's read-only checks; 52-files: Files and the
-                   editor, every change through a checked folder descriptor)
+                   editor, every change through a checked folder descriptor; 54-processes: the
+                   process list, ending and starting, never through a shell)
 src/ps/NN-*.ps1    Windows backend: system actions in PowerShell
 src/cs/NN-*.cs     Windows network core (TLS, HTTP, WebSockets, ConPTY), compiled at start via Add-Type
 vendor/            lada-glass/2.6.0/, xterm-<version>/  (self-hosted, never a CDN)

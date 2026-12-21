@@ -104,6 +104,9 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `GET /api/files/info?path=` | session; `files` on | `{name, path, type, size, items, partial, mtime, ctime, created, mode, mode_octal, owner, group, link_inside}` |
 | `GET /api/files/text?path=` | session; `files` and `editor` on | `{text, mtime_ns, size}`; `413 too_large` over 1 MiB; `415 not_text` |
 | `POST /api/files/text` `{path, text, expect}` | session + origin + header; `files` and `editor` on | `200 {mtime_ns, size}`; `409 changed`; `413 too_large` |
+| `GET /api/processes[?auto=1]` | session; `processes` on | `{me, elevated, total_mem, processes:[{pid, ppid, name, user, cpu_pct, mem, command, start}]}` (see "Processes"); `auto=1` is not activity |
+| `POST /api/processes/end` `{pid, start, force}` | session + origin + header; `processes` on | `204`; `400 protected`; `404 not_found`; `409 changed`; `403 not_elevated` / `permission_denied` |
+| `POST /api/processes/start` `{command}` | session + origin + header; `processes` on | `201 {pid}`; `400 bad_command`; `404 not_found`; `403 permission_denied` |
 | `GET /api/security` | session; `security` on | `{checks:[{id, title, state, detail, how}], checked_at}` (see "Security checks") |
 | `WS /ws/stats` | session + `Origin` at the handshake; `dashboard` on | A stats object (as `/api/stats`) every 2 s; closed with code 1008 within 1 s of the session ending (logout) |
 
@@ -337,6 +340,30 @@ depth, links not followed) stop at 100 000 entries or 3 s with `partial: true`. 
 `FEATURES["files"]` off refuses all of these with `403 feature_off`; `FEATURES["editor"]` off refuses
 only `/api/files/text`.
 
+## Processes
+
+Implemented by the Python server (macOS and Linux); the Windows server gets the same routes when its
+system actions are built (contract tests skip for `ps` until then). `me` is the account SimpleAdmin
+runs as and `elevated` whether it has administrator rights. Each process: `name` (Linux: the kernel's
+short name; macOS: the program's file name), `user`, `cpu_pct` (percent of one core, so a busy
+multi-threaded program can pass 100; Linux measures it between this listing and the last one, or
+over 0.25 s on the first; macOS takes `ps`'s figure), `mem` (resident bytes), `command` (the full
+command line; a Linux kernel thread's is its name in brackets) and `start`, a token of when it
+started (Linux: clock ticks after boot; macOS: `ps`'s `lstart`).
+
+End: `pid` a whole number, `start` the token from the list, `force` `false` for SIGTERM or `true`
+for SIGKILL. The token is checked just before the signal: a PID that now belongs to another process
+gives `409 changed`. PID 0 and 1, SimpleAdmin itself and its parent give `400 protected`. Another
+user's process without administrator rights gives `403 not_elevated`.
+
+Start: `command` is one line of at most 4096 characters, split as a POSIX shell splits words (quotes
+and backslashes) and run as an argument list, never through a shell: `;`, `|`, `>` and `$x` are
+plain text. The program is looked up on `PATH` first (`404 not_found` if missing). It runs in the
+home folder as SimpleAdmin's account, in a new session, with no input and its output discarded.
+
+`GET /api/processes?auto=1` is the page's own refresh: it doesn't count as activity for the idle
+timeout, so an open Processes page doesn't keep an idle server running.
+
 ## Security checks
 
 Read-only. `state` is `ok`, `attention` or `unknown` (a tool is missing, needs root, or gave output
@@ -403,4 +430,5 @@ under the rule in "General" (an authenticated `/api/` request other than `GET /a
 from the moment the server starts listening if there has been none. When it runs out the server
 stops, printing `SimpleAdmin stopped.`. `idle_remaining_s` in `/api/stats` is the time left, or
 `null` when the timeout is 0. Reading `/api/stats` is itself activity and resets the timer;
-polling `GET /api/session`, loading the page or assets, and `WS /ws/stats` pushes do not.
+polling `GET /api/session`, `GET /api/processes?auto=1`, loading the page or assets, and
+`WS /ws/stats` pushes do not.

@@ -55,7 +55,7 @@ Linux, and runs only while you need it.
 | Dashboard | Live CPU, memory and GPU graphs, the fullest disk, plus uptime, hostname, OS and IP addresses, and two lines saying whether SimpleAdmin is reachable from your local network and from the internet. GPU usage shows where the system reports it without administrator rights (macOS, AMD and NVIDIA on Linux, Windows) |
 | Files | Browse, upload (drag and drop), download, new file and folder, rename, cut, copy, paste, move, delete and properties from a right-click menu, inside `FILE_ROOT` (macOS and Linux; Windows follows) |
 | Editor | Open and save text files (UTF-8, up to 1 MB) in the browser, with line numbers, syntax colours, "Line X of N, column C" and a check for changes made elsewhere |
-| Processes | Sortable, searchable list; end a process; start a command |
+| Processes | Every process with name, PID, user, CPU and memory, sortable and searchable and refreshed every 3 s; end or force-end a process after a confirmation; start a command (macOS and Linux; Windows follows) |
 | Terminal | A real terminal (bash/zsh, or PowerShell on Windows) with colours and full-screen programs |
 | Services | List services and start, stop or restart them (systemd, launchd, Windows services) |
 | Logs | Read system logs with a filter, a time range and live follow |
@@ -129,6 +129,15 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
   elevated and explains when an action needs it.
 - **Reach it through the Windows firewall:** run it as administrator. It then adds a temporary
   firewall rule for its port and removes it when it stops.
+- **See and end processes:** open **Processes**. The busiest processes come first; click a column
+  heading to sort by it (again to reverse), and type in the search field to find a process by
+  name, command line, user or PID. The list refreshes every 3 seconds; **Pause** holds it still.
+  Click a name for its full command line. **End** asks a process to stop (it can save and tidy
+  up); **Force end** stops it at once. Both ask first. Ending another user's process needs
+  SimpleAdmin to run as administrator or root. **Start a command** runs one program, such as
+  `rsync -a /src /dst`, in your home folder: it is split into words like a shell would, but runs
+  without one, so pipes, `;` and `$variables` don't work, and its output isn't shown (use the
+  Terminal for that).
 - **Work with files:** open **Files**. It shows `FILE_ROOT` (the whole disk, `/` on macOS and Linux and `C:` on Windows, unless set) and
   can't go above it; links that point outside it are shown but can't be opened. Hidden files (names
   starting with a dot) appear only when **Show hidden files** is ticked; the browser remembers it. Click a folder to
