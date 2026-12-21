@@ -219,3 +219,24 @@ test("switching to Programs while the first ports load fails shows the programs,
   await expect(page.locator(".sa-proc")).toHaveCount(PROCS.length, { timeout: 2800 });
   expect(errors).toEqual([]);
 });
+
+test("a refresh queued behind a running load still goes out as a refresh (auto=1)", async ({ page, server }) => {
+  const asked = [];
+  let first = true;
+  await page.route(/\/api\/processes(\?.*)?$/, async (route) => {
+    const url = new URL(route.request().url());
+    asked.push(url.search);
+    if (first) {
+      first = false;
+      await new Promise((r) => setTimeout(r, 1200));
+    }
+    return route.fulfill({ json: { me: ME, elevated: false, total_mem: 8e9, processes: PROCS } });
+  });
+  await login(page, server);
+  await page.goto(`${server.base_url}/#/processes`);
+  await expect.poll(() => asked.length).toBe(1);
+  // the tab coming back asks for a refresh while the first load still runs
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect.poll(() => asked.length, { timeout: 2500 }).toBe(2);
+  expect(asked[1]).toBe("?auto=1");
+});

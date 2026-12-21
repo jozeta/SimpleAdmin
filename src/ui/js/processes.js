@@ -56,7 +56,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
   let destroyed = false;
   let timer = 0;
   let loading = false;
-  let again = false;  // another load was asked for while one ran
+  let again = null;  // {auto} of the load(s) asked for while one ran: auto only if all of them were
   let liveDetails = null;  // the open details dialog's update, run after each refresh
   let view = viewFromHash();
   let tree = false;
@@ -156,7 +156,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     clearTimeout(timer);
     if (loading) {
       // a load is running, maybe for the other view: run another one as soon as it ends
-      again = true;
+      again = { auto: auto && (again ? again.auto : true) };
       return;
     }
     loading = true;
@@ -190,8 +190,9 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
       if (liveDetails) liveDetails();
     }
     if (again) {
-      again = false;
-      load({ quiet: true });
+      const next = again;
+      again = null;
+      load({ quiet: true, auto: next.auto });
       return;
     }
     schedule();
