@@ -313,6 +313,40 @@ test.describe("overview", () => {
     await expect(page.locator(".sa-log-ov-table tbody tr")).toHaveCount(3);
   });
 
+  test("the zoomed range is kept to the second in the boxes", async ({ page, server }) => {
+    const calls = await fake(page);
+    await openLogs(page, server);
+    await page.locator(".sa-log-bar-tools").getByText("UTC").click();
+    await page.locator(".sa-log-col").last().click();
+    await expect.poll(() => calls.length).toBe(2);
+    const last = summaryAnswer().buckets.at(-1).t;
+    await expect(page.getByLabel("From", { exact: true })).toHaveValue(new Date(last * 1000).toISOString().slice(0, 19).replace("T", " "));
+    // the next search (a source) keeps exactly that range
+    await page.locator(".sa-log-overview").getByRole("button", { name: /^kernel/ }).click();
+    await expect.poll(() => calls.length).toBe(3);
+    expect(Number(calls[2].since)).toBe(last);
+    expect(Number(calls[2].until)).toBe(last + 15);
+  });
+
+  test("a late count doesn't show over the surrounding entries, and a failed one comes back after", async ({ page, server }) => {
+    await fake(page);
+    let release;
+    const held = new Promise((r) => { release = r; });
+    await page.route("**/api/logs/summary?*", async (route) => {
+      await held;
+      return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "busy", message: "Other searches are running." }) });
+    });
+    await openLogs(page, server);
+    await rows(page).nth(0).locator(".sa-log-open").click();
+    await page.locator("dialog.sa-log-details").getByRole("button", { name: "Show surrounding entries" }).click();
+    await expect(page.getByRole("button", { name: "Back to results" })).toBeVisible();
+    release();
+    await page.waitForTimeout(300);
+    await expect(page.locator(".sa-log-overview")).toBeHidden();
+    await page.getByRole("button", { name: "Back to results" }).click();
+    await expect(page.locator(".sa-log-overview")).toContainText("The counts couldn't be read");
+  });
+
   test("a top source filters the search", async ({ page, server }) => {
     const calls = await fake(page);
     await openLogs(page, server);

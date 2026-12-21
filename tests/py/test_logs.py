@@ -824,3 +824,59 @@ class PresetTests(unittest.TestCase):
                 with self.subTest(label=label, line=line):
                     self.assertTrue(record[label].search(line))
         self.assertFalse(record["File changes"].search("Logged in (from x)"))
+
+
+class SummaryReviewTests(unittest.TestCase):
+    def test_any_span_gives_at_most_60_buckets(self):
+        for span in (400 * 86400, 10 ** 9, 10 ** 13, 10 ** 15):
+            with self.subTest(span=span):
+                self.assertLessEqual(span / sa.summary_bucket(span), 60)
+        q = query(since=-1e13, until=0.0)
+        s = sa.log_summary(iter(()), q)
+        self.assertLessEqual(len(s["buckets"]), 61)
+
+    def slow_journal(self, gate):
+        line = json.dumps({"__REALTIME_TIMESTAMP": str(int((NOW - 1) * 1e6)), "PRIORITY": "3",
+                           "MESSAGE": "x", "SYSLOG_IDENTIFIER": "app"})
+
+        def lines(argv):
+            def endless():
+                while True:
+                    gate.wait()
+                    time.sleep(0.001)
+                    yield line
+            return endless()
+        return FakeLines(lines)
+
+    def test_summaries_dont_take_the_search_slots(self):
+        gate = threading.Event()
+        gate.set()
+        logs = sa.Logs(platform="linux", elevated=True, lines=self.slow_journal(gate),
+                       has_journald=True, max_searches=1, slot_wait=0.2)
+        t = threading.Thread(target=logs.summary, args=(query(since=NOW - 600, until=NOW),),
+                             kwargs={"owner": "a"}, daemon=True)
+        t.start()
+        time.sleep(0.2)
+        page = logs.search(query(since=NOW - 600, until=NOW, limit=5))  # not 503 busy
+        self.assertEqual(len(page["entries"]), 5)
+        logs.summary(query(since=NOW - 600, until=NOW), owner="a", cap=10)  # stops the first
+        t.join(5)
+        self.assertFalse(t.is_alive())
+
+    def test_a_newer_summary_stops_the_older_one_from_the_same_login(self):
+        gate = threading.Event()
+        gate.set()
+        logs = sa.Logs(platform="linux", elevated=True, lines=self.slow_journal(gate),
+                       has_journald=True)
+        out = {}
+        t = threading.Thread(target=lambda: out.update(
+            first=logs.summary(query(since=NOW - 600, until=NOW), owner="a")), daemon=True)
+        t.start()
+        time.sleep(0.3)
+        started = time.monotonic()
+        second = logs.summary(query(since=NOW - 600, until=NOW), owner="a", cap=10)
+        t.join(5)
+        self.assertFalse(t.is_alive())
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertTrue(out["first"]["partial"])
+        self.assertEqual(second["total"], 10)

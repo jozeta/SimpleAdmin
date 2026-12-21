@@ -236,8 +236,8 @@ export function mountLogs(page) {
       }
       rangeSel.value = "custom";
       custom.hidden = false;
-      fromBox.value = stamp(Math.floor(since / 60) * 60, utc).slice(0, 16);
-      toBox.value = stamp(Math.ceil(until / 60) * 60, utc).slice(0, 16);
+      fromBox.value = stamp(since, utc);  // to the second, so the next search keeps this range
+      toBox.value = stamp(until, utc);
       delete q.last;
       newSearch({ ...q, since: String(since), until: String(until) });
     },
@@ -264,6 +264,7 @@ export function mountLogs(page) {
   function newSearch(q) {
     around = null;
     aroundBar.hidden = true;
+    overview.reveal();
     showKey();
     search(q);
     count(q);

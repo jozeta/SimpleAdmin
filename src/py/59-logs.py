@@ -349,7 +349,7 @@ def _file_start(e):
     return int(entry_id[2:]) if entry_id.startswith("f:") else None
 
 
-def _matches(entries, q, helper, deadline):
+def _matches(entries, q, helper, deadline, stop=None):
     """The entries that pass q, in order. With a helper, the regular expression is run on
     batches, each finished even past the deadline (it has its own limit). At the deadline,
     LogsTimeUp names the newest entry not yet checked: the next page starts there, so nothing
@@ -363,7 +363,8 @@ def _matches(entries, q, helper, deadline):
         return [e for e, ok in zip(pending, found) if ok]
     try:
         for e in entries:
-            if deadline is not None and time.monotonic() > deadline:
+            if (deadline is not None and time.monotonic() > deadline) \
+                    or (stop is not None and stop.is_set()):
                 if batch:
                     yield from verdicts()
                 start = _file_start(e)
@@ -464,13 +465,13 @@ def summary_bucket(span):
     for size in _BUCKETS:
         if span / size <= 60:
             return size
-    return _BUCKETS[-1]
+    return math.ceil(span / 60 / 86400) * 86400  # whole days, however long the range
 
 
-def log_summary(entries, q, deadline=None, cap=LOG_SUMMARY_CAP):
+def log_summary(entries, q, deadline=None, cap=LOG_SUMMARY_CAP, stop=None):
     """Every entry that passes q in its range, counted: by time bucket and level, by level and
-    by source (the top LOG_SUMMARY_TOP). Stops at the deadline or after `cap` entries, saying
-    so (partial, reached)."""
+    by source (the top LOG_SUMMARY_TOP). Stops at the deadline, after `cap` entries or once the
+    `stop` event is set, saying so (partial, reached)."""
     since, until = q["since"], q["until"]
     size = summary_bucket(until - since)
     first = math.floor(since / size) * size
@@ -482,7 +483,7 @@ def log_summary(entries, q, deadline=None, cap=LOG_SUMMARY_CAP):
     try:
         if q["mode"] == "regex" and q["pattern"] is not None:
             helper = RegexHelper(q["pattern"])
-        matches = _matches(entries, q, helper, deadline)
+        matches = _matches(entries, q, helper, deadline, stop)
         for e in matches:
             if total >= cap:
                 partial, reached = "count", last
@@ -773,6 +774,10 @@ class Logs:
         self._platform = platform or sys.platform
         self._window_lines = window_lines
         self._slots = threading.BoundedSemaphore(max_searches)
+        # Counting for the overview has slots of its own, so it never holds up a search, and a
+        # newer count from the same login stops the older one (its answer is no longer wanted).
+        self._summary_slots = threading.BoundedSemaphore(max_searches)
+        self._summary_stops = {}
         self._elevated = elevated
         self._lines = lines
         self._files = files
@@ -797,13 +802,29 @@ class Logs:
         return self._run(q, lambda entries, deadline: log_page(entries, q, deadline=deadline),
                          lambda: _page([], False, None, None, q, None))
 
-    def summary(self, q):
-        """Counts over the whole range (log_summary), read from the newest entry down."""
+    def summary(self, q, owner=None, cap=LOG_SUMMARY_CAP):
+        """Counts over the whole range (log_summary), read from the newest entry down. A newer
+        summary for the same `owner` (a login) stops this one."""
         q = dict(q, skip=0, before=None)
-        return self._run(q, lambda entries, deadline: log_summary(entries, q, deadline),
-                         lambda: log_summary(iter(()), q))
+        stop = threading.Event()
+        with self._waiting_lock:
+            older = self._summary_stops.pop(owner, None)
+            if older is not None:
+                older.set()
+            if len(self._summary_stops) >= 256:
+                self._summary_stops.clear()
+            self._summary_stops[owner] = stop
+        try:
+            return self._run(q, lambda entries, deadline: log_summary(entries, q, deadline, cap,
+                                                                      stop),
+                             lambda: log_summary(iter(()), q), self._summary_slots)
+        finally:
+            with self._waiting_lock:
+                if self._summary_stops.get(owner) is stop:
+                    del self._summary_stops[owner]
 
-    def _run(self, q, use, empty):
+    def _run(self, q, use, empty, slots=None):
+        slots = slots or self._slots
         kind, path = self._kind()
         elevated = self._elevated() if callable(self._elevated) else self._elevated
         notes = [] if elevated else [LOG_NOT_ELEVATED_TEXT]
@@ -819,7 +840,7 @@ class Logs:
                 got = False
             else:
                 try:
-                    got = self._slots.acquire(timeout=self._slot_wait)
+                    got = slots.acquire(timeout=self._slot_wait)
                 finally:
                     with self._waiting_lock:
                         self._waiting -= 1
@@ -832,7 +853,7 @@ class Logs:
                           "file": self._file_entries}[kind]
                 page = use(source(q, deadline, path), time.monotonic() + LOG_READ_LIMIT_S)
             finally:
-                self._slots.release()
+                slots.release()
         page.update(source="system", kind=kind, elevated=bool(elevated), notes=notes)
         return page
 

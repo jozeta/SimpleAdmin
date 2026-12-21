@@ -47,6 +47,9 @@ export function mountOverview({ fmt, onZoom, onSource }) {
 
   const hatch = `sa-log-hatch-${++patterns}`;
   let data = null;
+  let shown = false;    // there is something to show (counts, counting or an error)
+  let held = false;     // kept hidden (the surrounding entries are showing)
+  const place = () => { el.hidden = held || !shown; };
   let cols = [];        // the buckets with entries, in time order
   let active = -1;      // the column the keyboard is on
   const onResize = () => { if (data) drawChart(); };
@@ -205,19 +208,22 @@ export function mountOverview({ fmt, onZoom, onSource }) {
     el,
     show(summary) {
       data = summary;
-      el.hidden = false;
+      shown = true;
+      place();
       el.removeAttribute("aria-busy");
       draw();
     },
     loading() {
-      el.hidden = false;
+      shown = true;
+      place();
       el.setAttribute("aria-busy", "true");
       head.replaceChildren(h("span", { class: "lg-muted", text: "Counting…" }));
       note.hidden = true;
     },
     fail(text) {
       data = null;
-      el.hidden = false;
+      shown = true;
+      place();
       el.removeAttribute("aria-busy");
       head.replaceChildren(h("span", { class: "lg-muted", text: `The counts couldn't be read: ${text}` }));
       note.hidden = true;
@@ -225,8 +231,9 @@ export function mountOverview({ fmt, onZoom, onSource }) {
       table.hidden = true;
     },
     redraw() { if (data) draw(); },
-    hide() { el.hidden = true; },
-    reveal() { if (data) el.hidden = false; },
+    // Kept hidden while the surrounding entries show (a late answer included), and back after.
+    hide() { held = true; place(); },
+    reveal() { held = false; place(); },
     destroy() { window.removeEventListener("resize", onResize); },
   };
 }

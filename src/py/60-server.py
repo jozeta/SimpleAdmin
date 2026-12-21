@@ -1003,16 +1003,18 @@ class Handler(BaseHTTPRequestHandler):
             + " (from %s)" % _printable(self._client_ip()))
 
     def _api_logs(self, token):
-        self._logs_call("search")
+        self._logs_call(lambda q: (activity_record if q["source"] == "simpleadmin"
+                                   else self.server.logs).search(q))
 
     def _api_logs_summary(self, token):
-        self._logs_call("summary")
+        # A login's newer count stops its older one: the page only wants the newest.
+        self._logs_call(lambda q: activity_record.summary(q) if q["source"] == "simpleadmin"
+                        else self.server.logs.summary(q, owner=token))
 
-    def _logs_call(self, what):
+    def _logs_call(self, run):
         try:
             q = parse_log_query(self._query())
-            source = activity_record if q["source"] == "simpleadmin" else self.server.logs
-            result = getattr(source, what)(q)
+            result = run(q)
         except LogsError as exc:
             self._error(exc.status, exc.code, exc.message)
             return

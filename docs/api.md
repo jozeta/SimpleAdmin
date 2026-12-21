@@ -496,7 +496,10 @@ entry in the range counted, by time (`buckets` from the first bucket boundary at
 `since`, each `bucket_s` long: 1 s, 5 s, 15 s, 1 min, 5 min, 15 min, 30 min, 1 h, 3 h, 6 h,
 1 day or 7 days, the smallest giving at most 60 buckets), by level, and by source (the top 10).
 Counting stops after 20 s (`partial_reason: "time"`) or 200 000 entries (`"count"`), with
-`reached` how far back it got. Same errors and limits as `/api/logs`.
+`reached` how far back it got. Bucket sizes past 7 days are whole days, so any range gives at
+most 60. Counting has its own two slots, so it never holds up `/api/logs`, and a newer summary of
+the system log from the same login stops the older one (which then answers `partial`). Same
+errors as `/api/logs`.
 
 ## Terminal
 
