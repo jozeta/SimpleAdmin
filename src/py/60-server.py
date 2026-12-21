@@ -9,6 +9,7 @@ import re
 import signal
 import socket
 import ssl
+import subprocess
 import sys
 import threading
 import time
@@ -82,6 +83,8 @@ def feature_for(path):
         return "editor"
     if path == "/api/files" or path.startswith("/api/files/"):
         return "files"
+    if path == "/api/processes" or path.startswith("/api/processes/"):
+        return "processes"
     return FEATURE_PATHS.get(path)
 
 
@@ -90,6 +93,8 @@ def features_for(path):
     feature = feature_for(path)
     if feature is None:
         return ()
+    if path == "/api/processes/start":
+        return ("processes", "terminal")  # running any command is as strong as the terminal
     return ("files", "editor") if feature == "editor" else (feature,)
 
 
@@ -610,6 +615,9 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/api/files/move"): self._api_files_move,
             ("POST", "/api/files/copy"): self._api_files_copy,
             ("GET", "/api/files/info"): self._api_files_info,
+            ("GET", "/api/processes"): self._api_processes,
+            ("POST", "/api/processes/end"): self._api_processes_end,
+            ("POST", "/api/processes/start"): self._api_processes_start,
             ("POST", "/api/keepalive"): self._api_keepalive,
             ("POST", "/api/stop"): self._api_stop,
             ("GET", "/ws/stats"): self._ws_stats,
@@ -643,7 +651,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if feature_for(path) == "users" and not self._users_gate(method, path):
             return
-        self.server.idle.touch()  # only requests that pass every check count as activity
+        # Only requests that pass every check count as activity, and not the Processes page's
+        # own refresh (auto=1): an open page must not keep an idle server running.
+        if not (path == "/api/processes" and self._query().get("auto") == "1"):
+            self.server.idle.touch()
         handler(token)
 
     def _users_gate(self, method, path):
@@ -828,6 +839,41 @@ class Handler(BaseHTTPRequestHandler):
         if self._files_call(self.server.files.new_file, body["path"], body["name"]) \
                 is not _FAILED:
             self._respond(201)
+
+    def _process_call(self, fn, *args):
+        try:
+            return fn(*args)
+        except ProcessError as exc:
+            self._error(exc.status, exc.code, str(exc))
+        except subprocess.TimeoutExpired:
+            self._error(503, "busy", "The system took too long to answer. Try again.")
+        return _FAILED
+
+    def _api_processes(self, token):
+        result = self._process_call(self.server.processes.listing)
+        if result is not _FAILED:
+            self._json(200, result)
+
+    def _api_processes_end(self, token):
+        body = self._read_json()
+        if not isinstance(body, dict):
+            raise _BadRequest(400, "bad_request", "Send pid, start and force.")
+        if self._process_call(self.server.processes.end, body.get("pid"), body.get("start"),
+                              body.get("force")) is not _FAILED:
+            say("Process %d %s (from %s)" % (body["pid"], "force-ended" if body["force"]
+                                              else "asked to end", _printable(self._client_ip())))
+            self._respond(204)
+
+    def _api_processes_start(self, token):
+        body = self._read_json()
+        if not isinstance(body, dict) or not isinstance(body.get("command"), str):
+            raise _BadRequest(400, "bad_request", "Send command as text.")
+        pid = self._process_call(self.server.processes.start, body["command"])
+        if pid is not _FAILED:
+            program = _printable(body["command"].split(None, 1)[0], 80)
+            say("Started %s as process %d (from %s)" % (program, pid,
+                                                        _printable(self._client_ip())))
+            self._json(201, {"pid": pid})
 
     def _move_or_copy_fields(self):
         body = self._body_fields("from", "to")
@@ -1058,6 +1104,7 @@ class Server(ThreadingHTTPServer):
         self._sample_lock = threading.Lock()
         self.security = ChecksCache(self._security_checks)
         self.files = FileArea(settings.file_root)
+        self.processes = Processes(elevated=self.is_elevated)
         self.address_family = socket.AF_INET6 if ":" in settings.bind else socket.AF_INET
         super().__init__((settings.bind, settings.port), Handler)
 

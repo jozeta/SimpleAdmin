@@ -59,6 +59,10 @@ body { min-height: 100dvh; }
 .sa-i-text { --sa-icon: url("icons/text.svg"); }
 .sa-i-sheet { --sa-icon: url("icons/sheet.svg"); }
 .sa-i-cut { --sa-icon: url("icons/cut.svg"); }
+.sa-i-play { --sa-icon: url("icons/play.svg"); }
+.sa-i-pause { --sa-icon: url("icons/pause.svg"); }
+.sa-i-chevron-down, .sa-i-chevron-up { --sa-icon: url("vendor/lada-glass/2.6.0/icons/chevron-down.svg"); }
+.sa-i-chevron-up { transform: rotate(180deg); }
 .sa-i-paste { --sa-icon: url("icons/paste.svg"); }
 .sa-i-rename { --sa-icon: url("icons/rename.svg"); }
 .sa-i-move { --sa-icon: url("icons/move.svg"); }
@@ -483,4 +487,50 @@ body { min-height: 100dvh; }
   .lg-modal.sa-editor { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0;
                         padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
   .sa-ed-frame { font-size: 16px; } /* iOS doesn't zoom into a 16 px field */
+}
+
+/* ---- Processes ---------------------------------------------------------------------------- */
+.sa-proc-page .lg-btn, .sa-proc-modal .lg-btn { min-height: var(--lg-touch); }
+.sa-proc-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lg-space-s) var(--lg-space-m); }
+.sa-proc-search { flex: 1 1 240px; max-width: 420px; }
+.sa-proc-search > input { min-height: var(--lg-touch); padding-left: 34px; }
+.sa-proc-search > .lg-icon { left: 12px; width: 16px; height: 16px; }
+.sa-proc-count { margin: 0 0 0 auto; font-variant-numeric: tabular-nums; }
+.sa-proc-sortby { display: none; align-items: center; gap: var(--lg-space-s); }
+.sa-proc-sortby .lg-select { min-height: var(--lg-touch); }
+.sa-proc-card { padding: 0; overflow: hidden; }
+.sa-proc-card .lg-table-wrap { border: 0; border-radius: 0; }
+.sa-procs { table-layout: fixed; }
+.sa-procs th { padding: 0; }
+.sa-procs td { vertical-align: middle; height: auto; padding: 4px 12px; font-variant-numeric: tabular-nums; }
+.sa-procs .sa-proc-pid { width: 8ch; } .sa-procs .sa-proc-user { width: 14ch; }
+.sa-procs .sa-proc-cpu { width: 10ch; text-align: right; } .sa-procs .sa-proc-mem { width: 11ch; text-align: right; }
+.sa-procs .sa-proc-act { width: calc(6ch + 64px); text-align: right; }
+.sa-procs th.sa-proc-cpu .sa-proc-sort, .sa-procs th.sa-proc-mem .sa-proc-sort { justify-content: flex-end; }
+.sa-proc-sort { display: flex; align-items: center; gap: 4px; width: 100%; min-height: var(--lg-touch); padding: 8px 12px; font: inherit; letter-spacing: inherit;
+                text-transform: inherit; color: inherit; background: none; border: 0; cursor: pointer; border-radius: var(--lg-radius-control); }
+.sa-proc-sort:hover { color: var(--lg-accent); }
+.sa-proc-arrow { width: 12px; height: 12px; }
+.sa-proc-name-cell { display: grid; min-width: 0; }
+.sa-proc-name { font: inherit; font-weight: 600; color: var(--lg-text); background: none; border: 0; padding: 0 4px; margin: -8px 0 -8px -4px; min-height: var(--lg-touch);
+                text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: var(--lg-radius-control); }
+.sa-proc-name:hover { color: var(--lg-accent); text-decoration: underline; }
+.sa-proc-cmd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sa-proc-cmd-full { margin: 0; font-family: var(--lg-mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow: auto; }
+.sa-proc-end { padding-inline: 10px; }
+@media (max-width: 767.98px) {
+  .sa-procs, .sa-procs tbody { display: block; }
+  .sa-procs thead { display: none; }
+  .sa-procs tbody tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: 2px var(--lg-space-s); padding: var(--lg-space-s) var(--lg-space-m); align-items: center; }
+  .sa-procs tbody tr + tr { box-shadow: inset 0 1px 0 var(--lg-line); }
+  .sa-procs tbody tr + tr td { box-shadow: none; }
+  .sa-procs td { display: block; padding: 0; width: auto !important; text-align: left !important; min-width: 0; }
+  .sa-procs td.sa-proc-name-cell { grid-column: 1 / -1; display: grid; overflow: hidden; }
+  .sa-procs td[data-label]::before { content: attr(data-label) " "; color: var(--lg-muted); font-size: var(--lg-fs-label); }
+  .sa-procs td.sa-proc-user { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sa-procs td.sa-proc-act { grid-column: 4; grid-row: 2 / span 2; }
+  .sa-procs td.sa-proc-mem { grid-column: 1 / span 3; }
+  .sa-proc-count { margin-left: 0; width: 100%; }
+  .sa-proc-sortby { display: flex; }
+  .sa-proc-search { max-width: none; }
 }

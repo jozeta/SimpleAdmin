@@ -13,14 +13,14 @@ import { mountDashboard } from "./dashboard.js";
 import { mountUsers } from "./users.js";
 import { mountSecurity } from "./security.js";
 import { mountFiles } from "./files.js";
+import { mountProcesses } from "./processes.js";
 
 export const HISTORY = 150;   // 5 minutes at one frame every 2 s
 
 const SECTIONS = [
   { id: "dashboard", label: "Dashboard", icon: "overview", feature: "dashboard" },
   { id: "files", label: "Files", icon: "folder", feature: "files" },
-  { id: "processes", label: "Processes", icon: "activity", feature: "processes",
-    text: "See what's running, sorted by CPU or memory, and end a process that misbehaves." },
+  { id: "processes", label: "Processes", icon: "activity", feature: "processes" },
   { id: "terminal", label: "Terminal", icon: "terminal", feature: "terminal",
     text: "A real shell on this computer, right in the browser." },
   { id: "services", label: "Services", icon: "service", feature: "services",
@@ -310,6 +310,8 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       view = mountFiles(page, { editor: !(system && system.features && system.features.editor === false) });
     } else if (sec.id === "security") {
       view = mountSecurity(page);
+    } else if (sec.id === "processes") {
+      view = mountProcesses(page, { canStart: !(system && system.features && system.features.terminal === false) });
     } else {
       page.append(
         h("header", { class: "sa-page-head" }, [h("h1", { class: "sa-page-title", text: sec.label })]),
