@@ -37,7 +37,9 @@ test("searches errors and worse in the last 15 minutes and lists them as text", 
   const first = calls[0];
   expect(first.source).toBe("system");
   expect(first.levels).toBe("critical,error,warning");
-  expect(Number(first.until) - Number(first.since)).toBeCloseTo(900, 0);
+  expect(first.last).toBe("900");  // the server's clock decides what "now" is
+  expect(first.since).toBeUndefined();
+  expect(first.until).toBeUndefined();
   await expect(rows(page).nth(0)).toContainText("sshd");
   await expect(rows(page).nth(0).locator(".sa-log-level")).toHaveText("Error");
   await expect(rows(page).nth(1).locator(".sa-log-level")).toHaveText("Warning");
@@ -94,32 +96,37 @@ test("details, copy, filter to the source and the surrounding entries", async ({
   await dialog.getByRole("button", { name: "Copy" }).click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("Failed password for invalid user admin");
   await dialog.getByRole("button", { name: "Show surrounding entries" }).click();
-  await expect.poll(() => calls.length).toBe(2);
+  // After and before the entry are asked apart, so a busy log can't crowd out the entry itself.
+  await expect.poll(() => calls.length).toBe(3);
   expect(calls[1].levels).toBe("critical,error,warning,info,debug");
-  expect(Number(calls[1].since)).toBe(T0 - 120);
+  expect(Number(calls[1].since)).toBe(T0);
   expect(Number(calls[1].until)).toBe(T0 + 120);
+  expect(Number(calls[2].since)).toBe(T0 - 120);
+  expect(Number(calls[2].until)).toBe(T0);
   expect(calls[1].q).toBeUndefined();
   await expect(page.locator(".sa-log-focus")).toContainText("203.0.113.9");
-  await expect(rows(page)).toHaveCount(3);
+  await expect(rows(page)).toHaveCount(3);  // the same entries from both asks, shown once
   await page.getByRole("button", { name: "Back to results" }).click();
   await expect(rows(page).nth(1)).toContainText("disk almost full");
-  expect(calls.length).toBe(2);  // back shows the earlier results without asking again
+  expect(calls.length).toBe(3);  // back shows the earlier results without asking again
   await rows(page).nth(0).locator(".sa-log-open").click();
   await dialog.getByRole("button", { name: "Filter to this source" }).click();
-  await expect.poll(() => calls.length).toBe(3);
-  expect(calls[2].unit).toBe("sshd");
+  await expect.poll(() => calls.length).toBe(4);
+  expect(calls[3].unit).toBe("sshd");
 });
 
 test("Load older asks for the next page and adds it below", async ({ page, server }) => {
   const calls = await fake(page, (params) => (params.skip
     ? answer({ entries: [e({ id: "old", time: T0 - 100, message: "older one" })] })
-    : answer({ more: true, next: { until: T0 - 9, skip: 1 } })));
+    : answer({ more: true, next: { until: T0 - 9, skip: 1 }, since: T0 - 900, until: T0 })));
   await openLogs(page, server);
   await expect(page.locator(".sa-log-summary")).toContainText("older entries match too");
   await page.getByRole("button", { name: "Load older" }).click();
   await expect(rows(page)).toHaveCount(4);
   expect(Number(calls[1].until)).toBe(T0 - 9);
   expect(calls[1].skip).toBe("1");
+  expect(calls[1].last).toBeUndefined();
+  expect(Number(calls[1].since)).toBe(T0 - 900);  // the range the server used, from its answer
   expect(calls[1].levels).toBe(calls[0].levels);
   await expect(page.getByRole("button", { name: "Load older" })).toBeHidden();
 });
@@ -133,7 +140,8 @@ test("export the loaded entries as CSV, safe for spreadsheets", async ({ page, s
   const text = fs.readFileSync(await download.path(), "utf8");
   const lines = text.split("\r\n");
   expect(lines[0]).toBe("time,level,source,unit,pid,user,message");
-  expect(lines[1]).toBe("2026-12-21 09:30:15.000,error,sshd,ssh.service,812,root,Failed password for invalid user admin from 203.0.113.9 port 51234");
+  // Every cell quoted: Excel set to split on ; (Swedish and others) can't find a formula in one.
+  expect(lines[1]).toBe('"2026-12-21 09:30:15.000","error","sshd","ssh.service","812","root","Failed password for invalid user admin from 203.0.113.9 port 51234"');
   expect(text).toContain("\"'=SUM(A1) unit failed\nsecond line\"");
 });
 

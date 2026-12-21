@@ -1291,7 +1291,7 @@ class SessionRemainingContractTests(ContractCase):
 
 class LogsTests(ContractCase):
     KEYS = {"source", "kind", "entries", "more", "next", "partial", "partial_reason", "elevated",
-            "notes"}
+            "notes", "since", "until"}
 
     def test_system_log(self):
         _, client = self.logged_in()
@@ -1303,8 +1303,8 @@ class LogsTests(ContractCase):
         self.assertIn(body["kind"], ("journald", "unified", "file", None))
         self.assertLessEqual(len(body["entries"]), 5)
         for e in body["entries"]:
-            self.assertEqual(set(e), {"id", "time", "level", "source", "pid", "user", "unit",
-                                      "message", "fields"})
+            self.assertEqual(set(e), {"id", "time", "level", "source", "pid", "user", "uid",
+                                      "unit", "message", "fields"})
             self.assertIn(e["level"], ("critical", "error", "warning"))
         times = [e["time"] for e in body["entries"]]
         self.assertEqual(times, sorted(times, reverse=True))
@@ -1312,9 +1312,17 @@ class LogsTests(ContractCase):
     def test_refusals(self):
         _, client = self.logged_in()
         for q in ("source=kernel", "levels=loud", "mode=regex&q=(", "since=10&until=5",
-                  "limit=0", "pid=x", "q=a&q=b"):
+                  "limit=0", "pid=x", "q=a&q=b", "q=a%0Ab", "q=a%00", "mode=regex&q=(a%2B)%2B",
+                  "last=900&since=5", "last=0"):
             resp = client.get("/api/logs?" + q)
             self.assertEqual((resp.status, resp.json()["error"]), (400, "bad_request"), q)
+
+    def test_last_seconds_on_the_servers_clock(self):
+        _, client = self.logged_in()
+        before = time.time()
+        body = client.get("/api/logs?source=simpleadmin&last=60").json()
+        self.assertAlmostEqual(body["until"] - body["since"], 60, places=3)
+        self.assertGreaterEqual(body["until"], before - 1)
 
     def test_simpleadmin_record_has_logins_and_file_changes(self):
         root = Path(tempfile.mkdtemp())

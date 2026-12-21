@@ -416,22 +416,29 @@ is logged on the console, `Service <id> stopped (from <ip>)`, and so is one that
 Implemented by the Python server (macOS and Linux); the Windows server gets the same route with the
 Event Log (contract tests skip for `ps` until then). Read-only.
 
-`GET /api/logs?source=&since=&until=&levels=&q=&mode=&case=&exclude=&unit=&pid=&user=&limit=&skip=`
-→ `{source, kind, entries:[{id, time, level, source, pid, user, unit, message, fields}], more,
-next, partial, partial_reason, elevated, notes:[]}`.
+`GET /api/logs?source=&last=&since=&until=&levels=&q=&mode=&case=&exclude=&unit=&pid=&user=&limit=&skip=`
+→ `{source, kind, since, until, entries:[{id, time, level, source, pid, user, uid, unit, message,
+fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
 
 - `source`: `system` (default) or `simpleadmin`. `kind` says what was read: `journald`
   (`journalctl -o json -r`), `unified` (macOS `log show --style ndjson`), `file`
   (`/var/log/syslog`, else `/var/log/messages`, read from the end), `simpleadmin`, or `null` when
   there is no system log (no entries, and a note).
-- `simpleadmin` is SimpleAdmin's own console lines since it started, the newest 5000 in memory:
+- `simpleadmin` is SimpleAdmin's own console lines since it started, the newest 5000 in memory
+  (refused connections and failed or refused logins, which come from people who aren't logged
+  in, are kept apart, the newest 1000, so they never push the other lines out; IPv6 addresses
+  count per /64 network there, and when 1024 addresses are being counted at once new ones stay
+  quiet):
   start, refused connections, logins (`Logged in`, `Login failed: wrong password`, `Login refused:
   too many attempts`, each with the address; a refused connection or a failed or refused login
   is one line per address a minute, the next one counting the rest), `Logged out`, file changes
   (`Saved`, `Created file`, `Created folder`, `Renamed`, `Moved`, `Copied`, `Uploaded`, `Deleted`),
   process and service actions, terminals opened and closed, user changes, warnings and errors.
 - `since` and `until` are Unix seconds (fractions allowed); `until` defaults to now and `since` to
-  15 minutes before it.
+  15 minutes before it. `last` (seconds, up to 400 days) instead means the last that many seconds
+  on the server's clock (the page sends it for its ready-made ranges, so a device whose clock is
+  behind still sees the newest entries); not together with `since` or `until`. The answer's
+  `since` and `until` are the range used: send them back for older pages.
 - `levels`: a comma-separated set of `critical`, `error`, `warning`, `info`, `debug` (default
   `critical,error,warning`). journald priorities 0–2 are critical, 3 error, 4 warning, 5–6 info, 7
   debug; macOS Fault is critical, Error error, Default and Info info, Debug debug (macOS has no
@@ -440,9 +447,12 @@ next, partial, partial_reason, elevated, notes:[]}`.
   logins) or info.
 - `q` (at most 300 characters) is found in the message or the source name; `mode` `text`
   (substring, the default), `word` (whole word) or `regex` (Python `re`); `case=1` matches case
-  exactly. `exclude` is up to 10 terms, one per line, that leave an entry out (substring, any
-  case). `unit` (source or unit name, exact, any case), `pid` and `user` (name or number) narrow
-  further. On macOS, text mode and `pid` also go into the `log show` predicate, as quoted literals
+  exactly. A regular expression looks at the first 4 KB of each message, and one that repeats,
+  without limit, something that itself repeats (`(a+)+`, `(\w+\s?)+`) is refused: it can run
+  for ever. `exclude` is up to 10 terms, one per line, that leave an entry out (substring, any
+  case). `unit` (source or unit name, exact, any case), `pid` and `user` (name, or the number
+  in `uid`) narrow further. `q`, `unit`, `user` and `exclude` can't hold control characters
+  (other than the newlines between `exclude` terms). On macOS, text mode and `pid` also go into the `log show` predicate, as quoted literals
   and a number; no text from the request reaches any tool otherwise, and nothing runs through a
   shell.
 - Newest first. `limit` is 1–2000 (default 500); `more` says older matches exist and `next`
@@ -451,13 +461,16 @@ next, partial, partial_reason, elevated, notes:[]}`.
   lost nor repeated). Reading stops after 20 s with `partial: true`, `partial_reason: "time"`,
   and a `next` that goes on from how far back the log was read (even when nothing matched yet).
   macOS reads backwards in windows of 1 minute, doubling while each read takes under 2 s, up to 6
-  hours.
+  hours; a window that prints more than 50,000 lines is read again at half the size, and windows
+  then grow no larger. At most 2 system-log searches run at once (`503 busy` for another).
 - Each `message` and field is cut at 16 KB and 2000 characters (ending ` [cut]`); `fields` holds up
   to 40 more name/value pairs (journald fields, or macOS subsystem, category, paths, IDs).
 - Not running as administrator / root: `elevated` is `false` and `notes` says some entries are
   hidden (journald shows only the account's own) or shown as `<private>` (macOS).
 - `400 bad_request` for a malformed value, with why (for a regular expression, Python's reason);
-  `502 failed` when the log can't be read; `403 feature_off` with `FEATURES["logs"]` off.
+  `502 failed` when the log can't be read (also when `journalctl` or `log` fails without printing
+  anything, with what it said); `403 feature_off` with `FEATURES["logs"]` off. journalctl runs
+  with `--all`, so long messages arrive whole (up to the 16 KB cut).
 
 ## Terminal
 

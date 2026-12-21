@@ -30,6 +30,7 @@ const RANGES = [
 ];
 const MAX_HIGHLIGHTS = 5;
 const AROUND_S = 120;
+const AROUND_LIMIT = 1000;  // per side
 
 const pad = (n, w = 2) => String(n).padStart(w, "0");
 
@@ -100,13 +101,15 @@ export function marked(text, finders) {
   return frag;
 }
 
+// Every cell quoted (Excel set to split on ";" would otherwise split an unquoted message into
+// cells of its own), and one that starts like a formula gets a ' first.
 const csvCell = (v) => {
   const s = v === null || v === undefined ? "" : String(v);
-  return /[",\n\r]/.test(s) || /^[=+\-@\t]/.test(s) ? `"${(/^[=+\-@\t]/.test(s) ? "'" : "") + s.replace(/"/g, '""')}"` : s;
+  return `"${(/^[\s=+\-@]/.test(s) ? "'" : "") + s.replace(/"/g, '""')}"`;
 };
 
 export function toCsv(entries, utc) {
-  const head = ["time", "level", "source", "unit", "pid", "user", "message"];
+  const head = ["time", "level", "source", "unit", "pid", "user", "message"];  // plain words: no quotes needed
   const rows = entries.map((e) => [stamp(e.time, utc, true, true), e.level, e.source, e.unit, e.pid, e.user, e.message].map(csvCell).join(","));
   return [head.join(","), ...rows].join("\r\n") + "\r\n";
 }
@@ -242,8 +245,7 @@ export function mountLogs(page) {
       if (since > until) return { problem: "From must be before To." };
       Object.assign(q, { since: String(since), until: String(until) });
     } else {
-      const until = Date.now() / 1000;
-      Object.assign(q, { since: String(until - Number(rangeSel.value)), until: String(until) });
+      q.last = rangeSel.value;  // "now" is the server's clock, which this device's may not match
     }
     return { q };
   }
@@ -276,7 +278,7 @@ export function mountLogs(page) {
     }
     let answer;
     try {
-      answer = await logsApi.search(q);
+      answer = q.around ? await aroundPage(q.around) : await logsApi.search(q);
     } catch (err) {
       if (destroyed || mine !== seq) return;
       go.removeAttribute("aria-busy");
@@ -298,6 +300,11 @@ export function mountLogs(page) {
     } else {
       result = answer;
       asked = q;
+      // A "last …" search continues (Load older) in the range the server used.
+      if (q.last !== undefined && typeof answer.since === "number") {
+        asked = { ...q, since: String(answer.since), until: String(answer.until) };
+        delete asked.last;
+      }
     }
     render();
   }
@@ -494,15 +501,38 @@ export function mountLogs(page) {
     });
     aroundBar.replaceChildren(
       icon("clock"),
-      h("p", { text: `Every entry from 2 minutes before to 2 minutes after ${stamp(e.time, utc)}, with no search or filters. The entry you chose is marked.` }),
+      h("p", { text: `Every entry from 2 minutes before to up to 2 minutes after ${stamp(e.time, utc)}, with no search or filters. The entry you chose is marked.` }),
       back,
     );
     aroundBar.hidden = false;
-    search({
-      source: (asked && asked.source) || "system", levels: LEVELS.map((l) => l.id).join(","),
-      since: String(e.time - AROUND_S), until: String(e.time + AROUND_S), limit: "2000",
-    });
+    search({ around: { entry: e, source: (asked && asked.source) || "system" } });
     back.focus();
+  }
+
+  // The entries after and before e, asked apart: newest first, one ask over the whole span could
+  // fill up with later entries on a busy log and never reach e. The after side narrows until all
+  // of it fits.
+  async function aroundPage({ entry: e, source }) {
+    const base = { source, levels: LEVELS.map((l) => l.id).join(","), limit: String(AROUND_LIMIT) };
+    let span = AROUND_S;
+    let after = await logsApi.search({ ...base, since: String(e.time), until: String(e.time + span) });
+    while (after.more && span > 2) {
+      span = Math.floor(span / 4);
+      after = await logsApi.search({ ...base, since: String(e.time), until: String(e.time + span) });
+    }
+    const before = await logsApi.search({ ...base, since: String(e.time - AROUND_S), until: String(e.time) });
+    const seen = new Set();
+    const entries = after.entries.concat(before.entries).filter((x) => {
+      const k = `${x.id}@${x.time}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    return {
+      ...before, entries, more: false, next: null,
+      partial: after.partial || before.partial, partial_reason: after.partial_reason || before.partial_reason,
+      notes: [...new Set([...(after.notes || []), ...(before.notes || [])])],
+    };
   }
 
   showKey();

@@ -14,6 +14,7 @@ import re
 import select
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -44,6 +45,11 @@ _UNIFIED_FIELDS = ("subsystem", "category", "processImagePath", "senderImagePath
 _WINDOW_FIRST_S = 60
 _WINDOW_MAX_S = 6 * 3600
 _WINDOW_QUICK_S = 2.0  # a window read faster than this doubles the next one
+_WINDOW_LINES = 50_000  # a window that prints more is read again, smaller
+LOG_MAX_SEARCHES = 2  # system-log searches at once
+LOG_REGEX_SCAN = 4096  # a regular expression looks at this much of each message
+LOG_MAX_LAST_S = 400 * 86400
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _SYSLOG_BSD = re.compile(r"^([A-Z][a-z]{2}) +(\d{1,2}) (\d\d):(\d\d):(\d\d) (\S+) (.*)$")
 _SYSLOG_ISO = re.compile(r"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.\d+)?"
                          r"(Z|[+-]\d\d:?\d\d)? (\S+) (.*)$")
@@ -85,10 +91,24 @@ def _log_number(raw, name, integer=False):
 def parse_log_query(raw, now=None):
     """The /api/logs query string ({name: text}) as checked values; raises LogsError (400)."""
     now = time.time() if now is None else now
+    for name in ("q", "unit", "user", "exclude"):
+        text = raw.get(name, "")
+        if name == "exclude":
+            text = text.replace("\r", "").replace("\n", "")
+        if _CONTROL.search(text):
+            raise _log_bad("%s can't hold control characters." % name)
     out = {}
     out["source"] = raw.get("source") or "system"
     if out["source"] not in ("system", "simpleadmin"):
         raise _log_bad("source must be system or simpleadmin.")
+    last = raw.get("last", "")
+    if last != "":
+        if raw.get("since", "") != "" or raw.get("until", "") != "":
+            raise _log_bad("Give last, or since and until, not both.")
+        span = _log_number(last, "last")
+        if not 0 < span <= LOG_MAX_LAST_S:
+            raise _log_bad("last must be from 1 second to 400 days.")
+        raw = dict(raw, since=str(now - span))
     until = raw.get("until", "")
     out["until"] = float(now) if until == "" else _log_number(until, "until")
     since = raw.get("since", "")
@@ -142,12 +162,59 @@ def _log_pattern(q):
         return None
     if q["mode"] == "text":
         return None  # plain substring: no regular expression needed
+    if q["mode"] == "regex" and _nested_repeat(q["q"]):
+        raise _log_bad("The regular expression has a repeat inside a repeat, such as (a+)+, which "
+                       "can take forever on a long line. Write it without one.")
     flags = 0 if q["case"] else re.IGNORECASE
     text = q["q"] if q["mode"] == "regex" else r"\b%s\b" % re.escape(q["q"])
     try:
         return re.compile(text, flags)
     except re.error as exc:
         raise _log_bad("The regular expression doesn't work: %s." % exc) from None
+
+
+try:
+    import re._parser as _re_parser  # Python 3.11 and later
+except ImportError:  # pragma: no cover - Python 3.9 and 3.10
+    import sre_parse as _re_parser
+
+_REPEATS = ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT")
+
+
+def _subpatterns(av):
+    """The parsed sub-patterns inside one node's arguments."""
+    if hasattr(av, "data"):
+        yield av
+    elif isinstance(av, (tuple, list)):
+        for item in av:
+            yield from _subpatterns(item)
+
+
+def _has_repeat(sub):
+    for op, av in sub:
+        if str(op) in _REPEATS and av[1] > 1:
+            return True
+        if any(_has_repeat(s) for s in _subpatterns(av)):
+            return True
+    return False
+
+
+def _nested_repeat(text):
+    """True when the regular expression repeats, without limit, something that itself repeats:
+    the shape that backtracks for ever ((a+)+, (\\w+\\s?)+)."""
+    try:
+        parsed = _re_parser.parse(text)
+    except Exception:  # noqa: BLE001 - re.compile says what is wrong
+        return False
+
+    def walk(sub):
+        for op, av in sub:
+            if str(op) in _REPEATS and av[1] == _re_parser.MAXREPEAT and _has_repeat(av[2]):
+                return True
+            if any(walk(s) for s in _subpatterns(av)):
+                return True
+        return False
+    return walk(parsed)
 
 
 def log_matcher(q):
@@ -161,7 +228,7 @@ def log_matcher(q):
 
     def found(text):
         if pattern is not None:
-            return pattern.search(text) is not None
+            return pattern.search(text[:LOG_REGEX_SCAN]) is not None
         return needle in (text if q["case"] else text.casefold())
 
     def match(e):
@@ -172,7 +239,7 @@ def log_matcher(q):
         if unit and unit not in ((e.get("source") or "").casefold(),
                                  (e.get("unit") or "").casefold()):
             return False
-        if user and user != (e.get("user") or ""):
+        if user and user != (e.get("user") or "") and user != str(e.get("uid", "")):
             return False
         message = e["message"]
         if q["q"] and not (found(message) or found(e.get("source") or "")):
@@ -224,7 +291,7 @@ def log_page(entries, q):
             same += q["skip"]
         nxt = {"until": last, "skip": same}
     return {"entries": out, "more": more, "next": nxt, "partial": partial is not None,
-            "partial_reason": partial}
+            "partial_reason": partial, "since": q["since"], "until": q["until"]}
 
 
 def _cut(text, size=LOG_MAX_MESSAGE):
@@ -270,6 +337,7 @@ def journald_entry(obj, users):
             or "",
             "pid": _int_or_none(obj.get("_PID") or obj.get("SYSLOG_PID")),
             "user": _user_name(_int_or_none(obj.get("_UID")), users),
+            "uid": _int_or_none(obj.get("_UID")),
             "unit": _journal_text(obj.get("_SYSTEMD_UNIT")) or None,
             "message": _cut(_journal_text(obj.get("MESSAGE"))),
             "fields": fields}
@@ -277,7 +345,8 @@ def journald_entry(obj, users):
 
 def journalctl_argv(q):
     lowest = max(_LEVEL_TO_PRIORITY[n] for n in q["levels"])
-    argv = ["journalctl", "-o", "json", "-r", "--no-pager",
+    # --all: without it journalctl writes fields over 4 KB (long messages) as null
+    argv = ["journalctl", "-o", "json", "-r", "--no-pager", "--all",
             "--since=@%d" % math.floor(q["since"]), "--until=@%d" % math.ceil(q["until"])]
     if q["pid"] is not None:
         argv.append("_PID=%d" % q["pid"])
@@ -318,6 +387,7 @@ def unified_entry(obj, users):
             "source": os.path.basename(path) if isinstance(path, str) else "",
             "pid": _int_or_none(obj.get("processID")),
             "user": _user_name(_int_or_none(obj.get("userID")), users),
+            "uid": _int_or_none(obj.get("userID")),
             "unit": obj.get("subsystem") or None,
             "message": _cut(message if isinstance(message, str) else ""),
             "fields": fields}
@@ -389,7 +459,8 @@ def syslog_entry(line, offset, now):
     source, pid, message = (tag.group(1), _int_or_none(tag.group(2)), tag.group(3)) if tag \
         else ("", None, rest)
     return {"id": "f:%d" % offset, "time": t, "level": "info", "source": source, "pid": pid,
-            "user": None, "unit": None, "message": _cut(message), "fields": {"host": host}}
+            "user": None, "uid": None, "unit": None, "message": _cut(message),
+            "fields": {"host": host}}
 
 
 def _lines_backwards(path, block=65536):
@@ -419,10 +490,13 @@ def _lines_backwards(path, block=65536):
 
 def run_lines(argv, deadline):
     """The lines a tool prints, read as they come; LogsTimeUp at the deadline. Closing the
-    generator (enough found) ends the tool."""
+    generator (enough found) ends the tool. A tool that prints nothing and fails is a LogsError
+    (502) with what it said, not an empty log."""
+    errors = tempfile.TemporaryFile()
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, env=_TOOL_ENV, close_fds=True)
+                            stderr=errors, env=_TOOL_ENV, close_fds=True)
     buf = b""
+    printed = False
     try:
         fd = proc.stdout.fileno()
         while True:
@@ -436,24 +510,34 @@ def run_lines(argv, deadline):
             if not chunk:
                 break
             buf += chunk
+            printed = True
             *lines, buf = buf.split(b"\n")
             for line in lines:
                 yield line.decode("utf-8", "replace")
         if buf:
             yield buf.decode("utf-8", "replace")
+        if proc.wait() != 0 and not printed:
+            errors.seek(0)
+            said = " ".join(errors.read(400).decode("utf-8", "replace").split())
+            raise LogsError(502, "failed", "The system log tool failed (%s)%s" % (
+                os.path.basename(argv[0]), ": " + said if said else "."))
     finally:
         if proc.poll() is None:
             proc.kill()
         proc.stdout.close()
         proc.wait()
+        errors.close()
 
 
 class Logs:
     """The system log, searched newest first (docs/api.md "Logs")."""
 
     def __init__(self, platform=None, elevated=False, lines=run_lines, has_journald=None,
-                 files=LOG_SYSLOG_FILES, clock=time.monotonic):
+                 files=LOG_SYSLOG_FILES, clock=time.monotonic, window_lines=_WINDOW_LINES,
+                 max_searches=LOG_MAX_SEARCHES):
         self._platform = platform or sys.platform
+        self._window_lines = window_lines
+        self._slots = threading.BoundedSemaphore(max_searches)
         self._elevated = elevated
         self._lines = lines
         self._files = files
@@ -483,10 +567,16 @@ class Logs:
                     "partial_reason": None}
             notes.append(LOG_NONE_TEXT)
         else:
-            deadline = self._clock() + LOG_READ_LIMIT_S
-            source = {"journald": self._journald_entries, "unified": self._unified_entries,
-                      "file": self._file_entries}[kind]
-            page = log_page(source(q, deadline, path), q)
+            if not self._slots.acquire(blocking=False):
+                raise LogsError(503, "busy", "Other searches of the system log are still running. "
+                                             "Try again in a moment.")
+            try:
+                deadline = self._clock() + LOG_READ_LIMIT_S
+                source = {"journald": self._journald_entries, "unified": self._unified_entries,
+                          "file": self._file_entries}[kind]
+                page = log_page(source(q, deadline, path), q)
+            finally:
+                self._slots.release()
         page.update(source="system", kind=kind, elevated=bool(elevated), notes=notes)
         return page
 
@@ -516,15 +606,19 @@ class Logs:
         if not unified_types(q):
             return  # only "warning" asked for, which macOS doesn't have
         span = _WINDOW_FIRST_S
+        ceiling = _WINDOW_MAX_S  # lowered when a window printed too much
         upper = None  # entries at or after this time came in the previous window
         while end >= floor:
             start = max(floor, end - span)
             began = self._clock()
             found = []
             try:
-                window = list(self._lines(unified_argv(q, start, end), deadline))
+                window = self._window(unified_argv(q, start, end), deadline, span > 1)
             except LogsTimeUp:
                 raise LogsTimeUp(reached=min(end, q["until"])) from None  # this window unread
+            if window is None:  # too much in this window: read it again in smaller pieces
+                ceiling = span = max(1, span // 2)
+                continue
             for line in window:
                 if not line.startswith("{"):
                     continue
@@ -547,11 +641,27 @@ class Logs:
             # Each run of log show costs about 0.7 s however short its window, so windows grow
             # while they read quickly; a window that took long keeps its size.
             if self._clock() - began < _WINDOW_QUICK_S:
-                span = min(span * 2, _WINDOW_MAX_S)
+                span = min(span * 2, ceiling)
             upper = start
             end = start
             if start == floor:
                 break
+
+    def _window(self, argv, deadline, capped):
+        """The lines of one log show run, or None when it printed more than window_lines (only
+        when capped: a window of one second is read whole)."""
+        lines = self._lines(argv, deadline)
+        out = []
+        try:
+            for line in lines:
+                out.append(line)
+                if capped and len(out) > self._window_lines:
+                    return None
+        finally:
+            close = getattr(lines, "close", None)
+            if close:
+                close()
+        return out
 
     def _file_entries(self, q, deadline, path):
         now = time.time()
@@ -583,8 +693,13 @@ def record_level(line):
 class ActivityRecord:
     """SimpleAdmin's own console lines since it started, the newest `keep` in memory."""
 
-    def __init__(self, keep=LOG_RECORD_KEEP, now=time.time):
+    OUTSIDE = ("Refused", "Login failed", "Login refused")
+
+    def __init__(self, keep=LOG_RECORD_KEEP, now=time.time, keep_outside=LOG_RECORD_KEEP // 5):
+        # Lines from people who aren't logged in are kept apart, so however many of them come
+        # they never push out logins, logouts and changes.
         self._lines = collections.deque(maxlen=keep)
+        self._outside = collections.deque(maxlen=keep_outside)
         self._now = now
         self._seq = 0
         self._lock = threading.Lock()
@@ -592,15 +707,17 @@ class ActivityRecord:
     def add(self, line):
         with self._lock:
             self._seq += 1
-            self._lines.append({"id": "s:%d" % self._seq, "time": self._now(),
+            ring = self._outside if line.startswith(self.OUTSIDE) else self._lines
+            ring.append({"id": "s:%d" % self._seq, "seq": self._seq, "time": self._now(),
                                 "level": record_level(line), "source": "simpleadmin",
-                                "pid": os.getpid(), "user": None, "unit": None,
+                                "pid": os.getpid(), "user": None, "uid": None, "unit": None,
                                 "message": _cut(line), "fields": {}})
 
     def search(self, q):
         with self._lock:
-            snapshot = list(self._lines)
-        snapshot.reverse()
+            snapshot = list(self._lines) + list(self._outside)
+        snapshot.sort(key=lambda e: e["seq"], reverse=True)
+        snapshot = [{k: v for k, v in e.items() if k != "seq"} for e in snapshot]
         page = log_page(iter(snapshot), q)
         page.update(source="simpleadmin", kind="simpleadmin", elevated=True, notes=[])
         return page

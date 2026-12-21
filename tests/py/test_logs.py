@@ -395,3 +395,98 @@ class RecordTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewFixTests(unittest.TestCase):
+    def test_control_characters_are_refused(self):
+        for kw in (dict(q="a\nb"), dict(q="a\x00"), dict(unit="x\ty"), dict(user="r\x1b"),
+                   dict(exclude="ok\n\x07bad")):
+            with self.assertRaises(sa.LogsError, msg=kw):
+                query(**kw)
+        self.assertEqual(query(exclude="a\nb")["exclude"], ["a", "b"])  # newlines separate terms
+
+    def test_last_seconds_uses_the_servers_clock(self):
+        q = query(last=3600)
+        self.assertEqual((q["since"], q["until"]), (NOW - 3600, NOW))
+        for kw in (dict(last=3600, since=5), dict(last=0), dict(last=-1), dict(last="x")):
+            with self.assertRaises(sa.LogsError, msg=kw):
+                query(**kw)
+
+    def test_nested_repeats_are_refused(self):
+        for bad in ("(a+)+$", r"(\w+\s?)+$", "(a*)*", "(?:x+y?)+", "((ab)+)+", "(a{2,})+"):
+            with self.assertRaises(sa.LogsError, msg=bad) as cm:
+                query(mode="regex", q=bad)
+            self.assertIn("repeat", cm.exception.message)
+        for ok in (r"Failed password for \w+ from (\d+\.){3}\d+", "(foo|bar)+", r"a+b*c?",
+                   r"\(a+\)+", "[(]a+[)]+"):
+            query(mode="regex", q=ok)
+
+    def test_regex_looks_at_the_first_4_kb(self):
+        long = entry(1, "x" * 5000 + "needle")
+        self.assertFalse(sa.log_matcher(query(mode="regex", q="needle", since=0))(long))
+        self.assertTrue(sa.log_matcher(query(mode="text", q="needle", since=0))(long))
+
+    def test_user_matches_a_name_or_a_number(self):
+        e = entry(1, user="root")
+        e["uid"] = 0
+        m = lambda u: sa.log_matcher(query(user=u, since=0))(e)  # noqa: E731
+        self.assertTrue(m("root"))
+        self.assertTrue(m("0"))
+        self.assertFalse(m("1"))
+        self.assertEqual(sa.journald_entry(JOURNAL[0], users={0: "root"})["uid"], 0)
+        self.assertEqual(sa.unified_entry(UNIFIED, users={})["uid"], 501)
+
+    def test_journalctl_shows_long_fields(self):
+        self.assertIn("--all", sa.journalctl_argv(query()))
+
+    def test_a_failing_tool_is_an_error_not_an_empty_log(self):
+        argv = ["/bin/sh", "-c", "echo 'Bad predicate' >&2; exit 64"]
+        with self.assertRaises(sa.LogsError) as cm:
+            list(sa.run_lines(argv, time.monotonic() + 5))
+        self.assertEqual(cm.exception.status, 502)
+        self.assertIn("Bad predicate", cm.exception.message)
+        self.assertEqual(list(sa.run_lines(["/bin/echo", "hi"], time.monotonic() + 5)), ["hi"])
+
+    def test_closing_early_is_not_a_failure(self):
+        lines = sa.run_lines(["/bin/sh", "-c", "yes"], time.monotonic() + 5)
+        self.assertEqual(next(lines), "y")
+        lines.close()  # kills yes: no error
+
+    def test_lines_from_people_not_logged_in_cannot_push_out_actions(self):
+        rec = sa.ActivityRecord(keep=3, keep_outside=2, now=lambda: NOW)
+        rec.add("Logged in (from 10.0.0.1)")
+        rec.add("Deleted /etc/x (from 10.0.0.1)")
+        for i in range(50):
+            rec.add(f"Login failed: wrong password (from fd00::{i})")
+            rec.add(f"Refused connection from 8.8.8.{i} (not in ALLOWED_NETWORKS)")
+        msgs = [e["message"] for e in rec.search(query(source="simpleadmin", since=0,
+                                                       levels="info,warning"))["entries"]]
+        self.assertIn("Logged in (from 10.0.0.1)", msgs)
+        self.assertIn("Deleted /etc/x (from 10.0.0.1)", msgs)
+        self.assertEqual(len(msgs), 4)
+
+    def test_too_many_lines_in_a_window_make_it_smaller(self):
+        def lines(argv):
+            start = int(argv[argv.index("--start") + 1][1:])
+            end = int(argv[argv.index("--end") + 1][1:])
+            for t in range(start, end + 1):  # one entry a second
+                stamp = time.strftime("%Y-%m-%d %H:%M:%S.000000%z", time.localtime(t))
+                yield json.dumps(dict(UNIFIED, timestamp=stamp))
+        fake = FakeLines(lines)
+        logs = sa.Logs(platform="darwin", elevated=True, lines=fake, has_journald=False,
+                       clock=lambda: 0.0, window_lines=100)
+        page = logs.search(query(limit=2000, since=NOW - 1000))
+        self.assertGreater(len(page["entries"]), 900)
+        spans = [int(c[c.index("--end") + 1][1:]) - int(c[c.index("--start") + 1][1:])
+                 for c in fake.calls]
+        self.assertTrue(all(s <= 100 for s in spans[2:]), spans)
+
+    def test_only_a_few_searches_at_once(self):
+        logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: []),
+                       has_journald=True, max_searches=1)
+        self.assertTrue(logs._slots.acquire(blocking=False))
+        with self.assertRaises(sa.LogsError) as cm:
+            logs.search(query())
+        self.assertEqual(cm.exception.status, 503)
+        logs._slots.release()
+        logs.search(query())

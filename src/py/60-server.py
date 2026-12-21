@@ -390,9 +390,20 @@ class RefusalLog:
         self._lock = threading.Lock()
         self._seen = {}  # ip -> [time of the last printed line, refusals since]
 
+    @staticmethod
+    def _group(ip):
+        """IPv6 addresses count per /64 network: one machine can take as many as it likes."""
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return ip
+        if addr.version == 6 and addr.ipv4_mapped is None:
+            return str(ipaddress.ip_network("%s/64" % addr, strict=False))
+        return ip
+
     def note(self, ip, text=REFUSED_TEXT):
         """The line to print for this address (text with %s for it), or None to stay quiet."""
-        key = (text, ip)
+        key = (text, self._group(ip))
         with self._lock:
             now = self._now()
             entry = self._seen.get(key)
@@ -403,8 +414,8 @@ class RefusalLog:
             if entry is None and len(self._seen) >= self.MAX_IPS:
                 for stale in [k for k, e in self._seen.items() if now - e[0] >= self.WINDOW]:
                     del self._seen[stale]
-                while len(self._seen) >= self.MAX_IPS:
-                    del self._seen[min(self._seen, key=lambda k: self._seen[k][0])]
+                if len(self._seen) >= self.MAX_IPS:
+                    return None  # all fresh: stay quiet rather than forget one of them
             self._seen[key] = [now, 0]
         line = text % ip
         return line + (" (%d more)" % more if more else "")

@@ -112,6 +112,21 @@ class RefusalLogTests(unittest.TestCase):
         self.assertIsNotNone(log.note("10.9.9.9"))
         self.assertIsNone(log.note("10.9.9.9"))
 
+    def test_ipv6_counts_per_network(self):
+        clock = Clock()
+        log = sa.RefusalLog(now=clock)
+        self.assertIsNotNone(log.note("fd00:1:2:3::1"))
+        self.assertIsNone(log.note("fd00:1:2:3::99"))  # same /64
+        self.assertIsNotNone(log.note("fd00:1:2:4::1"))
+
+    def test_a_full_table_stays_quiet_instead_of_forgetting(self):
+        clock = Clock()
+        log = sa.RefusalLog(now=clock)
+        for i in range(sa.RefusalLog.MAX_IPS):
+            log.note(f"10.0.{i // 256}.{i % 256}")
+        self.assertIsNone(log.note("10.9.9.9"))  # every entry is fresh: nothing to make room
+        self.assertIsNone(log.note("10.0.0.0"))  # and the old ones are still collapsed
+
     def test_memory_is_bounded(self):
         clock = Clock()
         log = sa.RefusalLog(now=clock)
