@@ -1366,6 +1366,12 @@ class Handler(BaseHTTPRequestHandler):
                     if follow.failed:
                         # what came before the log stopped is sent first
                         for rest in follow.drain():
+                            if self.server.stopping.is_set():
+                                self._ws_close(sock, 1001)
+                                return
+                            if not self.server.sessions.valid(token):
+                                self._ws_close(sock, 1008)
+                                return
                             self._ws_send(sock, json.dumps(dict(rest, type="entries"))
                                           .encode("utf-8"), WS_TEXT)
                         self._ws_send(sock, json.dumps({"type": "error", "error": "failed",

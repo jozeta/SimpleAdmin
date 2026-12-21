@@ -546,8 +546,10 @@ errors as `/api/logs`.
   with what it said, and code 1011. A stream line over 64 KB is skipped and counted in
   `dropped` (lines up to 1 MB arrive whole). A binary file is refused as a search refuses it
   (`4415 not_text`). With a regular expression, entries wait for it apart from the matches (up
-  to 20 000, then counted in `dropped`), so ones that don't match never push matches out. When
-  the tool stops, the entries still waiting are sent before the error. With only `warning`
+  to 20 000 or 32 MB, then counted in `dropped`), so ones that don't match never push matches
+  out; if the expression fails (too slow), what waited is counted and following ends. When the
+  tool stops, the entries still waiting are sent before the error, for up to 2 s (the rest
+  counted in `dropped`). With only `warning`
   asked for on macOS (which has no such level) nothing comes.
   Logging out closes it with 1008 within about a second (a few with a regular expression,
   which may take up to 2 s on a batch); stopping the

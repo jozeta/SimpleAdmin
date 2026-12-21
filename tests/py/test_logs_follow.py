@@ -357,3 +357,68 @@ class FollowReviewTests(unittest.TestCase):
         got, dropped = wait_for(f, 1, timeout=15)
         self.assertEqual([e["message"] for e in got], ["sshd Accepted key"])
         self.assertEqual(dropped, 0)
+
+    def test_entries_waiting_for_the_regex_are_bounded_by_size_too(self):
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True)
+        with mock.patch.object(sa, "follow_argv", lambda kind, q: script([])):
+            f = logs.follow(query(q="x", mode="regex"))
+        self.addCleanup(f.close)
+        big = {"id": "b", "time": 1.0, "level": "error", "source": "s", "pid": 1, "user": None,
+               "uid": None, "unit": None, "message": "m" * 16_000,
+               "fields": {f"F{i}": "v" * 2000 for i in range(40)}}
+        for _ in range(2000):
+            f._add(dict(big))
+        self.assertLessEqual(f._unchecked_bytes, sa._FOLLOW_UNCHECKED_BYTES)
+        self.assertLess(len(f._unchecked), 2000)
+        self.assertGreater(f.take()["dropped"], 0)
+
+    def test_drain_is_a_generator_bounded_in_time(self):
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True)
+        with mock.patch.object(sa, "follow_argv", lambda kind, q: script([])):
+            f = logs.follow(query())
+        self.addCleanup(f.close)
+        for i in range(1000):
+            f._add({"id": str(i), "time": 1.0, "level": "error", "source": "", "pid": None,
+                    "user": None, "uid": None, "unit": None, "message": "m", "fields": {}})
+        batches = f.drain()
+        self.assertFalse(isinstance(batches, list))
+        self.assertEqual(len(next(batches)["entries"]), 200)
+
+    def regex_follow(self):
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True)
+        with mock.patch.object(sa, "follow_argv", lambda kind, q: script([])):
+            f = logs.follow(query(q="wanted", mode="regex"))
+        self.addCleanup(f.close)
+        return f
+
+    @staticmethod
+    def plain(i, message="noise"):
+        return {"id": str(i), "time": 1.0, "level": "error", "source": "", "pid": None,
+                "user": None, "uid": None, "unit": None, "message": message, "fields": {}}
+
+    def test_drain_checks_every_waiting_entry_or_counts_it(self):
+        f = self.regex_follow()
+        for i in range(3000):
+            f._add(self.plain(i))
+        f._add(self.plain(3000, "wanted"))
+        with mock.patch.object(sa, "_FOLLOW_REGEX_S", 0.0):  # one regex batch a take
+            batches = list(f.drain())
+        sent = [e["message"] for b in batches for e in b["entries"]]
+        self.assertEqual(sent, ["wanted"])
+        with mock.patch.object(sa, "_FOLLOW_REGEX_S", 0.0):
+            for i in range(3000):
+                f._add(self.plain(i))
+            batches = list(f.drain(limit_s=0.0))
+        self.assertEqual(sum(b["dropped"] for b in batches), 3000)
+
+    def test_a_failing_regex_counts_what_it_lost_and_stops_storing(self):
+        f = self.regex_follow()
+        for i in range(100):
+            f._add(self.plain(i))
+        too_slow = sa.LogsError(400, "bad_request", "too long")
+        with mock.patch.object(f._regex, "search_many", side_effect=too_slow):
+            batch = f.take()
+        self.assertEqual(f.failed, "too long")
+        self.assertEqual(batch["dropped"], 100)
+        f._add(self.plain(200))
+        self.assertEqual(len(f._unchecked), 0)

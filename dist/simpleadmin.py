@@ -22594,6 +22594,12 @@ _FOLLOW_READ_BYTES = 4 * 1024 * 1024  # of a followed file read at most on one p
 _STREAM_LINE_MAX = 1024 * 1024  # one JSON line of journalctl -f / log stream read at most
 _FOLLOW_REGEX_S = 0.3  # time a take gives the regular expression for entries waiting
 _FOLLOW_UNCHECKED = 20_000  # entries waiting for the regular expression at most
+_FOLLOW_UNCHECKED_BYTES = 32 * 1024 * 1024  # and their text at most
+_FOLLOW_DRAIN_S = 2.0  # sending what waits after the log stopped takes at most this long
+
+
+def _entry_size(e):
+    return len(e["message"]) + sum(len(k) + len(v) for k, v in e["fields"].items()) + 200
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _SYSLOG_BSD = re.compile(r"^([A-Z][a-z]{2}) +(\d{1,2}) (\d\d):(\d\d):(\d\d) (\S+) (.*)$")
 _SYSLOG_ISO = re.compile(r"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.\d+)?"
@@ -24269,6 +24275,7 @@ class LogFollow:
         self._lock = threading.Lock()
         self._waiting = collections.deque()  # matches, ready to send
         self._unchecked = collections.deque()  # waiting for the regular expression
+        self._unchecked_bytes = 0
         self._queue = queue
         self._dropped = 0
         self._closed = False
@@ -24292,15 +24299,17 @@ class LogFollow:
         return self._failed or self._feed.failed
 
     def _add(self, e):
-        if not self._match(e):
+        if self._failed or not self._match(e):
             return
         with self._lock:
             if self._regex is not None:
                 # checked in take(); kept apart so entries that don't match never push out
                 # matches (a busy log may still outrun the expression: then counted)
                 self._unchecked.append(e)
-                if len(self._unchecked) > _FOLLOW_UNCHECKED:
-                    self._unchecked.popleft()
+                self._unchecked_bytes += _entry_size(e)
+                while len(self._unchecked) > _FOLLOW_UNCHECKED \
+                        or self._unchecked_bytes > _FOLLOW_UNCHECKED_BYTES:
+                    self._unchecked_bytes -= _entry_size(self._unchecked.popleft())
                     self._dropped += 1
                 return
             self._queue_match(e)
@@ -24312,20 +24321,31 @@ class LogFollow:
             self._dropped += 1
 
     def _check_regex(self):
-        """Runs the regular expression on entries waiting for it, for up to _FOLLOW_REGEX_S."""
+        """Runs the regular expression on entries waiting for it: a batch, then more for up to
+        _FOLLOW_REGEX_S."""
         end = time.monotonic() + _FOLLOW_REGEX_S
-        while time.monotonic() < end:
+        while True:
             with self._lock:
                 batch = [self._unchecked.popleft()
                          for _ in range(min(_REGEX_BATCH, len(self._unchecked)))]
+                self._unchecked_bytes -= sum(_entry_size(e) for e in batch)
             if not batch:
                 return
-            found = self._regex.search_many([(e["message"], e.get("source") or "")
-                                             for e in batch])
+            try:
+                found = self._regex.search_many([(e["message"], e.get("source") or "")
+                                                 for e in batch])
+            except LogsError:
+                with self._lock:  # this batch, and all still waiting, are lost: counted
+                    self._dropped += len(batch) + len(self._unchecked)
+                    self._unchecked.clear()
+                    self._unchecked_bytes = 0
+                raise
             with self._lock:
                 for e, ok in zip(batch, found):
                     if ok:
                         self._queue_match(e)
+            if time.monotonic() >= end:
+                return
 
     def _lose(self):
         with self._lock:
@@ -24345,16 +24365,27 @@ class LogFollow:
             dropped, self._dropped = self._dropped, 0
         return {"entries": batch, "dropped": dropped}
 
-    def drain(self, n=LOG_FOLLOW_BATCH):
-        """After the log stopped: every batch still waiting (each as take gives it)."""
-        out = []
+    def drain(self, n=LOG_FOLLOW_BATCH, limit_s=_FOLLOW_DRAIN_S):
+        """After the log stopped: the batches still waiting, one at a time (each as take gives
+        it), for up to limit_s; the caller checks the session between them."""
+        end = time.monotonic() + limit_s
         while True:
+            if time.monotonic() >= end:
+                with self._lock:  # what is left isn't sent: counted
+                    left = len(self._unchecked) + len(self._waiting) + self._dropped
+                    self._unchecked.clear()
+                    self._waiting.clear()
+                    self._unchecked_bytes = self._dropped = 0
+                if left:
+                    yield {"entries": [], "dropped": left}
+                return
             batch = self.take(n)
-            if not batch["entries"] and not batch["dropped"]:
-                return out
-            out.append(batch)
-            if self._regex is not None and len(out) > 100:
-                return out
+            if batch["entries"] or batch["dropped"]:
+                yield batch
+            with self._lock:
+                done = not self._unchecked and not self._waiting
+            if done or (self._failed and not self._waiting):
+                return
 
     def close(self):
         with self._lock:
@@ -25736,6 +25767,12 @@ class Handler(BaseHTTPRequestHandler):
                     if follow.failed:
                         # what came before the log stopped is sent first
                         for rest in follow.drain():
+                            if self.server.stopping.is_set():
+                                self._ws_close(sock, 1001)
+                                return
+                            if not self.server.sessions.valid(token):
+                                self._ws_close(sock, 1008)
+                                return
                             self._ws_send(sock, json.dumps(dict(rest, type="entries"))
                                           .encode("utf-8"), WS_TEXT)
                         self._ws_send(sock, json.dumps({"type": "error", "error": "failed",
