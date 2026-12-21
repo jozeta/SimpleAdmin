@@ -588,4 +588,33 @@ test.describe("the search in the page address", () => {
     await expect.poll(() => calls.length).toBe(1);
     expect(calls[0].mode).toBe("regex");
   });
+
+  test("a file link whose list can't be read says that, and a reversed range is refused", async ({ page, server }) => {
+    const calls = await fake(page);
+    await page.route("**/api/logs/files", (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "x", message: "broken" }) }));
+    await login(page, server);
+    await page.goto(`${server.base_url}/#/logs?source=file&file=syslog`);
+    await expect(page.getByText("The list of files in /var/log couldn't be read")).toBeVisible();
+    await expect(page.getByText("isn't in /var/log any more")).toHaveCount(0);
+    await page.goto(`${server.base_url}/#/logs?since=1766311234&until=1766300000`);
+    await expect(page.getByText("From must be before To.")).toBeVisible();
+    expect(calls.length).toBe(0);
+  });
+
+  test("moving to another source while a file link loads keeps that search", async ({ page, server }) => {
+    const calls = await fake(page);
+    let release;
+    const held = new Promise((r) => { release = r; });
+    await page.route("**/api/logs/files", async (route) => { await held; await route.fulfill({ contentType: "application/json", body: JSON.stringify({ root: "/var/log", files: [] }) }); });
+    await login(page, server);
+    await page.goto(`${server.base_url}/#/logs?source=file&file=syslog`);
+    await page.getByLabel("Source", { exact: true }).selectOption("system");
+    await expect.poll(() => calls.length).toBeGreaterThan(0);
+    await expect(page.locator(".sa-log-row").first()).toBeVisible();
+    release();
+    await page.waitForTimeout(300);
+    await expect(page.locator(".sa-log-row").first()).toBeVisible();
+    await page.waitForTimeout(300);
+    await expect(page.getByText("isn't in /var/log any more")).toHaveCount(0);
+  });
 });

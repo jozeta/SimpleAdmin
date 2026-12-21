@@ -175,8 +175,9 @@ export function mountLogs(page, { params } = {}) {
   const filePick = h("div", { class: "sa-log-pick", attrs: { hidden: true } }, [h("label", { class: "lg-sr-only", text: "File in /var/log", attrs: { for: fileId } }), fileSel]);
   let filesLoaded = false;
   const sizeText = (n) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${Math.round(n / (1024 * 1024))} MB`);
+  // true when the list is there (read now or before), false when it couldn't be read
   async function loadFiles() {
-    if (filesLoaded) return;
+    if (filesLoaded) return true;
     fileSel.replaceChildren(h("option", { text: "Reading the list…", attrs: { value: "" } }));
     let list;
     try {
@@ -184,14 +185,15 @@ export function mountLogs(page, { params } = {}) {
     } catch (err) {
       fileSel.replaceChildren(h("option", { text: "The list couldn't be read", attrs: { value: "" } }));
       toast(describe(err), { type: "bad" });
-      return;
+      return false;
     }
     filesLoaded = true;
-    if (destroyed) return;
+    if (destroyed) return true;
     fileSel.replaceChildren(...(list.length
       ? [h("option", { text: "Choose a file…", attrs: { value: "" } }),
         ...list.map((f) => h("option", { text: `${f.path} (${sizeText(f.size)}${f.gz ? ", compressed" : ""})`, attrs: { value: f.path } }))]
       : [h("option", { text: "No readable files in /var/log", attrs: { value: "" } })]));
+    return true;
   }
   const rangeId = uid("sa-lrange");
   const rangeSel = h("select", { class: "lg-select", attrs: { id: rangeId } }, RANGES.map((r) => h("option", { text: r.label, attrs: { value: r.value } })));
@@ -363,7 +365,9 @@ export function mountLogs(page, { params } = {}) {
       pid, user: userBox.value.trim(),
     };
     if (rangeSel.value === "custom" && pinned && fromBox.value === pinned.from && toBox.value === pinned.to) {
-      Object.assign(q, { since: String(pinned.since), until: String(pinned.until === null ? Date.now() / 1000 : pinned.until) });
+      const until = pinned.until === null ? Date.now() / 1000 : pinned.until;
+      if (pinned.since > until) return { problem: "From must be before To." };
+      Object.assign(q, { since: String(pinned.since), until: String(until) });
     } else if (rangeSel.value === "custom") {
       const since = parseStamp(fromBox.value, utc);
       if (since === null) return { problem: "Type From as YYYY-MM-DD HH:MM (24-hour)." };
@@ -733,10 +737,14 @@ export function mountLogs(page, { params } = {}) {
     if (sourceSel.value === "file") {
       filePick.hidden = false;
       listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "loading", title: "Reading the list of files…" })]));
-      loadFiles().then(() => {
-        if (destroyed) return;
+      const before = seq;
+      loadFiles().then((ok) => {
+        // The person may have moved on (another source, a search) while the list was read.
+        if (destroyed || seq !== before || sourceSel.value !== "file") return;
         if ([...fileSel.options].some((o) => o.value === get("file") && o.value)) fileSel.value = get("file");
-        if (!fileSel.value) {
+        if (!ok) {
+          listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "error", title: "The list of files in /var/log couldn't be read", text: "Try again with Search, or choose another source." })]));
+        } else if (!fileSel.value) {
           listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "empty", iconName: "file", title: `The file in this link, ${get("file") || "(none)"}, isn't in /var/log any more`, text: "Logs are rotated and renamed: choose a file from the list above." })]));
         } else if (get("mode") === "regex") {
           listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "empty", iconName: "search", title: "This link searches with a regular expression", text: "Check the search above, then press Search to run it." })]));
