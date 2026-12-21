@@ -559,3 +559,33 @@ body { min-height: 100dvh; }
 @media (forced-colors: active) {
   .sa-term-frame { border: 1px solid CanvasText; }
 }
+/* ---- dialog header with a × in the corner (process details) ----------------------------------- */
+.sa-modal-head { display: flex; align-items: flex-start; gap: var(--lg-space-s); padding: var(--lg-space-m) var(--lg-space-s) 0 var(--lg-space-l); }
+.sa-modal-heading { flex: 1 1 auto; min-width: 0; padding-top: var(--lg-space-s); }
+.sa-modal-head .lg-modal-title { padding: 0; overflow-wrap: anywhere; }
+.sa-modal-x { flex: none; display: inline-grid; place-items: center; width: var(--lg-touch); height: var(--lg-touch); min-width: var(--lg-touch); padding: 0;
+              border-color: transparent; background: transparent; color: var(--lg-muted); }
+.sa-modal-x:hover { background: var(--lg-field); color: var(--lg-text); }
+.sa-proc-sub { margin: var(--lg-space-xs) 0 0; color: var(--lg-muted); font-size: var(--lg-fs-subtitle); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+/* ---- process details ----------------------------------------------------------------------------- */
+.sa-proc-details { width: min(520px, 92vw); }
+.sa-proc-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--lg-space-s); }
+.sa-proc-tile { display: grid; gap: 2px; padding: var(--lg-space-s) var(--lg-space-m); border: 1px solid var(--lg-line); border-radius: var(--lg-radius-control); background: var(--lg-field); }
+.sa-proc-tile p { margin: 0; }
+.sa-proc-tile-label { color: var(--lg-muted); font-size: var(--lg-fs-small); }
+.sa-proc-tile-value { font-size: var(--lg-fs-kpi); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.25; }
+.sa-proc-tile-note { color: var(--lg-muted); font-size: var(--lg-fs-small); }
+.sa-proc-meter { display: block; height: 4px; margin-top: var(--lg-space-xs); border-radius: 999px; background: var(--lg-line); overflow: hidden; }
+.sa-proc-meter-fill { display: block; height: 100%; width: 0; border-radius: 999px; background: var(--lg-accent); }
+.sa-proc-facts { padding: var(--lg-space-s) 0; border-top: 1px solid var(--lg-line); border-bottom: 1px solid var(--lg-line); font-variant-numeric: tabular-nums; }
+.sa-proc-cmd-block { display: grid; gap: var(--lg-space-xs); }
+.sa-proc-cmd-head { display: flex; align-items: center; justify-content: space-between; gap: var(--lg-space-s); }
+.sa-proc-cmd-head .lg-label { margin: 0; }
+.sa-proc-copy { display: inline-grid; place-items: center; width: var(--lg-touch); height: var(--lg-touch); min-width: var(--lg-touch); padding: 0;
+                border-color: transparent; background: transparent; color: var(--lg-muted); }
+.sa-proc-copy:hover { background: var(--lg-field); color: var(--lg-text); }
+.sa-proc-cmd-head { margin-bottom: calc(-1 * var(--lg-space-xs)); }
+.sa-proc-details .sa-proc-cmd-full { padding: var(--lg-space-s) var(--lg-space-m); border: 1px solid var(--lg-line); border-radius: var(--lg-radius-small); background: var(--lg-code, var(--lg-field)); }
+@media (max-width: 400px) { .sa-proc-tiles { grid-template-columns: minmax(0, 1fr); } }
+@media (forced-colors: active) { .sa-proc-meter-fill { background: Highlight; } }
