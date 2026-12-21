@@ -1289,6 +1289,7 @@ class SessionRemainingContractTests(ContractCase):
         self.assertEqual(other.get("/api/system").json()["session_timeout_s"], 30 * 60)
 
 
+@unittest.skipIf(KIND == "ps", "Windows processes follow the Windows server (CLAUDE.md)")
 class ProcessPathTests(ContractCase):
     def server_row(self, running, client):
         rows = client.get("/api/processes").json()["processes"]
@@ -1300,6 +1301,15 @@ class ProcessPathTests(ContractCase):
         self.assertTrue(row["path"].startswith("/"), row)
         self.assertIn("python", os.path.basename(row["path"]).lower())
         self.assertEqual(row["files_path"], os.path.realpath(row["path"])[1:])
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS disks ignore case by default")
+    def test_a_file_root_typed_in_another_case(self):
+        running, client = self.logged_in(FILE_ROOT="/")
+        program = self.server_row(running, client)["path"]
+        folder = os.path.dirname(program)
+        running, client = self.logged_in(FILE_ROOT=folder.swapcase())
+        self.assertEqual(self.server_row(running, client)["files_path"],
+                         os.path.basename(program))
 
     def test_outside_file_root_or_files_off(self):
         root = tempfile.mkdtemp()

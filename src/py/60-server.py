@@ -1430,7 +1430,8 @@ class Server(ThreadingHTTPServer):
             if len(self._real_paths) > 4096:
                 self._real_paths.clear()
             real = self._real_paths[program] = os.path.realpath(program)
-        return files_path_of(real, os.path.realpath(str(self.settings.file_root)))
+        # files.root is the root as the system names it (case, Unicode form), as programs are
+        return files_path_of(real, self.files.root)
 
     def is_elevated(self):
         return self._euid() == 0

@@ -38,6 +38,14 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(rows[0]["name"], "launchd")
         self.assertEqual(rows[0]["path"], "/sbin/launchd")
 
+    def test_a_program_in_another_root_is_not_named(self):
+        # a container's or chroot's /usr/bin/x is not the host's /usr/bin/x
+        self.assertEqual(sa.linux_program_path("/usr/bin/x", (1, 2), (1, 2)), "/usr/bin/x")
+        self.assertIsNone(sa.linux_program_path("/usr/bin/x", (9, 9), (1, 2)))
+        self.assertIsNone(sa.linux_program_path("/usr/bin/x", None, (1, 2)))  # can't tell
+        self.assertIsNone(sa.linux_program_path("/usr/bin/x (deleted)", (1, 2), (1, 2)))
+        self.assertIsNone(sa.linux_program_path(None, (1, 2), (1, 2)))
+
     def test_files_path_of_a_program(self):
         rel = sa.files_path_of
         self.assertEqual(rel("/usr/bin/python3", "/"), "usr/bin/python3")

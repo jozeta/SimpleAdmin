@@ -97,6 +97,14 @@ def macos_program_path(pid):
     return path if path.startswith("/") else None
 
 
+def linux_program_path(exe, its_root, own_root):
+    """The /proc/<pid>/exe link as a path here, or None: deleted, unknown, or named inside
+    another root (a container or chroot), where the same path is another file."""
+    if not exe or not exe.startswith("/") or exe.endswith(" (deleted)"):
+        return None
+    return exe if its_root is not None and its_root == own_root else None
+
+
 def files_path_of(path, root):
     """`path` (a full path, already resolved) relative to the folder `root` as Files names it
     ("usr/bin/python3"), or None when it isn't inside root."""
@@ -147,6 +155,8 @@ class Processes:
 
     def _linux_read(self):
         out = {}
+        st = os.stat("/")
+        own_root = (st.st_dev, st.st_ino)
         for entry in os.listdir("/proc"):
             if not entry.isdigit():
                 continue
@@ -165,10 +175,11 @@ class Processes:
             row["command"] = " ".join(a.decode("utf-8", "replace") for a in argv if a)
             try:
                 exe = os.readlink("/proc/%s/exe" % entry)  # another user's: only as root
+                st = os.stat("/proc/%s/root" % entry)
+                its_root = (st.st_dev, st.st_ino)
             except OSError:
-                exe = None
-            row["path"] = exe if exe and exe.startswith("/") and not exe.endswith(" (deleted)") \
-                else None
+                exe = its_root = None
+            row["path"] = linux_program_path(exe, its_root, own_root)
             out[row["pid"]] = row
         return out, time.monotonic()
 
