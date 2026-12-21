@@ -413,15 +413,21 @@ class RefusalLog:
         with self._lock:
             now = self._now()
             table = self._tables.setdefault(text, {"seen": {}, "nets": {}, "full": [None, 0],
-                                                   "pruned": None})
-            # Clearing out old entries walks the whole table: at most once a minute, as it runs
-            # in the accept loop for every refused connection.
-            may_prune = table["pruned"] is None or now - table["pruned"] >= self.WINDOW
+                                                   "pruned": {"seen": None, "nets": None}})
+            # Clearing out old entries walks a whole table: each at most once a minute, as it
+            # runs in the accept loop for every refused connection.
+            pruned = table["pruned"]
+
+            def may_prune(name):
+                if pruned[name] is not None and now - pruned[name] < self.WINDOW:
+                    return False
+                pruned[name] = now
+                return True
             seen, nets = table["seen"], table["nets"]
             shown, key = ip, ip
             addr, net = self._net(ip)
-            if net is not None and net not in nets and len(nets) >= self.MAX_IPS and may_prune:
-                table["pruned"], may_prune = now, False
+            if net is not None and net not in nets and len(nets) >= self.MAX_IPS \
+                    and may_prune("nets"):
                 for n in [n for n, m in nets.items()
                           if all(now - t >= self.WINDOW for t in m.values())]:
                     del nets[n]
@@ -441,8 +447,7 @@ class RefusalLog:
                 entry[1] += 1
                 return None
             more = entry[1] if entry else 0
-            if entry is None and len(seen) >= self.MAX_IPS and may_prune:
-                table["pruned"] = now
+            if entry is None and len(seen) >= self.MAX_IPS and may_prune("seen"):
                 for stale in [k for k, e in seen.items() if now - e[0] >= self.WINDOW]:
                     del seen[stale]
                 for n in [n for n, m in nets.items() if not m]:

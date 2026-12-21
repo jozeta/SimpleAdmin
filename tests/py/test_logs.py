@@ -506,13 +506,37 @@ class ReviewFixTests(unittest.TestCase):
         self.assertTrue(page["partial"])
         self.assertEqual(page["next"], {"until": NOW, "skip": 0})  # nothing was checked yet
 
+    def test_a_batch_may_take_a_second_an_entry(self):
+        # each entry takes ~0.05 s here, a batch of 40 about 2 s: slow, but not refused
+        saved = sa._nested_repeat
+        sa._nested_repeat = lambda text: False  # let it past the shape check for the test
+        try:
+            q = query(mode="regex", q=r"(x+x+)+y", since=0)
+        finally:
+            sa._nested_repeat = saved
+        entries = [entry(NOW - i, "x" * 22) for i in range(40)]
+        page = sa.log_page(iter(entries), q, regex_entry_s=1.0)
+        self.assertEqual(page["entries"], [])
+
+    def test_reached_is_the_oldest_time_read(self):
+        q = query(since=0, q="needle")
+        entries = [entry(NOW - 5, "hay"), entry(NOW - 3, "hay"), entry(NOW - 4, "hay")]
+        clock = iter([0, 0, 100, 100])  # the deadline passes at the third entry
+        saved = sa.time.monotonic
+        sa.time.monotonic = lambda: next(clock, 100)
+        try:
+            page = sa.log_page(iter(entries), q, deadline=50)
+        finally:
+            sa.time.monotonic = saved
+        self.assertEqual(page["next"]["until"], NOW - 5)  # not NOW - 4
+
     def test_regular_expressions_go_to_the_helper_in_batches(self):
         calls = []
         real = sa.RegexHelper.search_many
 
-        def counted(self, pairs):
+        def counted(self, pairs, deadline=None):
             calls.append(len(pairs))
-            return real(self, pairs)
+            return real(self, pairs, deadline)
         sa.RegexHelper.search_many = counted
         try:
             q = query(mode="regex", q=r"needle\d", since=0, limit=5)

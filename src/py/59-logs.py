@@ -260,19 +260,26 @@ class RegexHelper:
         except OSError:
             raise LogsError(502, "failed", "The regular expression couldn't be run.") from None
 
-    def search_many(self, pairs):
-        """[[message, source], ...] -> [True when the expression is found in either, ...]"""
+    def search_many(self, pairs, deadline=None):
+        """[[message, source], ...] -> [True when the expression is found in either, ...].
+        The batch may take limit_s an entry; past the monotonic deadline, LogsTimeUp."""
         self._send([[m[:LOG_REGEX_SCAN], s[:LOG_REGEX_SCAN]] for m, s in pairs])
         fd = self._proc.stdout.fileno()
         answer = b""
-        end = time.monotonic() + self._limit
+        end = time.monotonic() + self._limit * len(pairs)
+        if deadline is not None and deadline < end:
+            end, at_deadline = deadline, True
+        else:
+            at_deadline = False
         while not answer.endswith(b"\n"):
             left = end - time.monotonic()
             ready, _, _ = select.select([fd], [], [], max(left, 0)) if left > 0 else ([], [], [])
             if not ready:
                 self.close()
+                if at_deadline:
+                    raise LogsTimeUp()
                 raise _log_bad("The regular expression took too long on the log's entries (over "
-                               "%g s for %d). Write a simpler one." % (self._limit, len(pairs)))
+                               "%g s an entry). Write a simpler one." % self._limit)
             chunk = os.read(fd, 65536)
             if not chunk:
                 raise LogsError(502, "failed", "The regular expression couldn't be run.")
@@ -331,40 +338,55 @@ def log_matcher(q, text=True):
 
 def _matches(entries, q, helper, deadline):
     """The entries that pass q, in order. With a helper, the regular expression is run on
-    batches; at the deadline, LogsTimeUp names the time of the first entry not yet checked."""
-    if helper is None:
-        match = log_matcher(q)
-        for e in entries:
-            if deadline is not None and time.monotonic() > deadline:
-                raise LogsTimeUp(reached=e["time"])
-            if match(e):
-                yield e
-        return
-    match = log_matcher(q, text=False)
+    batches. At the deadline, LogsTimeUp names the oldest time read in full (entries are only
+    roughly in order), so the next page neither repeats nor skips any."""
+    match = log_matcher(q, text=helper is None)
+    oldest = None  # the oldest time of the entries handed on or ruled out
     batch = []
 
+    def done(e):
+        nonlocal oldest
+        oldest = e["time"] if oldest is None else min(oldest, e["time"])
+
     def verdicts():
-        found = helper.search_many([(e["message"], e.get("source") or "") for e in batch])
+        try:
+            found = helper.search_many([(e["message"], e.get("source") or "") for e in batch],
+                                       deadline)
+        except LogsTimeUp:
+            first = max(e["time"] for e in batch)  # nothing in the batch was checked
+            raise LogsTimeUp(reached=first if oldest is None else min(oldest, first)) from None
+        for e in batch:
+            done(e)
         return [e for e, ok in zip(batch, found) if ok]
+
+    def stop(e):
+        reached = e["time"] if oldest is None else min(oldest, e["time"])
+        return LogsTimeUp(reached=reached)
     try:
         for e in entries:
             if deadline is not None and time.monotonic() > deadline:
-                done = verdicts() if batch else []
-                batch = []
-                yield from done
-                raise LogsTimeUp(reached=e["time"])
-            if match(e):
+                if batch:
+                    found, batch = verdicts(), []
+                    yield from found
+                raise stop(e)
+            if not match(e):
+                done(e)
+            elif helper is None:
+                done(e)
+                yield e
+            else:
                 batch.append(e)
                 if len(batch) >= _REGEX_BATCH:
-                    done, batch = verdicts(), []
-                    yield from done
-    except LogsTimeUp:
+                    found, batch = verdicts(), []
+                    yield from found
+    except LogsTimeUp:  # from the reader: what it says it read in full
         if batch:
-            done, batch = verdicts(), []
-            yield from done
+            found, batch = verdicts(), []
+            yield from found
         raise
     if batch:
-        yield from verdicts()
+        found, batch = verdicts(), []
+        yield from found
 
 
 def log_page(entries, q, regex_entry_s=LOG_REGEX_ENTRY_S, deadline=None):
