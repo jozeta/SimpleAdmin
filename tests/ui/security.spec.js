@@ -27,9 +27,9 @@ test("the real checks load with a state word on every card", async ({ page, serv
     await expect(page.locator(`[data-check="${id}"]`)).toHaveCount(1);
   }
   for (const badge of await items.locator(".lg-badge").allTextContents()) {
-    expect(["On", "Needs attention", "Can't tell"]).toContain(badge.trim());
+    expect(["OK", "Needs attention", "Can't tell"]).toContain(badge.trim());
   }
-  await expect(page.locator(".sa-sec-summary")).toContainText(/\d+ on/);
+  await expect(page.locator(".sa-sec-summary")).toContainText(/\d+ OK/);
   expect(cspErrors).toEqual([]);
 });
 
@@ -44,7 +44,7 @@ test("attention first, text stays text, 24-hour time", async ({ page, server }) 
   await expect(fv.getByText("Needs attention")).toBeVisible();
   await expect(fv.locator(".sa-sec-how")).toHaveText("System Settings → Privacy & Security → FileVault.");
   await expect(page.locator('[data-check="https"] .sa-sec-how')).toHaveCount(0);
-  await expect(page.locator(".sa-sec-summary")).toHaveText(/^1 needs attention · 2 on · 1 can't tell · Checked \d{2}:\d{2}:\d{2}$/);
+  await expect(page.locator(".sa-sec-summary")).toHaveText(/^1 needs attention · 2 OK · 1 can't tell · Checked \d{2}:\d{2}:\d{2}$/);
 });
 
 test("an error offers Try again, which recovers", async ({ page, server }) => {

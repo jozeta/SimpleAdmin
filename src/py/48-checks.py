@@ -296,6 +296,99 @@ def _mac_checks(system):
     return out
 
 
+_MAC_LOGINWINDOW = "/Library/Preferences/com.apple.loginwindow"
+# launchd loads these only while they are on in System Settings → General → Sharing
+_MAC_SHARING = (("com.openssh.sshd", "Remote Login (SSH)"),
+                ("com.apple.screensharing", "Screen Sharing"),
+                ("com.apple.smbd", "File Sharing"))
+
+
+def parse_stealth(text):
+    """socketfilterfw --getstealthmode: 'Firewall stealth mode is on' (older: 'Stealth mode
+    enabled'). True, False or None."""
+    low = (text or "").lower()
+    if "stealth" not in low:
+        return None
+    if re.search(r"\b(on|enabled)\b", low):
+        return True
+    if re.search(r"\b(off|disabled)\b", low):
+        return False
+    return None
+
+
+def parse_launchd_system_services(text):
+    """The labels in the services block of `launchctl print system` (readable without root),
+    or None when there is no such block."""
+    labels, inside, seen = set(), False, False
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if not inside:
+            if stripped == "services = {":
+                inside = seen = True
+            continue
+        if stripped == "}":
+            inside = False
+            continue
+        parts = stripped.split()
+        if len(parts) >= 3:
+            labels.add(parts[-1])
+    return labels if seen else None
+
+
+def _mac_more(system):
+    out = []
+    user = _try(system, ["/usr/bin/defaults", "read", _MAC_LOGINWINDOW, "autoLoginUser"])
+    how = "System Settings → Users & Groups → Automatically log in as: Off."
+    if user is None:
+        out.append(_check("auto_login", "Automatic login", "unknown",
+                          "The login settings couldn't be read.", how))
+    elif user.strip():
+        out.append(_check("auto_login", "Automatic login", "attention",
+                          "This Mac logs in as %s by itself when it starts: anyone who turns "
+                          "it on gets that account." % user.strip(), how))
+    else:
+        out.append(_check("auto_login", "Automatic login", "ok",
+                          "Starting this Mac asks for a password."))
+    guest = _try(system, ["/usr/bin/defaults", "read", _MAC_LOGINWINDOW, "GuestEnabled"])
+    how = "System Settings → Users & Groups → Guest User: off."
+    if guest is None:
+        out.append(_check("guest", "Guest account", "unknown",
+                          "The guest account's state couldn't be read.", how))
+    elif guest.strip() == "1":
+        out.append(_check("guest", "Guest account", "attention",
+                          "The guest account is on: anyone can log in without a password.",
+                          how))
+    else:  # 0, or the key missing (off)
+        out.append(_check("guest", "Guest account", "ok", "The guest account is off."))
+    stealth = parse_stealth(_try(system, [_MAC_FIREWALL[0], "--getstealthmode"]))
+    how = "System Settings → Network → Firewall → Options → Enable stealth mode."
+    if stealth is None:
+        out.append(_check("stealth", "Stealth mode", "unknown",
+                          "Stealth mode's state couldn't be read.", how))
+    elif stealth:
+        out.append(_check("stealth", "Stealth mode", "ok",
+                          "This Mac doesn't answer pings or probes of closed ports."))
+    else:
+        out.append(_check("stealth", "Stealth mode", "attention",
+                          "This Mac answers pings and probes of closed ports, so it is easy to "
+                          "find on a network.", how))
+    labels = parse_launchd_system_services(_try(system, ["/bin/launchctl", "print", "system"]))
+    how = "Turn off what you don't use in System Settings → General → Sharing."
+    if labels is None:
+        out.append(_check("sharing", "Sharing", "unknown",
+                          "Which sharing services are on couldn't be read.", how))
+    else:
+        on = [name for label, name in _MAC_SHARING if label in labels]
+        if on:
+            out.append(_check("sharing", "Sharing", "attention",
+                              "On: %s. Each lets others on the network connect to this Mac."
+                              % ", ".join(on), how))
+        else:
+            out.append(_check("sharing", "Sharing", "ok",
+                              "Remote Login, Screen Sharing and File Sharing are off."))
+    return out
+
+
 # ---- Linux -----------------------------------------------------------------------------------
 
 def _linux_firewall(system):
@@ -464,6 +557,137 @@ def _linux_checks(system):
     if ssh:
         out.append(ssh)
     out.append(_linux_mac(system))
+    out.extend(_linux_more(system))
+    return out
+
+
+def parse_passwd_uid0(text):
+    """Account names other than root with user ID 0 in /etc/passwd."""
+    names = []
+    for line in (text or "").splitlines():
+        if line.lstrip().startswith(("#", "+", "-")):
+            continue
+        fields = line.split(":")
+        if len(fields) >= 4 and fields[2].strip() == "0" and fields[0] not in ("root", ""):
+            names.append(fields[0])
+    return names
+
+
+def parse_shadow_empty(text):
+    """Accounts whose password field in /etc/shadow is empty: they sign in with none."""
+    return [f[0] for f in (line.split(":") for line in (text or "").splitlines())
+            if len(f) >= 2 and f[0] and not f[0].startswith("#") and f[1] == ""]
+
+
+def ini_value(text, section, key):
+    """The last value of key in [section] of an INI-style file (section "*" = any), or None."""
+    current, value = None, None
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1].strip()
+            continue
+        if "=" in line and (section == "*" or current == section):
+            k, v = line.split("=", 1)
+            if k.strip().lower() == key.lower():
+                value = v.strip()
+    return value
+
+
+def _autologin_files(system):
+    """[(path, on)] for each display manager setting file found."""
+    found = []
+    for path in ("/etc/gdm3/custom.conf", "/etc/gdm/custom.conf"):
+        text = _read(system, path)
+        if text is not None:
+            found.append((path, (ini_value(text, "daemon", "AutomaticLoginEnable") or "")
+                          .lower() in ("true", "1", "yes")))
+    text = _read(system, "/etc/lightdm/lightdm.conf")
+    if text is not None:
+        found.append(("/etc/lightdm/lightdm.conf",
+                      bool(ini_value(text, "*", "autologin-user"))))
+    sddm = ["/etc/sddm.conf"] + system.glob("/etc/sddm.conf.d/*.conf")
+    for path in sddm:
+        text = _read(system, path)
+        if text is not None:
+            found.append((path, bool(ini_value(text, "Autologin", "User"))))
+    return found
+
+
+def _linux_more(system):
+    out = []
+    passwd = _read(system, "/etc/passwd")
+    title = "Accounts with root rights"
+    if passwd is None:
+        out.append(_check("uid0", title, "unknown", "/etc/passwd couldn't be read."))
+    else:
+        uid0 = parse_passwd_uid0(passwd)
+        if uid0:
+            out.append(_check("uid0", title, "attention",
+                              "Besides root, these accounts have user ID 0, so they are root: "
+                              "%s." % ", ".join(uid0),
+                              "Give them another user ID, or remove them if you don't know "
+                              "them."))
+        else:
+            out.append(_check("uid0", title, "ok", "Only root has user ID 0."))
+    if system.elevated:  # /etc/shadow is readable by root only
+        shadow = _read(system, "/etc/shadow")
+        if shadow is not None:
+            empty = parse_shadow_empty(shadow)
+            if empty:
+                out.append(_check("empty_passwords", "Empty passwords", "attention",
+                                  "These accounts sign in with no password: %s."
+                                  % ", ".join(empty),
+                                  "sudo passwd <name> to set one, or sudo passwd -l <name> to "
+                                  "lock the account."))
+            else:
+                out.append(_check("empty_passwords", "Empty passwords", "ok",
+                                  "No account signs in without a password."))
+    found = _autologin_files(system)
+    if found:
+        on = [path for path, auto in found if auto]
+        if on:
+            out.append(_check("auto_login", "Automatic login", "attention",
+                              "The desktop logs in by itself when the computer starts (%s): "
+                              "anyone who turns it on gets that account." % ", ".join(on),
+                              "Turn automatic login off in the desktop's user settings."))
+        else:
+            out.append(_check("auto_login", "Automatic login", "ok",
+                              "The desktop asks for a password when the computer starts."))
+    aslr = (_read(system, "/proc/sys/kernel/randomize_va_space") or "").strip()
+    if aslr:
+        kptr = (_read(system, "/proc/sys/kernel/kptr_restrict") or "").strip()
+        dmesg = (_read(system, "/proc/sys/kernel/dmesg_restrict") or "").strip()
+        weak = []
+        if aslr != "2":
+            weak.append("Address randomization is %s (2 is full)" % aslr)
+        if kptr == "0":
+            weak.append("kernel addresses are shown to every user (kptr_restrict 0)")
+        if dmesg == "0":
+            weak.append("every user can read the kernel log (dmesg_restrict 0)")
+        if weak:
+            text = "; ".join(weak) + "."
+            out.append(_check("kernel", "Kernel hardening", "attention",
+                              text[0].upper() + text[1:],
+                              "Set kernel.randomize_va_space = 2, kernel.kptr_restrict = 1 and "
+                              "kernel.dmesg_restrict = 1 in a file in /etc/sysctl.d/, then: "
+                              "sudo sysctl --system"))
+        else:
+            out.append(_check("kernel", "Kernel hardening", "ok",
+                              "Full address randomization; kernel addresses and the kernel log "
+                              "are kept from other users."))
+    sync = (_try(system, ["/usr/bin/timedatectl", "show", "-p", "NTPSynchronized",
+                          "--value"]) or "").strip()
+    if sync == "yes":
+        out.append(_check("time_sync", "Time sync", "ok",
+                          "The clock is kept in sync, so log times can be trusted."))
+    elif sync == "no":
+        out.append(_check("time_sync", "Time sync", "attention",
+                          "The clock isn't synchronized: log times may be off, which makes an "
+                          "incident hard to follow.",
+                          "sudo timedatectl set-ntp true"))
     return out
 
 
@@ -473,7 +697,11 @@ def security_checks(settings, reach, platform=None, system=None):
     platform = platform or sys.platform
     system = system or LocalSystem(os.geteuid() == 0)
     out = _own_checks(settings, reach)
-    out.extend(_mac_checks(system) if platform == "darwin" else _linux_checks(system))
+    if platform == "darwin":
+        out.extend(_mac_checks(system))
+        out.extend(_mac_more(system))
+    else:
+        out.extend(_linux_checks(system))
     return out
 
 

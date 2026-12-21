@@ -5040,86 +5040,88 @@ ASSETS = {
             "IHsKICBhdHRlbnRpb246IHsgd29yZDogIk5lZWRzIGF0dGVudGlvbiIsIGJhZGdlOiAibGctYmFk"
             "Z2Utd2FybiIsIGljb25OYW1lOiAiYWxlcnQiLCBvcmRlcjogMCB9LAogIHVua25vd246IHsgd29y"
             "ZDogIkNhbid0IHRlbGwiLCBiYWRnZTogIiIsIGljb25OYW1lOiAiaW5mbyIsIG9yZGVyOiAxIH0s"
-            "CiAgb2s6IHsgd29yZDogIk9uIiwgYmFkZ2U6ICJsZy1iYWRnZS1vayIsIGljb25OYW1lOiAiY2hl"
-            "Y2stY2lyY2xlIiwgb3JkZXI6IDIgfSwKfTsKCi8vIDI0LWhvdXIgY2xvY2sgd2hhdGV2ZXIgdGhl"
-            "IGxvY2FsZS4KY29uc3QgdGltZUZtdCA9IG5ldyBJbnRsLkRhdGVUaW1lRm9ybWF0KHVuZGVmaW5l"
-            "ZCwgeyBob3VyOiAiMi1kaWdpdCIsIG1pbnV0ZTogIjItZGlnaXQiLCBzZWNvbmQ6ICIyLWRpZ2l0"
-            "IiwgaG91ckN5Y2xlOiAiaDIzIiB9KTsKCmZ1bmN0aW9uIGRlc2NyaWJlKGVycikgewogIHJldHVy"
-            "biAoZXJyICYmIGVyci5tZXNzYWdlKSB8fCAiU29tZXRoaW5nIHdlbnQgd3JvbmcuIFRyeSBhZ2Fp"
-            "bi4iOwp9Cgpjb25zdCBQT0xMX01TID0gMzAwMDsgIC8vIHdoaWxlIHRoZSB1cGRhdGVzIGNoZWNr"
-            "IHJ1bnMKCmV4cG9ydCBmdW5jdGlvbiBtb3VudFNlY3VyaXR5KHBhZ2UpIHsKICBsZXQgZGVzdHJv"
-            "eWVkID0gZmFsc2U7CiAgbGV0IGJ1c3kgPSBmYWxzZTsKICBsZXQgdGltZXIgPSBudWxsOwogIGxl"
-            "dCBhc2tVcGRhdGVzID0gdHJ1ZTsgIC8vIHRoZSBmaXJzdCBsb29rIGFza3Mgb25seSB3aGVuIHRo"
-            "ZXJlIGhhcyBiZWVuIG5vIGNoZWNrCiAgY29uc3QgYWdhaW4gPSBoKCJidXR0b24iLCB7IGNsYXNz"
-            "OiAibGctYnRuIiwgYXR0cnM6IHsgdHlwZTogImJ1dHRvbiIgfSB9LCBbaWNvbigicmVmcmVzaCIp"
-            "LCBoKCJzcGFuIiwgeyB0ZXh0OiAiQ2hlY2sgYWdhaW4iIH0pXSk7CiAgYWdhaW4uYWRkRXZlbnRM"
-            "aXN0ZW5lcigiY2xpY2siLCAoKSA9PiB7CiAgICBhc2tVcGRhdGVzID0gImFnYWluIjsKICAgIGxv"
-            "YWQoKTsKICB9KTsKICBjb25zdCBzdW1tYXJ5ID0gaCgicCIsIHsgY2xhc3M6ICJzYS1zZWMtc3Vt"
-            "bWFyeSIsIGF0dHJzOiB7ICJhcmlhLWxpdmUiOiAicG9saXRlIiB9IH0pOwogIGNvbnN0IGxpc3RI"
-            "b3N0ID0gaCgiZGl2Iik7CiAgcGFnZS5jbGFzc0xpc3QuYWRkKCJzYS1zZWN1cml0eS1wYWdlIik7"
-            "CiAgcGFnZS5hcHBlbmQoCiAgICBoKCJoZWFkZXIiLCB7IGNsYXNzOiAic2EtcGFnZS1oZWFkIiB9"
-            "LCBbaCgiaDEiLCB7IGNsYXNzOiAic2EtcGFnZS10aXRsZSIsIHRleHQ6ICJTZWN1cml0eSIgfSks"
-            "IGFnYWluXSksCiAgICBoKCJwIiwgeyBjbGFzczogInNhLXNlYy1pbnRybyIsIHRleHQ6ICJBIHF1"
-            "aWNrIGxvb2sgYXQgdGhpcyBjb21wdXRlcidzIGJhc2ljIHByb3RlY3Rpb25zIGFuZCBhdCBTaW1w"
-            "bGVBZG1pbidzIG93biBzZXR0aW5ncy4gTm90aGluZyBpcyBjaGFuZ2VkIGZyb20gaGVyZS4iIH0p"
-            "LAogICAgc3VtbWFyeSwKICAgIGxpc3RIb3N0LAogICk7CgogIC8vIHF1aWV0OiBhIGxvb2sgYWdh"
-            "aW4gd2hpbGUgdGhlIHVwZGF0ZXMgY2hlY2sgcnVucywgd2l0aG91dCB0aGUgbG9hZGluZyBzdGF0"
-            "ZQogIGFzeW5jIGZ1bmN0aW9uIGxvYWQocXVpZXQgPSBmYWxzZSkgewogICAgaWYgKGJ1c3kpIHJl"
-            "dHVybjsKICAgIGNsZWFyVGltZW91dCh0aW1lcik7CiAgICBidXN5ID0gdHJ1ZTsKICAgIGFnYWlu"
-            "LmRpc2FibGVkID0gdHJ1ZTsKICAgIGlmICghcXVpZXQpIHsKICAgICAgc3VtbWFyeS50ZXh0Q29u"
-            "dGVudCA9ICIiOwogICAgICBsaXN0SG9zdC5yZXBsYWNlQ2hpbGRyZW4oc3RhdGUoeyBraW5kOiAi"
-            "bG9hZGluZyIsIHRpdGxlOiAiQ2hlY2tpbmfigKYiIH0pKTsKICAgIH0KICAgIGxldCBib2R5Owog"
-            "ICAgdHJ5IHsKICAgICAgYm9keSA9IGF3YWl0IHNlY3VyaXR5QXBpLmNoZWNrcyhxdWlldCk7CiAg"
-            "ICB9IGNhdGNoIChlcnIpIHsKICAgICAgaWYgKGRlc3Ryb3llZCkgcmV0dXJuOwogICAgICBjb25z"
-            "dCByZXRyeSA9IGgoImJ1dHRvbiIsIHsgY2xhc3M6ICJsZy1idG4iLCB0ZXh0OiAiVHJ5IGFnYWlu"
-            "IiwgYXR0cnM6IHsgdHlwZTogImJ1dHRvbiIgfSB9KTsKICAgICAgcmV0cnkuYWRkRXZlbnRMaXN0"
-            "ZW5lcigiY2xpY2siLCAoKSA9PiBsb2FkKCkpOwogICAgICBsaXN0SG9zdC5yZXBsYWNlQ2hpbGRy"
-            "ZW4oc3RhdGUoeyBraW5kOiAiZXJyb3IiLCB0aXRsZTogIkNvdWxkbid0IHJ1biB0aGUgY2hlY2tz"
-            "IiwgdGV4dDogZGVzY3JpYmUoZXJyKSwgYWN0aW9uczogW3JldHJ5XSB9KSk7CiAgICAgIHJldHVy"
-            "bjsKICAgIH0gZmluYWxseSB7CiAgICAgIGJ1c3kgPSBmYWxzZTsKICAgICAgYWdhaW4uZGlzYWJs"
-            "ZWQgPSBmYWxzZTsKICAgIH0KICAgIGlmIChkZXN0cm95ZWQpIHJldHVybjsKICAgIHJlbmRlcihi"
-            "b2R5KTsKICAgIGZvbGxvd1VwZGF0ZXMoYm9keS51cGRhdGVzKTsKICB9CgogIC8vIFRoZSBVcGRh"
-            "dGVzIGl0ZW0gY29tZXMgZnJvbSBhIGNoZWNrIHRoYXQgcnVucyBvbiBpdHMgb3duOiBhc2sgZm9y"
-            "IG9uZSB3aGVuIHRoZXJlIGhhcyBiZWVuCiAgLy8gbm9uZSwgYW5kIGxvb2sgYWdhaW4gdW50aWwg"
-            "aXQgZW5kcy4KICBhc3luYyBmdW5jdGlvbiBmb2xsb3dVcGRhdGVzKHVwZGF0ZXMpIHsKICAgIGlm"
-            "ICghdXBkYXRlcyB8fCBkZXN0cm95ZWQpIHJldHVybjsKICAgIGNvbnN0IGFzayA9IGFza1VwZGF0"
-            "ZXMgPT09ICJhZ2FpbiIgfHwgKGFza1VwZGF0ZXMgJiYgdXBkYXRlcy5jaGVja2VkX2F0ID09PSBu"
-            "dWxsKTsKICAgIGlmIChhc2sgJiYgIXVwZGF0ZXMuY2hlY2tpbmcpIHsKICAgICAgYXNrVXBkYXRl"
-            "cyA9IGZhbHNlOwogICAgICB0cnkgewogICAgICAgIHVwZGF0ZXMgPSBhd2FpdCB1cGRhdGVzQXBp"
-            "LmNoZWNrKCk7CiAgICAgIH0gY2F0Y2ggewogICAgICAgIHJldHVybjsgIC8vIHRoZSBpdGVtIGtl"
-            "ZXBzIHNheWluZyBpdCBoYXNuJ3QgYmVlbiBjaGVja2VkCiAgICAgIH0KICAgIH0KICAgIGlmICh1"
-            "cGRhdGVzLmNoZWNraW5nICYmICFkZXN0cm95ZWQpIHRpbWVyID0gc2V0VGltZW91dCgoKSA9PiBs"
-            "b2FkKHRydWUpLCBQT0xMX01TKTsKICB9CgogIGZ1bmN0aW9uIHJlbmRlcihib2R5KSB7CiAgICBj"
-            "b25zdCBjaGVja3MgPSAoQXJyYXkuaXNBcnJheShib2R5ICYmIGJvZHkuY2hlY2tzKSA/IGJvZHku"
-            "Y2hlY2tzIDogW10pCiAgICAgIC5maWx0ZXIoKGMpID0+IGMgJiYgU1RBVEVTW2Muc3RhdGVdKQog"
-            "ICAgICAubWFwKChjLCBpKSA9PiAoeyBjLCBpIH0pKQogICAgICAuc29ydCgoYSwgYikgPT4gU1RB"
-            "VEVTW2EuYy5zdGF0ZV0ub3JkZXIgLSBTVEFURVNbYi5jLnN0YXRlXS5vcmRlciB8fCBhLmkgLSBi"
-            "LmkpCiAgICAgIC5tYXAoKHsgYyB9KSA9PiBjKTsKICAgIGlmICghY2hlY2tzLmxlbmd0aCkgewog"
-            "ICAgICBsaXN0SG9zdC5yZXBsYWNlQ2hpbGRyZW4oc3RhdGUoeyBraW5kOiAiZW1wdHkiLCBpY29u"
-            "TmFtZTogInNoaWVsZCIsIHRpdGxlOiAiTm8gY2hlY2tzIiwgdGV4dDogIlRoaXMgc3lzdGVtIGdh"
-            "dmUgbm8gY2hlY2tzIHRvIHNob3cuIiB9KSk7CiAgICAgIHJldHVybjsKICAgIH0KICAgIGNvbnN0"
-            "IGNvdW50ID0gKHMpID0+IGNoZWNrcy5maWx0ZXIoKGMpID0+IGMuc3RhdGUgPT09IHMpLmxlbmd0"
-            "aDsKICAgIGNvbnN0IHBhcnRzID0gW107CiAgICBpZiAoY291bnQoImF0dGVudGlvbiIpKSBwYXJ0"
-            "cy5wdXNoKGAke2NvdW50KCJhdHRlbnRpb24iKX0gbmVlZCR7Y291bnQoImF0dGVudGlvbiIpID09"
-            "PSAxID8gInMiIDogIiJ9IGF0dGVudGlvbmApOwogICAgcGFydHMucHVzaChgJHtjb3VudCgib2si"
-            "KX0gb25gKTsKICAgIGlmIChjb3VudCgidW5rbm93biIpKSBwYXJ0cy5wdXNoKGAke2NvdW50KCJ1"
-            "bmtub3duIil9IGNhbid0IHRlbGxgKTsKICAgIGNvbnN0IHdoZW4gPSB0eXBlb2YgYm9keS5jaGVj"
-            "a2VkX2F0ID09PSAibnVtYmVyIiA/IGAgwrcgQ2hlY2tlZCAke3RpbWVGbXQuZm9ybWF0KG5ldyBE"
-            "YXRlKGJvZHkuY2hlY2tlZF9hdCAqIDEwMDApKX1gIDogIiI7CiAgICBzdW1tYXJ5LnRleHRDb250"
-            "ZW50ID0gcGFydHMuam9pbigiIMK3ICIpICsgd2hlbjsKICAgIGxpc3RIb3N0LnJlcGxhY2VDaGls"
-            "ZHJlbihoKCJ1bCIsIHsgY2xhc3M6ICJzYS1zZWMtbGlzdCIgfSwgY2hlY2tzLm1hcChpdGVtKSkp"
-            "OwogIH0KCiAgZnVuY3Rpb24gaXRlbShjKSB7CiAgICBjb25zdCBzdCA9IFNUQVRFU1tjLnN0YXRl"
-            "XTsKICAgIHJldHVybiBoKCJsaSIsIHsgY2xhc3M6IGBsZy1jYXJkIHNhLXNlYy1pdGVtIHNhLXNl"
-            "Yy0ke2Muc3RhdGV9YCwgYXR0cnM6IHsgImRhdGEtY2hlY2siOiBTdHJpbmcoYy5pZCkgfSB9LCBb"
-            "CiAgICAgIGgoImRpdiIsIHsgY2xhc3M6ICJzYS1zZWMtaGVhZCIgfSwgWwogICAgICAgIGgoImgy"
-            "IiwgeyBjbGFzczogInNhLXNlYy10aXRsZSIsIHRleHQ6IFN0cmluZyhjLnRpdGxlKSB9KSwKICAg"
-            "ICAgICBoKCJzcGFuIiwgeyBjbGFzczogYGxnLWJhZGdlICR7c3QuYmFkZ2V9YC50cmltKCkgfSwg"
-            "W2ljb24oc3QuaWNvbk5hbWUsICJzYS1iYWRnZS1pIiksIHN0LndvcmRdKSwKICAgICAgXSksCiAg"
-            "ICAgIGgoInAiLCB7IGNsYXNzOiAic2Etc2VjLWRldGFpbCIsIHRleHQ6IFN0cmluZyhjLmRldGFp"
-            "bCkgfSksCiAgICAgIGMuaG93ID8gaCgicCIsIHsgY2xhc3M6ICJzYS1zZWMtaG93IiwgdGV4dDog"
-            "U3RyaW5nKGMuaG93KSB9KSA6IG51bGwsCiAgICBdKTsKICB9CgogIGxvYWQoKTsKICByZXR1cm4g"
-            "ewogICAgZGVzdHJveSgpIHsKICAgICAgZGVzdHJveWVkID0gdHJ1ZTsKICAgICAgY2xlYXJUaW1l"
-            "b3V0KHRpbWVyKTsKICAgIH0sCiAgfTsKfQo="
+            "CiAgLy8gIk9LIiwgbm90ICJPbiI6IGZvciBjaGVja3Mgc3VjaCBhcyBBdXRvbWF0aWMgbG9naW4g"
+            "b3IgR3Vlc3QgYWNjb3VudCwgZ29vZCBtZWFucyBvZmYKICBvazogeyB3b3JkOiAiT0siLCBiYWRn"
+            "ZTogImxnLWJhZGdlLW9rIiwgaWNvbk5hbWU6ICJjaGVjay1jaXJjbGUiLCBvcmRlcjogMiB9LAp9"
+            "OwoKLy8gMjQtaG91ciBjbG9jayB3aGF0ZXZlciB0aGUgbG9jYWxlLgpjb25zdCB0aW1lRm10ID0g"
+            "bmV3IEludGwuRGF0ZVRpbWVGb3JtYXQodW5kZWZpbmVkLCB7IGhvdXI6ICIyLWRpZ2l0IiwgbWlu"
+            "dXRlOiAiMi1kaWdpdCIsIHNlY29uZDogIjItZGlnaXQiLCBob3VyQ3ljbGU6ICJoMjMiIH0pOwoK"
+            "ZnVuY3Rpb24gZGVzY3JpYmUoZXJyKSB7CiAgcmV0dXJuIChlcnIgJiYgZXJyLm1lc3NhZ2UpIHx8"
+            "ICJTb21ldGhpbmcgd2VudCB3cm9uZy4gVHJ5IGFnYWluLiI7Cn0KCmNvbnN0IFBPTExfTVMgPSAz"
+            "MDAwOyAgLy8gd2hpbGUgdGhlIHVwZGF0ZXMgY2hlY2sgcnVucwoKZXhwb3J0IGZ1bmN0aW9uIG1v"
+            "dW50U2VjdXJpdHkocGFnZSkgewogIGxldCBkZXN0cm95ZWQgPSBmYWxzZTsKICBsZXQgYnVzeSA9"
+            "IGZhbHNlOwogIGxldCB0aW1lciA9IG51bGw7CiAgbGV0IGFza1VwZGF0ZXMgPSB0cnVlOyAgLy8g"
+            "dGhlIGZpcnN0IGxvb2sgYXNrcyBvbmx5IHdoZW4gdGhlcmUgaGFzIGJlZW4gbm8gY2hlY2sKICBj"
+            "b25zdCBhZ2FpbiA9IGgoImJ1dHRvbiIsIHsgY2xhc3M6ICJsZy1idG4iLCBhdHRyczogeyB0eXBl"
+            "OiAiYnV0dG9uIiB9IH0sIFtpY29uKCJyZWZyZXNoIiksIGgoInNwYW4iLCB7IHRleHQ6ICJDaGVj"
+            "ayBhZ2FpbiIgfSldKTsKICBhZ2Fpbi5hZGRFdmVudExpc3RlbmVyKCJjbGljayIsICgpID0+IHsK"
+            "ICAgIGFza1VwZGF0ZXMgPSAiYWdhaW4iOwogICAgbG9hZCgpOwogIH0pOwogIGNvbnN0IHN1bW1h"
+            "cnkgPSBoKCJwIiwgeyBjbGFzczogInNhLXNlYy1zdW1tYXJ5IiwgYXR0cnM6IHsgImFyaWEtbGl2"
+            "ZSI6ICJwb2xpdGUiIH0gfSk7CiAgY29uc3QgbGlzdEhvc3QgPSBoKCJkaXYiKTsKICBwYWdlLmNs"
+            "YXNzTGlzdC5hZGQoInNhLXNlY3VyaXR5LXBhZ2UiKTsKICBwYWdlLmFwcGVuZCgKICAgIGgoImhl"
+            "YWRlciIsIHsgY2xhc3M6ICJzYS1wYWdlLWhlYWQiIH0sIFtoKCJoMSIsIHsgY2xhc3M6ICJzYS1w"
+            "YWdlLXRpdGxlIiwgdGV4dDogIlNlY3VyaXR5IiB9KSwgYWdhaW5dKSwKICAgIGgoInAiLCB7IGNs"
+            "YXNzOiAic2Etc2VjLWludHJvIiwgdGV4dDogIkEgcXVpY2sgbG9vayBhdCB0aGlzIGNvbXB1dGVy"
+            "J3MgYmFzaWMgcHJvdGVjdGlvbnMgYW5kIGF0IFNpbXBsZUFkbWluJ3Mgb3duIHNldHRpbmdzLiBO"
+            "b3RoaW5nIGlzIGNoYW5nZWQgZnJvbSBoZXJlLiIgfSksCiAgICBzdW1tYXJ5LAogICAgbGlzdEhv"
+            "c3QsCiAgKTsKCiAgLy8gcXVpZXQ6IGEgbG9vayBhZ2FpbiB3aGlsZSB0aGUgdXBkYXRlcyBjaGVj"
+            "ayBydW5zLCB3aXRob3V0IHRoZSBsb2FkaW5nIHN0YXRlCiAgYXN5bmMgZnVuY3Rpb24gbG9hZChx"
+            "dWlldCA9IGZhbHNlKSB7CiAgICBpZiAoYnVzeSkgcmV0dXJuOwogICAgY2xlYXJUaW1lb3V0KHRp"
+            "bWVyKTsKICAgIGJ1c3kgPSB0cnVlOwogICAgYWdhaW4uZGlzYWJsZWQgPSB0cnVlOwogICAgaWYg"
+            "KCFxdWlldCkgewogICAgICBzdW1tYXJ5LnRleHRDb250ZW50ID0gIiI7CiAgICAgIGxpc3RIb3N0"
+            "LnJlcGxhY2VDaGlsZHJlbihzdGF0ZSh7IGtpbmQ6ICJsb2FkaW5nIiwgdGl0bGU6ICJDaGVja2lu"
+            "Z+KApiIgfSkpOwogICAgfQogICAgbGV0IGJvZHk7CiAgICB0cnkgewogICAgICBib2R5ID0gYXdh"
+            "aXQgc2VjdXJpdHlBcGkuY2hlY2tzKHF1aWV0KTsKICAgIH0gY2F0Y2ggKGVycikgewogICAgICBp"
+            "ZiAoZGVzdHJveWVkKSByZXR1cm47CiAgICAgIGNvbnN0IHJldHJ5ID0gaCgiYnV0dG9uIiwgeyBj"
+            "bGFzczogImxnLWJ0biIsIHRleHQ6ICJUcnkgYWdhaW4iLCBhdHRyczogeyB0eXBlOiAiYnV0dG9u"
+            "IiB9IH0pOwogICAgICByZXRyeS5hZGRFdmVudExpc3RlbmVyKCJjbGljayIsICgpID0+IGxvYWQo"
+            "KSk7CiAgICAgIGxpc3RIb3N0LnJlcGxhY2VDaGlsZHJlbihzdGF0ZSh7IGtpbmQ6ICJlcnJvciIs"
+            "IHRpdGxlOiAiQ291bGRuJ3QgcnVuIHRoZSBjaGVja3MiLCB0ZXh0OiBkZXNjcmliZShlcnIpLCBh"
+            "Y3Rpb25zOiBbcmV0cnldIH0pKTsKICAgICAgcmV0dXJuOwogICAgfSBmaW5hbGx5IHsKICAgICAg"
+            "YnVzeSA9IGZhbHNlOwogICAgICBhZ2Fpbi5kaXNhYmxlZCA9IGZhbHNlOwogICAgfQogICAgaWYg"
+            "KGRlc3Ryb3llZCkgcmV0dXJuOwogICAgcmVuZGVyKGJvZHkpOwogICAgZm9sbG93VXBkYXRlcyhi"
+            "b2R5LnVwZGF0ZXMpOwogIH0KCiAgLy8gVGhlIFVwZGF0ZXMgaXRlbSBjb21lcyBmcm9tIGEgY2hl"
+            "Y2sgdGhhdCBydW5zIG9uIGl0cyBvd246IGFzayBmb3Igb25lIHdoZW4gdGhlcmUgaGFzIGJlZW4K"
+            "ICAvLyBub25lLCBhbmQgbG9vayBhZ2FpbiB1bnRpbCBpdCBlbmRzLgogIGFzeW5jIGZ1bmN0aW9u"
+            "IGZvbGxvd1VwZGF0ZXModXBkYXRlcykgewogICAgaWYgKCF1cGRhdGVzIHx8IGRlc3Ryb3llZCkg"
+            "cmV0dXJuOwogICAgY29uc3QgYXNrID0gYXNrVXBkYXRlcyA9PT0gImFnYWluIiB8fCAoYXNrVXBk"
+            "YXRlcyAmJiB1cGRhdGVzLmNoZWNrZWRfYXQgPT09IG51bGwpOwogICAgaWYgKGFzayAmJiAhdXBk"
+            "YXRlcy5jaGVja2luZykgewogICAgICBhc2tVcGRhdGVzID0gZmFsc2U7CiAgICAgIHRyeSB7CiAg"
+            "ICAgICAgdXBkYXRlcyA9IGF3YWl0IHVwZGF0ZXNBcGkuY2hlY2soKTsKICAgICAgfSBjYXRjaCB7"
+            "CiAgICAgICAgcmV0dXJuOyAgLy8gdGhlIGl0ZW0ga2VlcHMgc2F5aW5nIGl0IGhhc24ndCBiZWVu"
+            "IGNoZWNrZWQKICAgICAgfQogICAgfQogICAgaWYgKHVwZGF0ZXMuY2hlY2tpbmcgJiYgIWRlc3Ry"
+            "b3llZCkgdGltZXIgPSBzZXRUaW1lb3V0KCgpID0+IGxvYWQodHJ1ZSksIFBPTExfTVMpOwogIH0K"
+            "CiAgZnVuY3Rpb24gcmVuZGVyKGJvZHkpIHsKICAgIGNvbnN0IGNoZWNrcyA9IChBcnJheS5pc0Fy"
+            "cmF5KGJvZHkgJiYgYm9keS5jaGVja3MpID8gYm9keS5jaGVja3MgOiBbXSkKICAgICAgLmZpbHRl"
+            "cigoYykgPT4gYyAmJiBTVEFURVNbYy5zdGF0ZV0pCiAgICAgIC5tYXAoKGMsIGkpID0+ICh7IGMs"
+            "IGkgfSkpCiAgICAgIC5zb3J0KChhLCBiKSA9PiBTVEFURVNbYS5jLnN0YXRlXS5vcmRlciAtIFNU"
+            "QVRFU1tiLmMuc3RhdGVdLm9yZGVyIHx8IGEuaSAtIGIuaSkKICAgICAgLm1hcCgoeyBjIH0pID0+"
+            "IGMpOwogICAgaWYgKCFjaGVja3MubGVuZ3RoKSB7CiAgICAgIGxpc3RIb3N0LnJlcGxhY2VDaGls"
+            "ZHJlbihzdGF0ZSh7IGtpbmQ6ICJlbXB0eSIsIGljb25OYW1lOiAic2hpZWxkIiwgdGl0bGU6ICJO"
+            "byBjaGVja3MiLCB0ZXh0OiAiVGhpcyBzeXN0ZW0gZ2F2ZSBubyBjaGVja3MgdG8gc2hvdy4iIH0p"
+            "KTsKICAgICAgcmV0dXJuOwogICAgfQogICAgY29uc3QgY291bnQgPSAocykgPT4gY2hlY2tzLmZp"
+            "bHRlcigoYykgPT4gYy5zdGF0ZSA9PT0gcykubGVuZ3RoOwogICAgY29uc3QgcGFydHMgPSBbXTsK"
+            "ICAgIGlmIChjb3VudCgiYXR0ZW50aW9uIikpIHBhcnRzLnB1c2goYCR7Y291bnQoImF0dGVudGlv"
+            "biIpfSBuZWVkJHtjb3VudCgiYXR0ZW50aW9uIikgPT09IDEgPyAicyIgOiAiIn0gYXR0ZW50aW9u"
+            "YCk7CiAgICBwYXJ0cy5wdXNoKGAke2NvdW50KCJvayIpfSBPS2ApOwogICAgaWYgKGNvdW50KCJ1"
+            "bmtub3duIikpIHBhcnRzLnB1c2goYCR7Y291bnQoInVua25vd24iKX0gY2FuJ3QgdGVsbGApOwog"
+            "ICAgY29uc3Qgd2hlbiA9IHR5cGVvZiBib2R5LmNoZWNrZWRfYXQgPT09ICJudW1iZXIiID8gYCDC"
+            "tyBDaGVja2VkICR7dGltZUZtdC5mb3JtYXQobmV3IERhdGUoYm9keS5jaGVja2VkX2F0ICogMTAw"
+            "MCkpfWAgOiAiIjsKICAgIHN1bW1hcnkudGV4dENvbnRlbnQgPSBwYXJ0cy5qb2luKCIgwrcgIikg"
+            "KyB3aGVuOwogICAgbGlzdEhvc3QucmVwbGFjZUNoaWxkcmVuKGgoInVsIiwgeyBjbGFzczogInNh"
+            "LXNlYy1saXN0IiB9LCBjaGVja3MubWFwKGl0ZW0pKSk7CiAgfQoKICBmdW5jdGlvbiBpdGVtKGMp"
+            "IHsKICAgIGNvbnN0IHN0ID0gU1RBVEVTW2Muc3RhdGVdOwogICAgcmV0dXJuIGgoImxpIiwgeyBj"
+            "bGFzczogYGxnLWNhcmQgc2Etc2VjLWl0ZW0gc2Etc2VjLSR7Yy5zdGF0ZX1gLCBhdHRyczogeyAi"
+            "ZGF0YS1jaGVjayI6IFN0cmluZyhjLmlkKSB9IH0sIFsKICAgICAgaCgiZGl2IiwgeyBjbGFzczog"
+            "InNhLXNlYy1oZWFkIiB9LCBbCiAgICAgICAgaCgiaDIiLCB7IGNsYXNzOiAic2Etc2VjLXRpdGxl"
+            "IiwgdGV4dDogU3RyaW5nKGMudGl0bGUpIH0pLAogICAgICAgIGgoInNwYW4iLCB7IGNsYXNzOiBg"
+            "bGctYmFkZ2UgJHtzdC5iYWRnZX1gLnRyaW0oKSB9LCBbaWNvbihzdC5pY29uTmFtZSwgInNhLWJh"
+            "ZGdlLWkiKSwgc3Qud29yZF0pLAogICAgICBdKSwKICAgICAgaCgicCIsIHsgY2xhc3M6ICJzYS1z"
+            "ZWMtZGV0YWlsIiwgdGV4dDogU3RyaW5nKGMuZGV0YWlsKSB9KSwKICAgICAgYy5ob3cgPyBoKCJw"
+            "IiwgeyBjbGFzczogInNhLXNlYy1ob3ciLCB0ZXh0OiBTdHJpbmcoYy5ob3cpIH0pIDogbnVsbCwK"
+            "ICAgIF0pOwogIH0KCiAgbG9hZCgpOwogIHJldHVybiB7CiAgICBkZXN0cm95KCkgewogICAgICBk"
+            "ZXN0cm95ZWQgPSB0cnVlOwogICAgICBjbGVhclRpbWVvdXQodGltZXIpOwogICAgfSwKICB9Owp9"
+            "Cg=="
         ),
     ),
     '/assets/js/services.js': (
@@ -20547,6 +20549,99 @@ def _mac_checks(system):
     return out
 
 
+_MAC_LOGINWINDOW = "/Library/Preferences/com.apple.loginwindow"
+# launchd loads these only while they are on in System Settings → General → Sharing
+_MAC_SHARING = (("com.openssh.sshd", "Remote Login (SSH)"),
+                ("com.apple.screensharing", "Screen Sharing"),
+                ("com.apple.smbd", "File Sharing"))
+
+
+def parse_stealth(text):
+    """socketfilterfw --getstealthmode: 'Firewall stealth mode is on' (older: 'Stealth mode
+    enabled'). True, False or None."""
+    low = (text or "").lower()
+    if "stealth" not in low:
+        return None
+    if re.search(r"\b(on|enabled)\b", low):
+        return True
+    if re.search(r"\b(off|disabled)\b", low):
+        return False
+    return None
+
+
+def parse_launchd_system_services(text):
+    """The labels in the services block of `launchctl print system` (readable without root),
+    or None when there is no such block."""
+    labels, inside, seen = set(), False, False
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if not inside:
+            if stripped == "services = {":
+                inside = seen = True
+            continue
+        if stripped == "}":
+            inside = False
+            continue
+        parts = stripped.split()
+        if len(parts) >= 3:
+            labels.add(parts[-1])
+    return labels if seen else None
+
+
+def _mac_more(system):
+    out = []
+    user = _try(system, ["/usr/bin/defaults", "read", _MAC_LOGINWINDOW, "autoLoginUser"])
+    how = "System Settings → Users & Groups → Automatically log in as: Off."
+    if user is None:
+        out.append(_check("auto_login", "Automatic login", "unknown",
+                          "The login settings couldn't be read.", how))
+    elif user.strip():
+        out.append(_check("auto_login", "Automatic login", "attention",
+                          "This Mac logs in as %s by itself when it starts: anyone who turns "
+                          "it on gets that account." % user.strip(), how))
+    else:
+        out.append(_check("auto_login", "Automatic login", "ok",
+                          "Starting this Mac asks for a password."))
+    guest = _try(system, ["/usr/bin/defaults", "read", _MAC_LOGINWINDOW, "GuestEnabled"])
+    how = "System Settings → Users & Groups → Guest User: off."
+    if guest is None:
+        out.append(_check("guest", "Guest account", "unknown",
+                          "The guest account's state couldn't be read.", how))
+    elif guest.strip() == "1":
+        out.append(_check("guest", "Guest account", "attention",
+                          "The guest account is on: anyone can log in without a password.",
+                          how))
+    else:  # 0, or the key missing (off)
+        out.append(_check("guest", "Guest account", "ok", "The guest account is off."))
+    stealth = parse_stealth(_try(system, [_MAC_FIREWALL[0], "--getstealthmode"]))
+    how = "System Settings → Network → Firewall → Options → Enable stealth mode."
+    if stealth is None:
+        out.append(_check("stealth", "Stealth mode", "unknown",
+                          "Stealth mode's state couldn't be read.", how))
+    elif stealth:
+        out.append(_check("stealth", "Stealth mode", "ok",
+                          "This Mac doesn't answer pings or probes of closed ports."))
+    else:
+        out.append(_check("stealth", "Stealth mode", "attention",
+                          "This Mac answers pings and probes of closed ports, so it is easy to "
+                          "find on a network.", how))
+    labels = parse_launchd_system_services(_try(system, ["/bin/launchctl", "print", "system"]))
+    how = "Turn off what you don't use in System Settings → General → Sharing."
+    if labels is None:
+        out.append(_check("sharing", "Sharing", "unknown",
+                          "Which sharing services are on couldn't be read.", how))
+    else:
+        on = [name for label, name in _MAC_SHARING if label in labels]
+        if on:
+            out.append(_check("sharing", "Sharing", "attention",
+                              "On: %s. Each lets others on the network connect to this Mac."
+                              % ", ".join(on), how))
+        else:
+            out.append(_check("sharing", "Sharing", "ok",
+                              "Remote Login, Screen Sharing and File Sharing are off."))
+    return out
+
+
 # ---- Linux -----------------------------------------------------------------------------------
 
 def _linux_firewall(system):
@@ -20715,6 +20810,137 @@ def _linux_checks(system):
     if ssh:
         out.append(ssh)
     out.append(_linux_mac(system))
+    out.extend(_linux_more(system))
+    return out
+
+
+def parse_passwd_uid0(text):
+    """Account names other than root with user ID 0 in /etc/passwd."""
+    names = []
+    for line in (text or "").splitlines():
+        if line.lstrip().startswith(("#", "+", "-")):
+            continue
+        fields = line.split(":")
+        if len(fields) >= 4 and fields[2].strip() == "0" and fields[0] not in ("root", ""):
+            names.append(fields[0])
+    return names
+
+
+def parse_shadow_empty(text):
+    """Accounts whose password field in /etc/shadow is empty: they sign in with none."""
+    return [f[0] for f in (line.split(":") for line in (text or "").splitlines())
+            if len(f) >= 2 and f[0] and not f[0].startswith("#") and f[1] == ""]
+
+
+def ini_value(text, section, key):
+    """The last value of key in [section] of an INI-style file (section "*" = any), or None."""
+    current, value = None, None
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1].strip()
+            continue
+        if "=" in line and (section == "*" or current == section):
+            k, v = line.split("=", 1)
+            if k.strip().lower() == key.lower():
+                value = v.strip()
+    return value
+
+
+def _autologin_files(system):
+    """[(path, on)] for each display manager setting file found."""
+    found = []
+    for path in ("/etc/gdm3/custom.conf", "/etc/gdm/custom.conf"):
+        text = _read(system, path)
+        if text is not None:
+            found.append((path, (ini_value(text, "daemon", "AutomaticLoginEnable") or "")
+                          .lower() in ("true", "1", "yes")))
+    text = _read(system, "/etc/lightdm/lightdm.conf")
+    if text is not None:
+        found.append(("/etc/lightdm/lightdm.conf",
+                      bool(ini_value(text, "*", "autologin-user"))))
+    sddm = ["/etc/sddm.conf"] + system.glob("/etc/sddm.conf.d/*.conf")
+    for path in sddm:
+        text = _read(system, path)
+        if text is not None:
+            found.append((path, bool(ini_value(text, "Autologin", "User"))))
+    return found
+
+
+def _linux_more(system):
+    out = []
+    passwd = _read(system, "/etc/passwd")
+    title = "Accounts with root rights"
+    if passwd is None:
+        out.append(_check("uid0", title, "unknown", "/etc/passwd couldn't be read."))
+    else:
+        uid0 = parse_passwd_uid0(passwd)
+        if uid0:
+            out.append(_check("uid0", title, "attention",
+                              "Besides root, these accounts have user ID 0, so they are root: "
+                              "%s." % ", ".join(uid0),
+                              "Give them another user ID, or remove them if you don't know "
+                              "them."))
+        else:
+            out.append(_check("uid0", title, "ok", "Only root has user ID 0."))
+    if system.elevated:  # /etc/shadow is readable by root only
+        shadow = _read(system, "/etc/shadow")
+        if shadow is not None:
+            empty = parse_shadow_empty(shadow)
+            if empty:
+                out.append(_check("empty_passwords", "Empty passwords", "attention",
+                                  "These accounts sign in with no password: %s."
+                                  % ", ".join(empty),
+                                  "sudo passwd <name> to set one, or sudo passwd -l <name> to "
+                                  "lock the account."))
+            else:
+                out.append(_check("empty_passwords", "Empty passwords", "ok",
+                                  "No account signs in without a password."))
+    found = _autologin_files(system)
+    if found:
+        on = [path for path, auto in found if auto]
+        if on:
+            out.append(_check("auto_login", "Automatic login", "attention",
+                              "The desktop logs in by itself when the computer starts (%s): "
+                              "anyone who turns it on gets that account." % ", ".join(on),
+                              "Turn automatic login off in the desktop's user settings."))
+        else:
+            out.append(_check("auto_login", "Automatic login", "ok",
+                              "The desktop asks for a password when the computer starts."))
+    aslr = (_read(system, "/proc/sys/kernel/randomize_va_space") or "").strip()
+    if aslr:
+        kptr = (_read(system, "/proc/sys/kernel/kptr_restrict") or "").strip()
+        dmesg = (_read(system, "/proc/sys/kernel/dmesg_restrict") or "").strip()
+        weak = []
+        if aslr != "2":
+            weak.append("Address randomization is %s (2 is full)" % aslr)
+        if kptr == "0":
+            weak.append("kernel addresses are shown to every user (kptr_restrict 0)")
+        if dmesg == "0":
+            weak.append("every user can read the kernel log (dmesg_restrict 0)")
+        if weak:
+            text = "; ".join(weak) + "."
+            out.append(_check("kernel", "Kernel hardening", "attention",
+                              text[0].upper() + text[1:],
+                              "Set kernel.randomize_va_space = 2, kernel.kptr_restrict = 1 and "
+                              "kernel.dmesg_restrict = 1 in a file in /etc/sysctl.d/, then: "
+                              "sudo sysctl --system"))
+        else:
+            out.append(_check("kernel", "Kernel hardening", "ok",
+                              "Full address randomization; kernel addresses and the kernel log "
+                              "are kept from other users."))
+    sync = (_try(system, ["/usr/bin/timedatectl", "show", "-p", "NTPSynchronized",
+                          "--value"]) or "").strip()
+    if sync == "yes":
+        out.append(_check("time_sync", "Time sync", "ok",
+                          "The clock is kept in sync, so log times can be trusted."))
+    elif sync == "no":
+        out.append(_check("time_sync", "Time sync", "attention",
+                          "The clock isn't synchronized: log times may be off, which makes an "
+                          "incident hard to follow.",
+                          "sudo timedatectl set-ntp true"))
     return out
 
 
@@ -20724,7 +20950,11 @@ def security_checks(settings, reach, platform=None, system=None):
     platform = platform or sys.platform
     system = system or LocalSystem(os.geteuid() == 0)
     out = _own_checks(settings, reach)
-    out.extend(_mac_checks(system) if platform == "darwin" else _linux_checks(system))
+    if platform == "darwin":
+        out.extend(_mac_checks(system))
+        out.extend(_mac_more(system))
+    else:
+        out.extend(_linux_checks(system))
     return out
 
 

@@ -47,6 +47,21 @@ class MacParserTests(unittest.TestCase):
         self.assertEqual(sa.parse_defaults_ints(""), {})
 
 
+    def test_stealth(self):
+        self.assertIs(sa.parse_stealth("Firewall stealth mode is on\n"), True)
+        self.assertIs(sa.parse_stealth("Stealth mode enabled\n"), True)
+        self.assertIs(sa.parse_stealth("Firewall stealth mode is off\n"), False)
+        self.assertIs(sa.parse_stealth("Stealth mode disabled\n"), False)
+        self.assertIsNone(sa.parse_stealth(""))
+        self.assertIsNone(sa.parse_stealth("Must be root to change settings.\n"))
+
+    def test_launchd_services(self):
+        self.assertEqual(sa.parse_launchd_system_services(LAUNCHD_SHARING),
+                         {"com.openssh.sshd", "com.apple.screensharing", "com.apple.rpmuxd"})
+        self.assertIsNone(sa.parse_launchd_system_services(""))
+        self.assertIsNone(sa.parse_launchd_system_services("Bad request.\n"))
+
+
 class LinuxParserTests(unittest.TestCase):
     def test_ufw(self):
         self.assertIs(sa.parse_ufw("Status: active\n\nTo Action From\n"), True)
@@ -61,6 +76,18 @@ class LinuxParserTests(unittest.TestCase):
         self.assertIs(sa.parse_apt_periodic(""), False)
         self.assertIs(sa.parse_apt_periodic('APT::Periodic::Unattended-Upgrade "always";'), True)
         self.assertIs(sa.parse_apt_periodic('APT::Periodic::Unattended-Upgrade "1d";'), True)
+
+    def test_uid0_accounts(self):
+        text = ("root:x:0:0:root:/root:/bin/bash\n#toor:x:0:0::/:/bin/sh\n"
+                "daemon:x:1:1::/:/usr/sbin/nologin\nbackdoor:x:0:100::/:/bin/sh\n"
+                "+::::::\n")
+        self.assertEqual(sa.parse_passwd_uid0(text), ["backdoor"])
+        self.assertEqual(sa.parse_passwd_uid0("root:x:0:0::/root:/bin/sh\n"), [])
+
+    def test_empty_passwords(self):
+        text = ("root:$6$abc:19000:0:99999:7:::\nguest::19000:0:99999:7:::\n"
+                "daemon:*:19000:0:99999:7:::\nlocked:!:19000::::::\n")
+        self.assertEqual(sa.parse_shadow_empty(text), ["guest"])
 
     def test_sshd_first_value_wins_and_includes_expand_in_place(self):
         files = {
@@ -166,7 +193,21 @@ MAC_GOOD = {
     "/usr/bin/csrutil status": "System Integrity Protection status: enabled.\n",
     "/usr/bin/defaults read /Library/Preferences/com.apple.SoftwareUpdate":
         "{\n    AutomaticDownload = 1;\n    CriticalUpdateInstall = 1;\n}\n",
+    # a missing key: defaults prints nothing on stdout
+    "/usr/bin/defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser": "",
+    "/usr/bin/defaults read /Library/Preferences/com.apple.loginwindow GuestEnabled": "0\n",
+    "/usr/libexec/ApplicationFirewall/socketfilterfw --getstealthmode":
+        "Firewall stealth mode is on\n",
+    "/bin/launchctl print system":
+        "system = {\n\ttype = System\n\tservices = {\n"
+        "\t\t     950      - \tcom.apple.mDNSResponder.reloaded\n"
+        "\t\t       0      - \tcom.apple.rpmuxd\n\t}\n}\n",
 }
+
+LAUNCHD_SHARING = ("system = {\n\tservices = {\n\t\t       0      - \tcom.openssh.sshd\n"
+                   "\t\t     612      - \tcom.apple.screensharing\n"
+                   "\t\t       0      - \tcom.apple.rpmuxd\n\t}\n"
+                   "\tendpoints = {\n\t\t\"com.apple.smbd\" = {\n\t\t}\n\t}\n}\n")
 
 
 def by_id(checks):
@@ -189,11 +230,18 @@ class CheckListTests(unittest.TestCase):
         checks = self.run_checks(FakeSystem(MAC_GOOD))
         self.assertEqual([c["id"] for c in checks], [
             "https", "password", "network", "firewall", "disk_encryption", "gatekeeper", "sip",
-            "auto_updates"])
+            "auto_updates", "auto_login", "guest", "stealth", "sharing"])
         self.assertEqual({c["state"] for c in checks}, {"ok"})
 
     def test_bad_mac_needs_attention_everywhere(self):
         bad = {
+            "/usr/bin/defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser":
+                "zeta\n",
+            "/usr/bin/defaults read /Library/Preferences/com.apple.loginwindow GuestEnabled":
+                "1\n",
+            "/usr/libexec/ApplicationFirewall/socketfilterfw --getstealthmode":
+                "Firewall stealth mode is off\n",
+            "/bin/launchctl print system": LAUNCHD_SHARING,
             "/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate":
                 "Firewall is disabled. (State = 0)\n",
             "/usr/bin/fdesetup status": "FileVault is Off.\n",
@@ -206,13 +254,18 @@ class CheckListTests(unittest.TestCase):
             PASSWORD="", HTTPS=False), reach={"lan": {"reachable": True, "url": None},
                                               "internet": "exposed"}))
         for cid in ("https", "password", "network", "firewall", "disk_encryption", "gatekeeper",
-                    "sip", "auto_updates"):
+                    "sip", "auto_updates", "auto_login", "guest", "stealth", "sharing"):
             self.assertEqual(checks[cid]["state"], "attention", cid)
             self.assertTrue(checks[cid]["how"], cid)
+        self.assertIn("zeta", checks["auto_login"]["detail"])
+        # only what is loaded counts: an endpoint named smbd isn't the service
+        self.assertIn("Remote Login (SSH), Screen Sharing", checks["sharing"]["detail"])
+        self.assertNotIn("File Sharing", checks["sharing"]["detail"])
 
     def test_missing_mac_tools_cannot_tell(self):
         checks = by_id(self.run_checks(FakeSystem({})))
-        for cid in ("firewall", "disk_encryption", "gatekeeper", "sip"):
+        for cid in ("firewall", "disk_encryption", "gatekeeper", "sip", "auto_login", "guest",
+                    "stealth", "sharing"):
             self.assertEqual(checks[cid]["state"], "unknown", cid)
 
     def test_mac_update_defaults_missing_means_the_macos_defaults(self):
@@ -261,8 +314,15 @@ LINUX_GOOD = FakeSystem(
         "/usr/sbin/ufw status": "Status: active\n",
         "/usr/bin/findmnt -nvo SOURCE /": "/dev/mapper/vg-root\n",
         "/usr/bin/lsblk -nso TYPE /dev/mapper/vg-root": "lvm\ncrypt\npart\ndisk\n",
+        "/usr/bin/timedatectl show -p NTPSynchronized --value": "yes\n",
     },
     files={
+        "/etc/passwd": "root:x:0:0:root:/root:/bin/bash\nme:x:1000:1000::/home/me:/bin/bash\n",
+        "/etc/shadow": "root:!:19000::::::\nme:$y$j9T$abc:19000:0:99999:7:::\n",
+        "/etc/gdm3/custom.conf": "[daemon]\n# AutomaticLoginEnable = true\n",
+        "/proc/sys/kernel/randomize_va_space": "2\n",
+        "/proc/sys/kernel/kptr_restrict": "1\n",
+        "/proc/sys/kernel/dmesg_restrict": "1\n",
         "/etc/apt/apt.conf.d/20auto-upgrades": 'APT::Periodic::Unattended-Upgrade "1";\n',
         "/usr/bin/unattended-upgrade": "",
         "/etc/ssh/sshd_config": "PasswordAuthentication no\nPermitRootLogin no\n",
@@ -280,7 +340,7 @@ class LinuxCheckTests(unittest.TestCase):
         checks = sa.security_checks(_settings(), REACH_OK, platform="linux", system=LINUX_GOOD)
         self.assertEqual([c["id"] for c in checks], [
             "https", "password", "network", "firewall", "disk_encryption", "auto_updates", "ssh",
-            "mac"])
+            "mac", "uid0", "empty_passwords", "auto_login", "kernel", "time_sync"])
         self.assertEqual({c["id"]: c["state"] for c in checks if c["state"] != "ok"}, {})
 
     def test_ufw_needs_root(self):
@@ -431,6 +491,56 @@ class LinuxCheckTests(unittest.TestCase):
         system = FakeSystem(files={"/etc/ssh/sshd_config":
                                    "PasswordAuthentication no\nPermitRootLogin yes\n"})
         self.assertEqual(self.run_checks(system)["ssh"]["state"], "attention")
+
+    def bad(self, **changes):
+        files = dict(LINUX_GOOD.files)
+        commands = dict(LINUX_GOOD.commands)
+        for key, value in changes.items():
+            target = commands if key.startswith("/usr/bin/timedatectl") else files
+            if value is None:
+                target.pop(key, None)
+            else:
+                target[key] = value
+        return self.run_checks(FakeSystem(commands, files, elevated=True))
+
+    def test_more_linux_checks_need_attention(self):
+        checks = self.bad(**{
+            "/etc/passwd": "root:x:0:0::/root:/bin/sh\ntoor:x:0:0::/root:/bin/sh\n",
+            "/etc/shadow": "root:!:1::::::\nguest::1::::::\n",
+            "/etc/gdm3/custom.conf": "[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=me\n",
+            "/proc/sys/kernel/randomize_va_space": "0\n",
+            "/proc/sys/kernel/kptr_restrict": "0\n",
+            "/usr/bin/timedatectl show -p NTPSynchronized --value": "no\n"})
+        for cid in ("uid0", "empty_passwords", "auto_login", "kernel", "time_sync"):
+            self.assertEqual(checks[cid]["state"], "attention", cid)
+            self.assertTrue(checks[cid]["how"], cid)
+        self.assertIn("toor", checks["uid0"]["detail"])
+        self.assertIn("guest", checks["empty_passwords"]["detail"])
+        self.assertIn("Address randomization is 0", checks["kernel"]["detail"])
+        self.assertIn("kptr_restrict", checks["kernel"]["detail"])
+        self.assertNotIn("dmesg", checks["kernel"]["detail"])
+
+    def test_more_linux_checks_left_out_when_they_cant_apply(self):
+        checks = self.bad(**{"/etc/gdm3/custom.conf": None,
+                             "/proc/sys/kernel/randomize_va_space": None,
+                             "/usr/bin/timedatectl show -p NTPSynchronized --value": None})
+        for cid in ("auto_login", "kernel", "time_sync"):
+            self.assertNotIn(cid, checks)
+        # /etc/shadow only as root
+        plain = FakeSystem(dict(LINUX_GOOD.commands), dict(LINUX_GOOD.files), elevated=False)
+        self.assertNotIn("empty_passwords", self.run_checks(plain))
+        unreadable = self.bad(**{"/etc/passwd": None})
+        self.assertEqual(unreadable["uid0"]["state"], "unknown")
+
+    def test_other_display_managers(self):
+        for path, text in (("/etc/lightdm/lightdm.conf", "[Seat:*]\nautologin-user=me\n"),
+                           ("/etc/sddm.conf", "[Autologin]\nUser=me\nSession=plasma\n"),
+                           ("/etc/sddm.conf.d/autologin.conf", "[Autologin]\nUser=me\n")):
+            checks = self.bad(**{"/etc/gdm3/custom.conf": None, path: text})
+            self.assertEqual(checks["auto_login"]["state"], "attention", path)
+        checks = self.bad(**{"/etc/gdm3/custom.conf": None,
+                             "/etc/sddm.conf": "[Autologin]\nUser=\n[Users]\nMaximumUid=60000\n"})
+        self.assertEqual(checks["auto_login"]["state"], "ok")
 
     def test_selinux_permissive_and_none(self):
         system = FakeSystem(files={"/sys/fs/selinux/enforce": "0"})

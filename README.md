@@ -31,8 +31,10 @@ will be in version 1.0. The [milestones](#roadmap) show what exists so far.
   stopped or failed; start, stop and restart (each after a confirmation), and details of each. See
   [How to](#how-to).
 - **Security section** (macOS and Linux): a read-only list of this computer's basic protections
-  (firewall, disk encryption, automatic updates, Gatekeeper and SIP on macOS, SSH and
-  AppArmor/SELinux on Linux) and of SimpleAdmin's own settings, each with what to change. See
+  (firewall, disk encryption, automatic updates and the updates waiting; on macOS also
+  Gatekeeper, SIP, automatic login, the guest account, stealth mode and sharing; on Linux SSH,
+  AppArmor/SELinux, accounts with root rights, empty passwords, automatic login, kernel hardening
+  and time sync) and of SimpleAdmin's own settings, each with what to change. See
   [How to](#how-to).
 - **Reachability on the dashboard**: the system card says whether other devices on your network can
   reach SimpleAdmin and whether the internet can. See [How to](#how-to).
@@ -248,10 +250,10 @@ terminals, log file) once it is merged.
     file keeps its owner and group.
   - Turn the section off with `FEATURES["files"] = False`, or only the editor with
     `FEATURES["editor"] = False`.
-- **Check this computer's protections:** open **Security**. Each card says **On**, **Needs
+- **Check this computer's protections:** open **Security**. Each card says **OK**, **Needs
   attention** or **Can't tell**, what was found, and how to change it; the ones needing attention
   come first. Nothing is changed from this page. Some Linux checks (ufw, nftables) need root and
-  say "Can't tell" otherwise. **Check again** runs them anew (the answer is reused for 10 s). Turn
+  say "Can't tell" otherwise; empty passwords are only checked as root. **Check again** runs them anew (the answer is reused for 10 s). Turn
   the section off with `FEATURES["security"] = False`.
 - **Manage users and groups:** open **Users**. Without administrator rights a banner says so and
   every change is greyed with a lock icon; start SimpleAdmin with `sudo` (or as root) to use them.

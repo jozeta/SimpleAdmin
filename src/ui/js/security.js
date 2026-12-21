@@ -7,7 +7,8 @@ import { h, icon, state } from "./dom.js";
 const STATES = {
   attention: { word: "Needs attention", badge: "lg-badge-warn", iconName: "alert", order: 0 },
   unknown: { word: "Can't tell", badge: "", iconName: "info", order: 1 },
-  ok: { word: "On", badge: "lg-badge-ok", iconName: "check-circle", order: 2 },
+  // "OK", not "On": for checks such as Automatic login or Guest account, good means off
+  ok: { word: "OK", badge: "lg-badge-ok", iconName: "check-circle", order: 2 },
 };
 
 // 24-hour clock whatever the locale.
@@ -96,7 +97,7 @@ export function mountSecurity(page) {
     const count = (s) => checks.filter((c) => c.state === s).length;
     const parts = [];
     if (count("attention")) parts.push(`${count("attention")} need${count("attention") === 1 ? "s" : ""} attention`);
-    parts.push(`${count("ok")} on`);
+    parts.push(`${count("ok")} OK`);
     if (count("unknown")) parts.push(`${count("unknown")} can't tell`);
     const when = typeof body.checked_at === "number" ? ` · Checked ${timeFmt.format(new Date(body.checked_at * 1000))}` : "";
     summary.textContent = parts.join(" · ") + when;
