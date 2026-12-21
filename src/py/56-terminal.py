@@ -12,7 +12,6 @@ import sys
 import termios
 import time
 
-TERMINAL_MAX = 8                  # terminals open at once
 TERMINAL_MAX_PENDING = 1024 * 1024  # input waiting for a shell that isn't reading
 # Runs in the child: the pty (stdin) becomes the controlling terminal of the new session, then
 # the shell replaces this Python. Forking the threaded server itself (pty.fork) isn't safe.

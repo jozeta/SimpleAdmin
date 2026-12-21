@@ -121,10 +121,12 @@ class LoginLimiter:
 
 
 class Sessions:
-    """In-memory session tokens."""
+    """In-memory session tokens, each with the time of its last activity. One left without
+    activity for timeout_s ends (SESSION_TIMEOUT_MINUTES; 0 = never)."""
 
-    def __init__(self, now=time.monotonic):
+    def __init__(self, now=time.monotonic, timeout_s=0):
         self._now = now
+        self._timeout = timeout_s
         self._lock = threading.Lock()
         self._tokens = {}
 
@@ -136,7 +138,20 @@ class Sessions:
 
     def valid(self, token):
         with self._lock:
-            return token in self._tokens
+            last = self._tokens.get(token)
+            if last is None:
+                return False
+            if self._timeout and self._now() - last > self._timeout:
+                del self._tokens[token]
+                return False
+            return True
+
+    def touch(self, token):
+        """Activity on this session; an ended one stays ended."""
+        with self._lock:
+            if token in self._tokens and not (
+                    self._timeout and self._now() - self._tokens[token] > self._timeout):
+                self._tokens[token] = self._now()
 
     def drop(self, token):
         with self._lock:

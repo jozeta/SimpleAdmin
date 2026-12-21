@@ -17,7 +17,9 @@ import { mountProcesses } from "./processes.js";
 import { mountServices } from "./services.js";
 import { createTerminal } from "./terminal.js";
 
-export const HISTORY = 150;   // 5 minutes at one frame every 2 s
+// The graphs keep 5 minutes, whatever DASHBOARD_REFRESH_SECONDS is (150 frames at the default 2 s).
+const HISTORY_S = 300;
+const historyFrames = (sys) => Math.max(10, Math.ceil(HISTORY_S / ((sys && sys.refresh && sys.refresh.dashboard_s) || 2)));
 
 const SECTIONS = [
   { id: "dashboard", label: "Dashboard", icon: "overview", feature: "dashboard" },
@@ -116,7 +118,8 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     }
     if ("idle_remaining_s" in frame) idleEstimate = { value: frame.idle_remaining_s, at: performance.now() };
     frames.push(frame);
-    if (frames.length > HISTORY) frames.splice(0, frames.length - HISTORY);
+    const keep = historyFrames(system);
+    if (frames.length > keep) frames.splice(0, frames.length - keep);
     for (const fn of listeners) fn({ type: "frame", frame });
   }
 
@@ -318,7 +321,10 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     } else if (sec.id === "services") {
       view = mountServices(page);
     } else if (sec.id === "processes") {
-      view = mountProcesses(page, { canStart: !(system && system.features && system.features.terminal === false) });
+      view = mountProcesses(page, {
+        canStart: !(system && system.features && system.features.terminal === false),
+        refreshMs: ((system && system.refresh && system.refresh.processes_s) || 3) * 1000,
+      });
     } else if (sec.id === "terminal") {
       if (!terminal) terminal = createTerminal();
       terminal.attach(page);

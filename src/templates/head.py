@@ -3,42 +3,68 @@
 # Edit the settings below, then run:  python3 simpleadmin.py
 
 # ---- SimpleAdmin settings ----
+
+# ---- Signing in ----
 # Login password, in plain text. Set one.
 # If it is empty, anyone on the allowed networks can log in (a warning is printed at start).
 PASSWORD = ""
+# Log a browser out after this many minutes without activity (clicks, typing, saving); it must
+# log in again. Graphs and lists that refresh by themselves don't count. 0 = stay logged in until
+# the server stops.
+SESSION_TIMEOUT_MINUTES = 30
+# Stop the whole server after this many minutes with no activity from anyone. 0 = never.
+# Two minutes before, the page shows a countdown with "Keep running".
+IDLE_TIMEOUT_MINUTES = 30
+
+# ---- Network ----
 # Port to listen on.
 PORT = 8443
 # Address to listen on. "0.0.0.0" = all network interfaces, "127.0.0.1" = this computer only.
 BIND = "0.0.0.0"
-# Serve HTTPS with a self-signed certificate. Set to False only on a network you fully trust.
-HTTPS = True
-# Folder where the file browser starts and is confined to. "/" = the whole disk, "~" or empty =
-# your home folder.
-FILE_ROOT = "/"
-# Stop the server after this many minutes with no activity. 0 = never.
-IDLE_TIMEOUT_MINUTES = 30
 # Who may connect. "private" = this computer, home/office networks (RFC 1918),
 # link-local and IPv6 unique-local addresses. You can also list CIDRs, e.g. ["192.168.1.0/24"].
 ALLOWED_NETWORKS = ["private"]
-# Shell for the terminal. Empty = your login shell.
-SHELL = ""
-# Turn individual features off by setting them to False.
-FEATURES = {
-    "dashboard": True,
-    "files": True,
-    "editor": True,
-    "processes": True,
-    "terminal": True,
-    "services": True,
-    "logs": True,
-    "updates": True,
-    "power": True,
-    "users": True,
-    "security": True,
-}
+# Serve HTTPS with a self-signed certificate. Set to False only on a network you fully trust.
+HTTPS = True
 # Extra host names or IP addresses SimpleAdmin answers to and puts in its certificate, e.g.
 # ["server.home.arpa", "studio.tail1234.ts.net"]. List only names you control. No wildcards.
 EXTRA_HOSTS = []
+
+# ---- Sections in the menu ----
+# Set a section to False to remove it from the menu and switch off everything behind it.
+FEATURES = {
+    "dashboard": True,   # Dashboard: CPU, memory and GPU graphs, disks, system information
+    "files": True,       # Files: browse, upload, download, rename, move, delete
+    "editor": True,      # Files: open text files in the editor (needs "files")
+    "processes": True,   # Processes: list, end and start programs
+    "terminal": True,    # Terminal: a shell in the browser (also needed to start programs)
+    "services": True,    # Services: start, stop and restart system services
+    "logs": True,        # Logs: read the system logs
+    "users": True,       # Users: accounts and groups
+    "security": True,    # Security: read-only checks of this computer's protections
+    "updates": True,     # Updates: see and install system updates
+    "power": True,       # Power: restart and shut down this computer
+}
+
+# ---- Refresh ----
+# How often the dashboard graphs get new figures, in seconds (1 to 60).
+DASHBOARD_REFRESH_SECONDS = 2
+# How often the Processes list refreshes by itself, in seconds (1 to 60).
+PROCESSES_REFRESH_SECONDS = 3
+
+# ---- Files and terminal ----
+# Folder where the file browser starts and is confined to. "/" = the whole disk, "~" or empty =
+# your home folder.
+FILE_ROOT = "/"
+# Shell for the terminal. Empty = your login shell.
+SHELL = ""
+# How many terminals may be open at once (1 to 64).
+MAX_TERMINALS = 8
+
+# ---- Advanced ----
+# Also write the console log (logins, actions, who did them) to this file, with date and time.
+# Empty = only the console. Example: "~/simpleadmin.log".
+LOG_FILE = ""
 # Where the generated certificate is kept.
 STATE_DIR = "~/.simpleadmin"
 # ---- end of settings ----

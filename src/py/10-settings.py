@@ -3,7 +3,7 @@ import ipaddress
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 DEFAULT_STATE_DIR = "~/.simpleadmin"
 
@@ -41,6 +41,11 @@ class Settings:
     features: Dict[str, bool]
     state_dir: Path
     extra_hosts: Tuple[str, ...] = ()
+    session_timeout_s: float = 1800.0
+    dashboard_refresh_s: float = 2.0
+    processes_refresh_s: float = 3.0
+    max_terminals: int = 8
+    log_file: Optional[Path] = None
 
 
 _LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
@@ -70,6 +75,16 @@ def _need(ns, name, types, label):
     if isinstance(value, bool) and bool not in types:
         raise SettingsError("%s must be %s" % (name, label))
     if not isinstance(value, types):
+        raise SettingsError("%s must be %s" % (name, label))
+    return value
+
+
+def _optional(ns, name, default, types, label, low=None, high=None):
+    """A setting newer than some config files: the default when the line is missing."""
+    if name not in ns:
+        return default
+    value = _need(ns, name, types, label)
+    if (low is not None and value < low) or (high is not None and value > high):
         raise SettingsError("%s must be %s" % (name, label))
     return value
 
@@ -121,6 +136,16 @@ def load_settings(ns):
             raise SettingsError("FEATURES[%r] must be true or false" % name)
         features[name] = value
 
+    session = _optional(ns, "SESSION_TIMEOUT_MINUTES", 30, (int, float),
+                        "a number of minutes, 0 or more", low=0)
+    dash = _optional(ns, "DASHBOARD_REFRESH_SECONDS", 2, (int, float),
+                     "a number of seconds from 1 to 60", low=1, high=60)
+    procs = _optional(ns, "PROCESSES_REFRESH_SECONDS", 3, (int, float),
+                      "a number of seconds from 1 to 60", low=1, high=60)
+    terminals = _optional(ns, "MAX_TERMINALS", 8, (int,), "a whole number from 1 to 64",
+                          low=1, high=64)
+    log_file = _optional(ns, "LOG_FILE", "", (str,), "text (a file path, or empty)")
+
     return Settings(
         password=password, port=port, bind=bind, https=https,
         file_root=Path(file_root or "~").expanduser(),
@@ -128,4 +153,7 @@ def load_settings(ns):
         allowed_networks=networks, shell=shell, features=features,
         state_dir=Path(state_dir or DEFAULT_STATE_DIR).expanduser(),
         extra_hosts=tuple(extra_hosts),
+        session_timeout_s=float(session) * 60, dashboard_refresh_s=float(dash),
+        processes_refresh_s=float(procs), max_terminals=terminals,
+        log_file=Path(log_file).expanduser() if log_file else None,
     )

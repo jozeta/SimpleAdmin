@@ -82,7 +82,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `GET /api/session` | none | `{authenticated, version}` |
 | `POST /api/login` `{password}` | origin + header | `200 {ok:true}` and sets the cookie; `401 wrong_password`; `429 too_many_attempts {retry_after}` with a `Retry-After` header (same seconds) |
 | `POST /api/logout` | session | `204` |
-| `GET /api/system` | session | `{hostname, os, os_version, uptime_s, ips[], reach{}, elevated, version, idle_timeout_s, features{}}` |
+| `GET /api/system` | session | `{hostname, os, os_version, uptime_s, ips[], reach{}, elevated, version, idle_timeout_s, refresh{dashboard_s, processes_s}, features{}}` |
 | `GET /api/stats` | session; `dashboard` on | `{ts, cpu_pct, mem:{total, used}, disks:[{mount, total, used}], gpu_pct, idle_remaining_s}` |
 | `POST /api/keepalive` | session | `204` |
 | `POST /api/stop` | session | `202`; the process exits within 3 s, even with WebSockets open |
@@ -162,7 +162,9 @@ tunnel (cloudflared, ngrok), a reverse proxy, or a router port forward that rewr
 address can expose SimpleAdmin without it showing here. (The Windows server will
 implement it when it is built.) `idle_timeout_s` is `IDLE_TIMEOUT_MINUTES * 60` (default 1800; 0 = never).
 `IDLE_TIMEOUT_MINUTES` accepts fractions, so `idle_timeout_s` is a number that need not be a whole
-one (it is sent as an integer when it is whole). `features`
+one (it is sent as an integer when it is whole). `refresh` is `DASHBOARD_REFRESH_SECONDS` (how
+often `WS /ws/stats` pushes a frame, default 2) and `PROCESSES_REFRESH_SECONDS` (how often the
+Processes page asks `GET /api/processes?auto=1`, default 3), each 1 to 60. `features`
 is the `FEATURES` setting (keys `dashboard`, `files`, `editor`, `processes`, `terminal`,
 `services`, `logs`, `updates`, `power`, `users`, each a boolean).
 
@@ -502,3 +504,19 @@ stops, printing `SimpleAdmin stopped.`. `idle_remaining_s` in `/api/stats` is th
 polling `GET /api/session`, `GET /api/processes?auto=1`, loading the page or assets, and
 `WS /ws/stats` pushes do not. In `WS /ws/terminal`, input from the page is activity and output from
 the shell isn't, so a running `top` doesn't keep an idle server running but typing does.
+
+## Session timeout
+
+`SESSION_TIMEOUT_MINUTES` (default 30; 0 = never; fractions allowed) ends one browser's session
+after that long without activity from it, by the same rule as the idle timeout: its own
+authenticated requests (not `GET /api/processes?auto=1`), upload and download progress, and typing
+in its terminal. Afterwards every `/api/` request gives `401 not_logged_in`, `GET /api/session`
+says `authenticated: false`, and its open WebSockets close with `1008`, so the page shows the login
+form with "Your session ended. Log in again to continue." An ended session never comes back.
+
+## Log file
+
+With `LOG_FILE` set, every console line (start, logins refused, actions and who asked for them) is
+also appended to that file with the local date and time in 24-hour form (`2026-12-21 09:41:07
+Service nginx.service stopped (from 192.168.0.12)`). The file is created readable by its owner
+only. If it can't be written, the console says so once and writing to it stops.
