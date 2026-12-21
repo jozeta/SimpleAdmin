@@ -20475,6 +20475,15 @@ SERVICE_TIMEOUT_S = 30.0
 SERVICE_ACTION_TIMEOUT_S = 100.0
 # Unit-file states that can't be started as they are.
 _NOT_STARTABLE = ("masked", "masked-runtime", "alias")
+# An unloaded unit in one of these states has no [Install] section: others pull it in (reboot,
+# power off, rescue, ...), so it isn't offered with a one-click Start.
+_PULLED_IN = ("static", "generated", "transient", "indirect")
+# Starting these powers off, reboots, sleeps or drops to a rescue shell: never listed, loaded or
+# not (power is the Power section's, with its own confirmation).
+_POWER_UNITS = frozenset("%s.service" % n for n in (
+    "systemd-poweroff", "systemd-reboot", "systemd-halt", "systemd-kexec", "systemd-soft-reboot",
+    "systemd-suspend", "systemd-hibernate", "systemd-hybrid-sleep",
+    "systemd-suspend-then-hibernate", "emergency", "rescue"))
 SERVICE_ACTIONS = ("start", "stop", "restart")
 _UNIT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9:_.@\\-]*\.service")
 _TOOL_ENV = {"LC_ALL": "C", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "SYSTEMD_COLORS": "0",
@@ -20494,13 +20503,16 @@ def _no_service():
 # ---- systemd
 
 def parse_systemd_units(text):
-    """`systemctl list-units --type=service --all --no-legend --plain`: loaded units only."""
+    """`systemctl list-units --type=service --all --no-legend --plain`: every unit systemd has in
+    memory, with its load state; one whose file is gone and that isn't running is left out."""
     units = []
     for line in text.splitlines():
         parts = line.lstrip("\u25cf* ").split(None, 4)
-        if len(parts) < 4 or not parts[0].endswith(".service") or parts[1] != "loaded":
+        if len(parts) < 4 or not parts[0].endswith(".service"):
             continue
-        units.append({"name": parts[0], "active": parts[2], "sub": parts[3],
+        if (parts[1] == "not-found" and parts[2] == "inactive") or parts[0] in _POWER_UNITS:
+            continue
+        units.append({"name": parts[0], "load": parts[1], "active": parts[2], "sub": parts[3],
                       "description": parts[4].strip() if len(parts) > 4 else ""})
     return units
 
@@ -20670,6 +20682,8 @@ class Services:
         out = []
         for u in units:
             state, detail = systemd_state(u["active"], u["sub"])
+            if u["load"] != "loaded":
+                detail = u["load"]  # bad-setting, error, ...: worth seeing
             out.append({"id": u["name"], "name": u["name"][:-len(".service")],
                         "description": u["description"], "state": state, "detail": detail,
                         "pid": None, "boot": files.get(u["name"]), "scope": "system",
@@ -20678,7 +20692,8 @@ class Services:
         # it is still installed and can be started, so its unit file is listed as stopped.
         loaded = {u["name"] for u in units}
         for name, boot in files.items():
-            if name in loaded or name.endswith("@.service") or boot in _NOT_STARTABLE:
+            if (name in loaded or name.endswith("@.service") or boot in _NOT_STARTABLE
+                    or boot in _PULLED_IN or name in _POWER_UNITS):
                 continue
             if not _UNIT_RE.fullmatch(name):
                 continue

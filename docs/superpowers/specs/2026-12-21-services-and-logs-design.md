@@ -13,7 +13,8 @@ choice below not in the main design is marked (my call).
 ### What the list shows
 
 - Linux (systemd only; otherwise the section says "Services need systemd, which this computer
-  doesn't use"): every installed `.service` unit (`list-units --all` plus unloaded ones from `list-unit-files`), with
+  doesn't use"): every installed `.service` unit (`list-units --all` plus unloaded, installable ones from `list-unit-files`; never the power,
+  reboot, suspend, rescue or emergency units, which are the Power section's), with
   its description, its state and whether it starts at boot (from `list-unit-files`; shown, never
   changed). System services only (my call: `systemctl --user` services are left for later).
 - macOS (launchd): the system domain (`system`, LaunchDaemons) and the domain of the account

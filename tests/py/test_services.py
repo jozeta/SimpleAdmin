@@ -16,6 +16,8 @@ auditd.service                       not-found inactive dead    auditd.service
 nginx.service                        loaded    inactive dead    A high performance web server
 ssh.service                          loaded    activating start OpenBSD Secure Shell server
 getty@tty1.service                   loaded    active   running Getty on tty1
+broken.service                       bad-setting active running Broken but running
+rescue.service                       loaded    inactive dead    Rescue Shell
 """
 UNIT_FILES = """\
 accounts-daemon.service                    enabled         enabled
@@ -26,6 +28,10 @@ ssh.service                                enabled
 postfix.service                            disabled        enabled
 masked-thing.service                       masked          enabled
 container-getty@.service                   static          -
+broken.service                             enabled         enabled
+systemd-reboot.service                     static          -
+systemd-poweroff.service                   static          -
+emergency.service                          static          -
 """
 LAUNCHD = """\
 gui/501 = {
@@ -165,8 +171,15 @@ class SystemdTests(unittest.TestCase):
         # A unit systemd has unloaded (a disabled service after it stops) is still listed.
         self.assertEqual((by["postfix.service"]["state"], by["postfix.service"]["boot"]),
                          ("stopped", "disabled"))
-        for gone in ("masked-thing.service", "container-getty@.service", "autovt@.service"):
+        for gone in ("masked-thing.service", "container-getty@.service", "autovt@.service",
+                     # unloaded static units: pulled in by others, such as reboot and power off
+                     "systemd-reboot.service", "systemd-poweroff.service", "emergency.service",
+                     "rescue.service"):  # loaded, but a power unit
             self.assertNotIn(gone, by)
+        # A unit with a broken file keeps its real state, not "stopped, not loaded".
+        self.assertEqual((by["broken.service"]["state"], by["broken.service"]["detail"]),
+                         ("running", "bad-setting"))
+        self.assertEqual(sum(1 for s in body["services"] if s["id"] == "broken.service"), 1)
 
     def test_an_unloaded_unit_can_be_started(self):
         svc, run = self.make(True, {"systemctl --no-ask-password start": (0, "", "")})
