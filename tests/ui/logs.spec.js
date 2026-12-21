@@ -600,7 +600,11 @@ test.describe("the search in the page address", () => {
     await page.unroute("**/api/logs/files");
     await page.route("**/api/logs/files", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ root: "/var/log", files: [{ path: "syslog", size: 10, mtime: T0, gz: false }] }) }));
     await page.getByRole("button", { name: "Search", exact: true }).click();
-    await expect(page.getByLabel("File in /var/log").locator("option[value=syslog]")).toHaveCount(1);
+    // the linked file is chosen and searched, and the error card goes
+    await expect(page.getByLabel("File in /var/log")).toHaveValue("syslog");
+    await expect.poll(() => calls.filter((c) => c.file === "syslog").length).toBe(1);
+    await expect(page.getByText("The list of files in /var/log couldn't be read")).toHaveCount(0);
+    calls.length = 0;
     await page.goto(`${server.base_url}/#/logs?since=1766311234&until=1766300000`);
     await expect(page.getByText("From must be before To.")).toBeVisible();
     expect(calls.length).toBe(0);
@@ -621,5 +625,19 @@ test.describe("the search in the page address", () => {
     await expect(page.locator(".sa-log-row").first()).toBeVisible();
     await page.waitForTimeout(300);
     await expect(page.getByText("isn't in /var/log any more")).toHaveCount(0);
+  });
+
+  test("Search while the file list is read doesn't read it twice", async ({ page, server }) => {
+    await fake(page);
+    let reads = 0;
+    let release;
+    const held = new Promise((r) => { release = r; });
+    await page.route("**/api/logs/files", async (route) => { reads += 1; await held; await route.fulfill({ contentType: "application/json", body: JSON.stringify({ root: "/var/log", files: [{ path: "syslog", size: 10, mtime: T0, gz: false }] }) }); });
+    await openLogs(page, server);
+    await page.getByLabel("Source", { exact: true }).selectOption("file");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    release();
+    await expect(page.getByLabel("File in /var/log").locator("option[value=syslog]")).toHaveCount(1);
+    expect(reads).toBe(1);
   });
 });

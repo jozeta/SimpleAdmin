@@ -175,9 +175,15 @@ export function mountLogs(page, { params } = {}) {
   const filePick = h("div", { class: "sa-log-pick", attrs: { hidden: true } }, [h("label", { class: "lg-sr-only", text: "File in /var/log", attrs: { for: fileId } }), fileSel]);
   let filesLoaded = false;
   const sizeText = (n) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${Math.round(n / (1024 * 1024))} MB`);
-  // true when the list is there (read now or before), false when it couldn't be read
-  async function loadFiles() {
-    if (filesLoaded) return true;
+  // true when the list is there (read now or before), false when it couldn't be read. A second
+  // caller while it is being read shares that read.
+  let filesLoading = null;
+  function loadFiles() {
+    if (filesLoaded) return Promise.resolve(true);
+    if (!filesLoading) filesLoading = readFiles().finally(() => { filesLoading = null; });
+    return filesLoading;
+  }
+  async function readFiles() {
     fileSel.replaceChildren(h("option", { text: "Reading the list…", attrs: { value: "" } }));
     let list;
     try {
@@ -447,9 +453,13 @@ export function mountLogs(page, { params } = {}) {
 
   function submit() {
     if (sourceSel.value === "file" && !filesLoaded) {
-      // The list couldn't be read before: Search reads it again (then a file is chosen from it).
+      // The list isn't there (still being read, or it failed): Search reads it (again).
+      if (linked) {
+        openLinkedFile();
+        return;
+      }
       loadFiles().then((ok) => {
-        if (!destroyed && ok) toast("Choose a file in /var/log.", { type: "ok" });
+        if (!destroyed && ok && sourceSel.value === "file") toast("Choose a file in /var/log.", { type: "ok" });
       });
       return;
     }
@@ -743,25 +753,38 @@ export function mountLogs(page, { params } = {}) {
     if (unitBox.value || pidBox.value || userBox.value || excludeBox.value || highlightBox.value) more.open = true;
     if (sourceSel.value === "file") {
       filePick.hidden = false;
-      listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "loading", title: "Reading the list of files…" })]));
-      const before = seq;
-      loadFiles().then((ok) => {
-        // The person may have moved on (another source, a search) while the list was read.
-        if (destroyed || seq !== before || sourceSel.value !== "file") return;
-        if ([...fileSel.options].some((o) => o.value === get("file") && o.value)) fileSel.value = get("file");
-        if (!ok) {
-          listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "error", title: "The list of files in /var/log couldn't be read", text: "Try again with Search, or choose another source." })]));
-        } else if (!fileSel.value) {
-          listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "empty", iconName: "file", title: `The file in this link, ${get("file") || "(none)"}, isn't in /var/log any more`, text: "Logs are rotated and renamed: choose a file from the list above." })]));
-        } else if (get("mode") === "regex") {
-          listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "empty", iconName: "search", title: "This link searches with a regular expression", text: "Check the search above, then press Search to run it." })]));
-        } else {
-          submit();
-        }
-      });
+      linked = { file: get("file"), regex: get("mode") === "regex" };
+      openLinkedFile();
       return "waiting";
     }
     return get("mode") === "regex" ? "regex" : "";
+  }
+
+  // A link names a file: once the list is read, choose it and search (a regex link waits).
+  // Kept in `linked` until that happens, so Search after a failed read tries again.
+  let linked = null;
+  function openLinkedFile() {
+    const card = (s) => listHost.replaceChildren(h("section", { class: "lg-card" }, [state(s)]));
+    card({ kind: "loading", title: "Reading the list of files…" });
+    const before = seq;
+    loadFiles().then((ok) => {
+      // The person may have moved on (another source, a search) while the list was read.
+      if (destroyed || seq !== before || sourceSel.value !== "file" || !linked) return;
+      if (!ok) {
+        card({ kind: "error", title: "The list of files in /var/log couldn't be read", text: "Try again with Search, or choose another source." });
+        return;
+      }
+      const { file, regex } = linked;
+      linked = null;
+      if ([...fileSel.options].some((o) => o.value === file && o.value)) fileSel.value = file;
+      if (!fileSel.value) {
+        card({ kind: "empty", iconName: "file", title: `The file in this link, ${file || "(none)"}, isn't in /var/log any more`, text: "Logs are rotated and renamed: choose a file from the list above." });
+      } else if (regex) {
+        card({ kind: "empty", iconName: "search", title: "This link searches with a regular expression", text: "Check the search above, then press Search to run it." });
+      } else {
+        submit();
+      }
+    });
   }
 
   // The address for the search just asked: replaceState, so it adds no history step and doesn't
