@@ -4,6 +4,8 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+- Processes: **Ports** (next to **Programs**) lists the TCP and UDP ports in use with their address, remote end, state, program and user, with **Listening only** and a filter; a program opens its details or can be ended from there. Without administrator or root rights other users' programs aren't shown, and the page says so. New `GET /api/processes/ports` (Linux reads `/proc/net`, macOS runs `lsof`).
+- Processes: the details dialog also shows when the process started, its threads, its parent and children as links, its working folder (with a button that opens it in Files), its open files (the first 200, with a count) and its network connections. **Tree** shows each process under its parent. New `GET /api/processes/info` (see docs/api.md, "Process details").
 - README: screenshots of every section (Files and the editor, Processes, Terminal, Services, Logs, Security, Updates, Power), taken with made-up data.
 - Security policy: the threat model now covers the terminal, services, logs, the security checks, updates and power, with two new risks (what an update brings, an install that hangs).
 - Accessibility: **Ctrl+Shift+L** leaves the Terminal for the next control (Tab goes to the shell), and the page says so; the idle countdown takes the keyboard focus (unless you are typing in a field) and gives it back after **Keep running**; in Processes, when the focused process ends the focus goes to the search box instead of the top of the page; the Logs overview's light-theme warning and debug colours get a darker edge, so they stand out from white.

@@ -179,6 +179,8 @@ export const processesApi = {
   list: (auto = false) => request("GET", auto ? "/api/processes?auto=1" : "/api/processes"),
   end: (pid, start, force) => request("POST", "/api/processes/end", { pid, start, force }),
   start: (command) => request("POST", "/api/processes/start", { command }),
+  ports: (auto = false) => request("GET", auto ? "/api/processes/ports?auto=1" : "/api/processes/ports"),
+  info: (pid, start) => request("GET", `/api/processes/info?${new URLSearchParams({ pid: String(pid), start })}`),
 };
 
 export const updatesApi = {

@@ -576,8 +576,11 @@ class Processes:
         allowed = cwd is not None or bool(files)
         return {"pid": pid, "ppid": me["ppid"],
                 "parent": {"pid": parent["pid"], "name": parent["name"]} if parent else None,
+                # SimpleAdmin's own ps and lsof, run for this answer or a ports listing, aren't
+                # its children in any sense that matters
                 "children": sorted(({"pid": r["pid"], "name": r["name"]} for r in rows
-                                    if r["ppid"] == pid and r["pid"] != pid),
+                                    if r["ppid"] == pid and r["pid"] != pid
+                                    and not (pid == os.getpid() and r["path"] in (PS, LSOF))),
                                    key=lambda c: c["pid"]),
                 "command": me["command"], "cwd": cwd, "cwd_here": cwd,
                 "started": macos_started(me["start"]), "user": me["user"],

@@ -662,6 +662,48 @@ body { min-height: 100dvh; }
 .sa-ed-ended .lg-btn { min-height: var(--lg-touch); }
 .sa-file.sa-file-reveal { background: color-mix(in srgb, var(--lg-accent) 16%, transparent); box-shadow: inset 3px 0 0 var(--lg-accent); }
 .sa-proc-outside { margin: var(--lg-space-xs) 0 0; }
+/* Processes: Programs | Ports, the tree, the Ports table and the details' extra parts */
+.sa-proc-views { justify-self: start; }
+.sa-proc-views label { min-height: calc(var(--lg-touch) - 8px); display: inline-flex; align-items: center; padding-inline: 16px; }
+.sa-proc-tools > [hidden] { display: none; }
+.sa-procs .sa-proc-nested { padding-left: calc(12px + min(var(--sa-depth, 0), 8) * 16px); }
+.sa-procs .sa-proc-nested .sa-proc-name::before { content: "└ "; color: var(--lg-muted); font-weight: 400; }
+.sa-port-note { margin: 0; }
+.sa-ports { table-layout: fixed; }
+.sa-ports td { vertical-align: middle; height: auto; padding: 4px 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.sa-ports .sa-port-proto { width: 15ch; } .sa-ports .sa-port-state { width: 13ch; } .sa-ports .sa-port-user { width: 12ch; }
+.sa-ports .sa-proc-act { width: calc(6ch + 64px); text-align: right; }
+.sa-ports .sa-port-local, .sa-ports .sa-port-remote { font-family: var(--lg-mono); font-size: var(--lg-fs-small); }
+.sa-port-prog { overflow-wrap: anywhere; }
+@media (max-width: 767.98px) {
+  .sa-ports, .sa-ports tbody { display: block; }
+  .sa-ports thead { display: none; }
+  .sa-ports tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 2px var(--lg-space-s); padding: var(--lg-space-s) var(--lg-space-m); align-items: center; }
+  .sa-ports tbody tr + tr { box-shadow: inset 0 1px 0 var(--lg-line); }
+  .sa-ports tbody tr + tr td { box-shadow: none; }
+  .sa-ports td { display: block; padding: 0; width: auto !important; text-align: left !important; min-width: 0; }
+  .sa-ports td[data-label]::before { content: attr(data-label) " "; color: var(--lg-muted); font-size: var(--lg-fs-label); }
+  .sa-ports td.sa-port-local { grid-area: 1 / 1 / 2 / 3; font-weight: 600; }
+  .sa-ports td.sa-port-proto { grid-area: 2 / 1; }
+  .sa-ports td.sa-port-state { grid-area: 2 / 2; }
+  .sa-ports td.sa-port-prog-cell { grid-area: 3 / 1; }
+  .sa-ports td.sa-port-user { grid-area: 3 / 2; }
+  .sa-ports td.sa-port-remote { grid-area: 4 / 1 / 5 / 3; }
+  .sa-ports td.sa-proc-act { grid-area: 1 / 3 / 5 / 4; }
+}
+.sa-pinfo { display: grid; gap: var(--lg-space-m); }
+.sa-pinfo-part { display: grid; gap: var(--lg-space-xs); }
+.sa-pinfo-title { margin: 0; }
+.sa-pinfo-note { margin: 0; }
+.sa-pinfo-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; max-height: 30vh; overflow: auto; }
+.sa-pinfo-files li, .sa-pinfo-conns li { display: grid; grid-template-columns: 9ch minmax(0, 1fr); gap: var(--lg-space-s); font-size: var(--lg-fs-small); }
+.sa-pinfo-files li { grid-template-columns: 5ch minmax(0, 1fr); }
+.sa-pinfo-path { margin: 0; font-family: var(--lg-mono); overflow-wrap: anywhere; }
+.sa-pinfo-fd { font-variant-numeric: tabular-nums; }
+.sa-pinfo-cwd { display: flex; align-items: center; justify-content: space-between; gap: var(--lg-space-s); }
+.sa-pinfo-link { justify-self: start; text-align: left; }
+.sa-proc-facts dd:has(> .sa-pinfo-link) { display: grid; }
+.sa-pinfo-kids { max-height: 20vh; }
 
 /* ---- Logs ---------------------------------------------------------------------------------- */
 .sa-log-page { --sa-log-hit: #facc15; --sa-log-hl-1: #3b82f6; --sa-log-hl-2: #22c55e; --sa-log-hl-3: #a855f7;

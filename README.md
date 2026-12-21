@@ -66,7 +66,7 @@ Linux, and runs only while you need it.
 | Dashboard | Live CPU, memory and GPU graphs, the fullest disk, plus uptime, hostname, OS and IP addresses, and two lines saying whether SimpleAdmin is reachable from your local network and from the internet. GPU usage shows where the system reports it without administrator rights (macOS, AMD and NVIDIA on Linux, Windows) |
 | Files | Browse, upload (drag and drop), download, new file and folder, rename, cut, copy, paste, move, delete and properties from a right-click menu, inside `FILE_ROOT` (macOS and Linux; Windows follows) |
 | Editor | Open and save text files (UTF-8, up to 1 MB) in the browser, with line numbers, syntax colours, "Line X of N, column C" and a check for changes made elsewhere |
-| Processes | Every process with name, PID, user, CPU and memory, sortable and searchable and refreshed every 3 s; end or force-end a process after a confirmation; start a command (macOS and Linux; Windows follows) |
+| Processes | Every process with name, PID, user, CPU and memory, sortable and searchable and refreshed every 3 s, as a list or a tree; the ports in use and the program behind each; a process's details (parent, children, working folder, open files, connections); end or force-end a process after a confirmation; start a command (macOS and Linux; Windows follows) |
 | Terminal | A real terminal (bash/zsh, or PowerShell on Windows) with colours and full-screen programs |
 | Services | Every service with its state; start, stop or restart one (systemd and launchd built; Windows services follow) |
 | Logs | Search the system log (journald, the macOS unified log or syslog) and SimpleAdmin's own record of who did what: text, whole word or regular expression, levels, a time range, source, PID, user and terms to leave out; matches and up to five highlight terms marked; every field of an entry and the minutes around it; an overview timeline with counts by level and the busiest sources; ready-made searches for logins, sudo, account changes, crashes and the firewall; any file in /var/log, rotated `.gz` files too; export as CSV or JSON (macOS and Linux; Windows follows) |
@@ -225,6 +225,19 @@ terminals, log file) once it is merged.
   `rsync -a /src /dst`, in your home folder: it is split into words like a shell would, but runs
   without one, so pipes, `;` and `$variables` don't work, and its output isn't shown (use the
   Terminal for that).
+- **See which program uses a port:** open **Processes** and switch to **Ports**. Each TCP and UDP
+  port in use shows its address, the remote end of a connection, its state, the program and the
+  user; **Listening only** (on at first) hides connections, and the filter field finds a port,
+  address, program or user. Click a program for its details, or **End** it. Without
+  administrator or root rights other users' programs aren't shown (Linux shows the port with its
+  user but no program), and the page says so. The page address remembers the view
+  (`#/processes?view=ports`).
+- **Look into one process:** click its name. Besides CPU, memory and the command line, the details
+  show when it started, its threads, its parent and children (click one to open it), its working
+  folder (the folder button opens it in Files when it is inside `FILE_ROOT`), its open files (the
+  first 200, with a count) and its network connections. Another user's open files need
+  administrator or root rights. Tick **Tree** above the list to see each process under the one
+  that started it.
 - **Start, stop or restart a service:** open **Services**. Each service shows whether it is
   running (with its PID), stopped or failed; **Show** narrows the list to one state, and the search
   field finds a service by name or description. On macOS Apple's own services are hidden unless

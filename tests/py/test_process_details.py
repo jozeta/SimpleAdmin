@@ -233,6 +233,8 @@ class Live(unittest.TestCase):
         self.assertGreaterEqual(info["threads"], 1)
         self.assertLess(abs(info["started"] - time.time()), 24 * 3600 * 30)
         self.assertIn("unittest", info["command"])
+        # its own ps and lsof runs are not listed as children
+        self.assertFalse([c for c in info["children"] if c["name"] in ("ps", "lsof")])
 
     def test_info_refusals(self):
         def refused(code, *args):
