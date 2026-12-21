@@ -225,7 +225,25 @@ Built in two parts: 2a (overview and ready-made searches), then 2b (files in `/v
   or a zoom is searched to the exact number while the boxes are unchanged; changing highlights
   updates the address (a preset time stays relative).
 
-### 3b: Follow (next)
+### 3b: Follow (built)
+
+As planned below, with these calls (mine):
+
+- A problem with the query or the log comes inside the stream (`{type: "error", error,
+  message}`, then close code 4000 + the HTTP status) rather than as a refused upgrade: a page
+  can't read the status of a refused WebSocket upgrade, so it couldn't say what was wrong.
+  Session, `Origin` and FEATURES checks still refuse the upgrade, as the other sockets do.
+- Batches are oldest first; the page puts each batch on top newest first. Matching entries that
+  wait past 2000 drop the oldest (`dropped`): on a live view the newest matter most.
+- A followed file is read at most 4 MB and 2000 entries a pull; a file renamed away (rotated) is
+  read to its end before the new file of that name. The regular expression runs in the same
+  helper as a search's, a batch at a time; a pattern that takes too long ends following with
+  the reason.
+- The page keeps the newest 2000 rows, adds new ones without redrawing the list, and keeps what
+  came when following stops (and what came while paused). Following doesn't change the page
+  address: a link opens a search.
+
+Planned:
 
 - `WS /ws/logs?<query>` (the search's filters; no time range: from now on). The server reads
   new entries (`journalctl -f`, `log stream`, a file followed by size and inode, SimpleAdmin's

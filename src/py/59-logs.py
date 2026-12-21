@@ -70,6 +70,20 @@ LOG_REGEX_ENTRY_S = 1.0  # longest a regular expression may take on one entry
 LOG_SLOT_WAIT_S = LOG_READ_LIMIT_S + 10
 LOG_MAX_WAITING = 4  # searches waiting for a slot; more are told the log is busy
 LOG_MAX_LAST_S = 400 * 86400
+LOG_MAX_FOLLOWS = 4       # logs followed at once (WS /ws/logs)
+LOG_FOLLOW_BATCH = 200    # entries sent at most every LOG_FOLLOW_EVERY_S
+LOG_FOLLOW_EVERY_S = 0.5
+LOG_FOLLOW_QUEUE = 2000   # matching entries waiting to be sent; past it the oldest are dropped
+_FOLLOW_READ_BYTES = 4 * 1024 * 1024  # of a followed file read at most on one pull
+_STREAM_LINE_MAX = 1024 * 1024  # one JSON line of journalctl -f / log stream read at most
+_FOLLOW_REGEX_S = 0.3  # time a take gives the regular expression for entries waiting
+_FOLLOW_UNCHECKED = 20_000  # entries waiting for the regular expression at most
+_FOLLOW_UNCHECKED_BYTES = 32 * 1024 * 1024  # and their text at most
+_FOLLOW_DRAIN_S = 2.0  # sending what waits after the log stopped takes at most this long
+
+
+def _entry_size(e):
+    return len(e["message"]) + sum(len(k) + len(v) for k, v in e["fields"].items()) + 200
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _SYSLOG_BSD = re.compile(r"^([A-Z][a-z]{2}) +(\d{1,2}) (\d\d):(\d\d):(\d\d) (\S+) (.*)$")
 _SYSLOG_ISO = re.compile(r"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.\d+)?"
@@ -873,6 +887,16 @@ def _gz_readline(text, notes):
         return b""
 
 
+def _refuse_binary_file(f):
+    """LogsError 415 when a plain file isn't text (its start, or its end when the start is all
+    NUL bytes, as copytruncate leaves it)."""
+    head = f.read(65536)
+    if not head.strip(b"\x00"):
+        f.seek(max(0, os.fstat(f.fileno()).st_size - 4096))
+        head = f.read(4096)
+    _refuse_binary(head)
+
+
 def _refuse_binary(head):
     """LogsError 415 when the first bytes of a file hold NUL bytes (after any leading ones,
     which logrotate's copytruncate leaves): it isn't text."""
@@ -1009,8 +1033,11 @@ class Logs:
     def __init__(self, platform=None, elevated=False, lines=run_lines, has_journald=None,
                  files=LOG_SYSLOG_FILES, clock=time.monotonic, window_lines=_WINDOW_LINES,
                  max_searches=LOG_MAX_SEARCHES, slot_wait=LOG_SLOT_WAIT_S,
-                 log_root=LOG_FILES_ROOT):
+                 log_root=LOG_FILES_ROOT, max_follows=LOG_MAX_FOLLOWS,
+                 follow_queue=LOG_FOLLOW_QUEUE):
         self._log_root = log_root
+        self._follow_slots = threading.BoundedSemaphore(max_follows)
+        self._follow_queue = follow_queue
         self._slot_wait = slot_wait
         self._waiting_lock = threading.Lock()
         self._platform = platform or sys.platform
@@ -1067,6 +1094,64 @@ class Logs:
                 if self._summary_stops.get(owner) is stop:
                     del self._summary_stops[owner]
 
+    def follow(self, q, record=None):
+        """A LogFollow of the new entries that match q (its time range left out), from now on.
+        LogsError 503 when LOG_MAX_FOLLOWS are open already, 404 with no log, 400 for a .gz."""
+        if not self._follow_slots.acquire(blocking=False):
+            raise LogsError(503, "busy", "%d logs are followed already: stop one first."
+                            % LOG_MAX_FOLLOWS)
+        try:
+            return self._follow(follow_query(q), record)
+        except BaseException:
+            self._follow_slots.release()
+            raise
+
+    def _follow(self, q, record):
+        elevated = self._elevated() if callable(self._elevated) else self._elevated
+        release = self._follow_slots.release
+        if q["source"] == "simpleadmin":
+            info = {"source": "simpleadmin", "kind": "simpleadmin", "elevated": True, "notes": []}
+            return LogFollow(q, _RecordFeed(record or activity_record), info, release,
+                             self._follow_queue)
+        if q["source"] == "file":
+            if q["file"].endswith(".gz"):
+                raise LogsError(400, "not_followable",
+                                "A compressed file doesn't change: search it instead.")
+            if q["file"] not in {f["path"] for f in list_log_files(self._log_root)}:
+                raise LogsError(404, "not_found",
+                                "That file isn't in %s (any more)." % self._log_root)
+            root, rel = self._log_root, q["file"]
+            with open_log_file(root, rel) as peek:
+                _refuse_binary_file(peek)  # as a search would
+            feed = _FileFeed(lambda: open_log_file(root, rel),
+                             lambda line, at: file_line_entry(line, at, time.time()))
+            info = {"source": "file", "kind": "logfile", "file": rel, "elevated": True,
+                    "notes": []}
+            return LogFollow(q, feed, info, release, self._follow_queue)
+        kind, path = self._kind()
+        if kind is None:
+            raise LogsError(404, "no_log", LOG_NONE_TEXT)
+        info = {"source": "system", "kind": kind, "elevated": bool(elevated),
+                "notes": [] if elevated else [LOG_NOT_ELEVATED_TEXT]}
+        if kind == "file":
+            folder, name = os.path.split(path)
+            feed = _FileFeed(lambda: open_log_file(folder, name),
+                             lambda line, at: syslog_entry(line, at, time.time()))
+            return LogFollow(q, feed, info, release, self._follow_queue)
+        if kind == "unified" and not unified_types(q):
+            # only "warning" asked for, which macOS doesn't have: nothing will ever match
+            return LogFollow(q, _NoFeed(), info, release, self._follow_queue)
+        users = self._users
+        if kind == "journald":
+            parse = lambda obj: journald_entry(obj, users)  # noqa: E731
+        else:
+            def parse(obj):
+                if "timestamp" not in obj or obj.get("eventType", "logEvent") != "logEvent":
+                    return None
+                return unified_entry(obj, users)
+        return LogFollow(q, _StreamFeed(follow_argv(kind, q), parse), info, release,
+                         self._follow_queue)
+
     def files(self):
         """The files in /var/log that can be searched (source=file)."""
         return {"root": self._log_root, "files": list_log_files(self._log_root)}
@@ -1121,11 +1206,7 @@ class Logs:
                                             "This file isn't a readable gzip file.") from None
                 _refuse_binary(head)
             else:
-                head = f.read(65536)
-                if not head.strip(b"\x00"):  # all NUL so far (after copytruncate): its end
-                    f.seek(max(0, os.fstat(f.fileno()).st_size - 4096))
-                    head = f.read(4096)
-                _refuse_binary(head)
+                _refuse_binary_file(f)
             got = self._wait(pool, stop)
             if got is None:
                 page = stopped()
@@ -1413,6 +1494,17 @@ class ActivityRecord:
                                 "pid": os.getpid(), "user": None, "uid": None, "unit": None,
                                 "message": _cut(line), "fields": {}})
 
+    def last_seq(self):
+        with self._lock:
+            return self._seq
+
+    def after(self, seq):
+        """The lines added after `seq` that are still kept, oldest first."""
+        with self._lock:
+            newer = [e for e in list(self._lines) + list(self._outside) if e["seq"] > seq]
+        newer.sort(key=lambda e: e["seq"])
+        return newer
+
     def _newest_first(self):
         with self._lock:
             snapshot = list(self._lines) + list(self._outside)
@@ -1431,3 +1523,375 @@ class ActivityRecord:
 
 
 activity_record = ActivityRecord()
+
+
+# ---- Following: new entries as they come (WS /ws/logs)
+
+def follow_query(q):
+    """q without its time range: following takes every new entry, whatever its time stamp."""
+    return dict(q, since=-math.inf, until=math.inf)
+
+
+def follow_argv(kind, q):
+    """The tool that prints a system log's new entries as they come."""
+    if kind == "journald":
+        lowest = max(_LEVEL_TO_PRIORITY[n] for n in q["levels"])
+        argv = ["journalctl", "-o", "json", "-f", "-n", "0", "--no-pager", "--all",
+                "-p", "0..%d" % lowest]
+        if q["pid"] is not None:
+            argv.append("_PID=%d" % q["pid"])
+        return argv
+    argv = ["/usr/bin/log", "stream", "--style", "ndjson"]
+    if "debug" in q["levels"]:
+        argv += ["--level", "debug"]
+    elif "info" in q["levels"]:
+        argv += ["--level", "info"]
+    predicate = unified_predicate(q)
+    if predicate:
+        argv += ["--predicate", predicate]
+    return argv
+
+
+class _StreamFeed:
+    """A tool that prints one JSON object a line for ever (journalctl -f, log stream). A thread
+    reads it; pull() gives the entries read since the last pull."""
+
+    def __init__(self, argv, parse):
+        self._argv = argv
+        self._parse = parse
+        self._proc = None
+        self._thread = None
+        self.failed = None
+
+    def start(self, sink, lost=None):
+        self._lost = lost or (lambda: None)
+        self._errors = tempfile.TemporaryFile()
+        self._proc = subprocess.Popen(self._argv, stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.PIPE, stderr=self._errors,
+                                      env=_TOOL_ENV, close_fds=True)
+        self._thread = threading.Thread(target=self._read, args=(sink,), daemon=True)
+        self._thread.start()
+
+    def _read(self, sink):
+        proc = self._proc
+        try:
+            for raw in iter(lambda: proc.stdout.readline(_STREAM_LINE_MAX), b""):
+                if not raw.endswith(b"\n") and len(raw) == _STREAM_LINE_MAX:
+                    # longer than can be kept: the rest skipped, and the entry counted as lost
+                    while True:
+                        more = proc.stdout.readline(_STREAM_LINE_MAX)
+                        if not more or more.endswith(b"\n"):
+                            break
+                    self._lost()
+                    continue
+                line = raw.decode("utf-8", "replace").strip()
+                if not line.startswith("{"):
+                    continue  # "Filtering the log data using …" and the like
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict):
+                    e = self._parse(obj)
+                    if e is not None:
+                        sink(e)
+        except (OSError, ValueError):
+            pass
+        code = proc.wait()
+        if self._proc is None:
+            return  # closed: that is why it ended
+        said = ""
+        try:
+            self._errors.seek(0)
+            said = " ".join(self._errors.read(400).decode("utf-8", "replace").split())
+        except (OSError, ValueError):
+            pass
+        self.failed = "The log tool stopped (%s%s)%s" % (
+            os.path.basename(self._argv[0]), "" if code == 0 else ", code %d" % code,
+            ": " + said if said else ".")
+
+    def pull(self):
+        return []
+
+    def close(self):
+        proc, self._proc = self._proc, None
+        if proc is not None:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            proc.stdout.close()
+        if self._thread is not None:
+            self._thread.join(2)
+        errors = getattr(self, "_errors", None)
+        if errors is not None:
+            errors.close()
+
+
+class _FileFeed:
+    """A file read on from where it ended: whole new lines on each pull. A file renamed away
+    (rotated) is read to its end and the new file of that name from its start; a file cut
+    shorter (copytruncate) is read again from its start."""
+
+    def __init__(self, opener, parse):
+        self._opener = opener
+        self._parse = parse
+        self._f = None
+        self._at = 0     # where the next read starts
+        self._line_at = 0  # where the line held in _rest starts
+        self._rest = b""
+        self.failed = None
+
+    def start(self, _sink, _lost=None):
+        self._f = self._opener()
+        self._at = self._line_at = os.fstat(self._f.fileno()).st_size
+
+    def pull(self):
+        if self._f is None:
+            return []
+        out = self._read_new()
+        if self._at < os.fstat(self._f.fileno()).st_size:
+            return out  # more of this file to read first (the next pull goes on)
+        try:
+            renamed = self._opener()
+        except LogsError:
+            return out  # gone for now (being rotated): the next pull looks again
+        except OSError:
+            return out
+        old, new = os.fstat(self._f.fileno()), os.fstat(renamed.fileno())
+        if (old.st_dev, old.st_ino) != (new.st_dev, new.st_ino):
+            # Read to its end: only a last line without a newline is left, then the new file.
+            out += self._read_new(final=True)
+            self._f.close()
+            self._f, self._at, self._line_at, self._rest = renamed, 0, 0, b""
+        else:
+            renamed.close()
+        return out
+
+    def _read_new(self, final=False):
+        """The whole new lines, at most LOG_FOLLOW_QUEUE entries and _FOLLOW_READ_BYTES read: a
+        file that grew by more is read on at the next pull, from the first line not read."""
+        size = os.fstat(self._f.fileno()).st_size
+        if size < self._at:  # cut shorter: written again from its start
+            self._at = self._line_at = 0
+            self._rest = b""
+        out = []
+        budget = _FOLLOW_READ_BYTES
+        while self._at < size and budget > 0 and len(out) < LOG_FOLLOW_QUEUE:
+            self._f.seek(self._at)
+            chunk = self._f.read(min(size - self._at, 256 * 1024, budget))
+            if not chunk:
+                break
+            budget -= len(chunk)
+            pos = 0
+            while len(out) < LOG_FOLLOW_QUEUE:
+                nl = chunk.find(b"\n", pos)
+                if nl < 0:  # the start of a line still being written: held (at most a line's worth)
+                    self._rest = (self._rest + chunk[pos:])[:LOG_LINE_MAX]
+                    pos = len(chunk)
+                    break
+                line, self._rest = (self._rest + chunk[pos:nl])[:LOG_LINE_MAX], b""
+                self._take(line, self._line_at, out)
+                self._line_at = self._at + nl + 1
+                pos = nl + 1
+            self._at += pos  # with the cap reached, the next pull starts at the next line
+        if final and self._rest and self._at >= size:
+            self._take(self._rest, self._line_at, out)
+            self._rest = b""
+        return out
+
+    def _take(self, piece, start, out):
+        line = piece.decode("utf-8", "replace").rstrip("\r").lstrip("\x00")
+        if line:
+            e = self._parse(line, start)
+            if e is not None:
+                out.append(e)
+
+    def close(self):
+        f, self._f = self._f, None
+        if f is not None:
+            f.close()
+
+
+class _NoFeed:
+    """A log in which nothing can match."""
+    failed = None
+
+    def start(self, _sink, _lost=None):
+        pass
+
+    def pull(self):
+        return []
+
+    def close(self):
+        pass
+
+
+class _RecordFeed:
+    """SimpleAdmin's own record, by line number."""
+
+    def __init__(self, record):
+        self._record = record
+        self._seq = 0
+        self.failed = None
+
+    def start(self, _sink, _lost=None):
+        self._seq = self._record.last_seq()
+
+    def pull(self):
+        newer = self._record.after(self._seq)
+        if newer:
+            self._seq = newer[-1]["seq"]
+        return [{k: v for k, v in e.items() if k != "seq"} for e in newer]
+
+    def close(self):
+        pass
+
+
+class LogFollow:
+    """The new entries of one log that match a query, taken in batches (take). Entries waiting
+    are kept up to `queue`; past that the oldest go, counted as dropped."""
+
+    def __init__(self, q, feed, info, release, queue=LOG_FOLLOW_QUEUE):
+        self.info = info
+        self._q = q
+        self._feed = feed
+        self._release = release
+        self._lock = threading.Lock()
+        self._waiting = collections.deque()  # matches, ready to send
+        self._unchecked = collections.deque()  # waiting for the regular expression
+        self._unchecked_bytes = 0
+        self._regex_failed = False  # set under the lock with the waiting entries counted
+        self._queue = queue
+        self._dropped = 0
+        self._closed = False
+        self._regex = None
+        self._failed = None
+        # the regular expression runs in a helper, on each batch (it can't be stopped in here)
+        regex = q["mode"] == "regex" and q["pattern"] is not None
+        self._match = log_matcher(q, text=not regex)
+        try:
+            if regex:
+                self._regex = RegexHelper(q["pattern"])
+            feed.start(self._add, self._lose)
+        except BaseException:
+            # Logs.follow frees the place when this fails: only this one's own parts end here.
+            self._release = lambda: None
+            self.close()
+            raise
+
+    @property
+    def failed(self):
+        return self._failed or self._feed.failed
+
+    def _add(self, e):
+        if self._failed or not self._match(e):
+            return
+        with self._lock:
+            if self._regex_failed:
+                return
+            if self._regex is not None:
+                # checked in take(); kept apart so entries that don't match never push out
+                # matches (a busy log may still outrun the expression: then counted)
+                self._unchecked.append(e)
+                self._unchecked_bytes += _entry_size(e)
+                while len(self._unchecked) > _FOLLOW_UNCHECKED \
+                        or self._unchecked_bytes > _FOLLOW_UNCHECKED_BYTES:
+                    self._unchecked_bytes -= _entry_size(self._unchecked.popleft())
+                    self._dropped += 1
+                return
+            self._queue_match(e)
+
+    def _queue_match(self, e):
+        self._waiting.append(e)
+        if len(self._waiting) > self._queue:
+            self._waiting.popleft()
+            self._dropped += 1
+
+    def _check_regex(self):
+        """Runs the regular expression on entries waiting for it: a batch, then more for up to
+        _FOLLOW_REGEX_S."""
+        end = time.monotonic() + _FOLLOW_REGEX_S
+        while True:
+            with self._lock:
+                batch = [self._unchecked.popleft()
+                         for _ in range(min(_REGEX_BATCH, len(self._unchecked)))]
+                self._unchecked_bytes -= sum(_entry_size(e) for e in batch)
+            if not batch:
+                return
+            try:
+                found = self._regex.search_many([(e["message"], e.get("source") or "")
+                                                 for e in batch])
+            except LogsError:
+                with self._lock:  # this batch, and all still waiting, are lost: counted
+                    self._regex_failed = True
+                    self._dropped += len(batch) + len(self._unchecked)
+                    self._unchecked.clear()
+                    self._unchecked_bytes = 0
+                raise
+            with self._lock:
+                for e, ok in zip(batch, found):
+                    if ok:
+                        self._queue_match(e)
+            if time.monotonic() >= end:
+                return
+
+    def _lose(self):
+        with self._lock:
+            self._dropped += 1
+
+    def take(self, n=LOG_FOLLOW_BATCH):
+        """{entries: up to n, oldest first, dropped: how many were left out since the last}."""
+        for e in self._feed.pull():
+            self._add(e)
+        if self._regex is not None and not self._failed:
+            try:
+                self._check_regex()
+            except LogsError as exc:
+                self._failed = exc.message
+        with self._lock:
+            batch = [self._waiting.popleft() for _ in range(min(n, len(self._waiting)))]
+            dropped, self._dropped = self._dropped, 0
+        return {"entries": batch, "dropped": dropped}
+
+    def drain(self, n=LOG_FOLLOW_BATCH, limit_s=_FOLLOW_DRAIN_S):
+        """After the log stopped: the batches still waiting, one at a time (each as take gives
+        it), for up to limit_s; the caller checks the session between them."""
+        end = time.monotonic() + limit_s
+        while True:
+            if time.monotonic() >= end:
+                with self._lock:  # what is left isn't sent: counted
+                    left = len(self._unchecked) + len(self._waiting) + self._dropped
+                    self._unchecked.clear()
+                    self._waiting.clear()
+                    self._unchecked_bytes = self._dropped = 0
+                if left:
+                    yield {"entries": [], "dropped": left}
+                return
+            batch = self.take(n)
+            if batch["entries"] or batch["dropped"]:
+                yield batch
+            with self._lock:
+                done = not self._unchecked and not self._waiting
+                left = 0
+                if not done and self._failed and not self._waiting:
+                    # the expression failed: what still waits for it is counted, not lost
+                    left, self._dropped = len(self._unchecked) + self._dropped, 0
+                    self._unchecked.clear()
+                    self._unchecked_bytes = 0
+                    done = True
+            if left:
+                yield {"entries": [], "dropped": left}
+            if done:
+                return
+
+    def close(self):
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        try:
+            self._feed.close()
+        finally:
+            if self._regex is not None:
+                self._regex.close()
+            self._release()

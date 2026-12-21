@@ -32,6 +32,7 @@ const RANGES = [
   { value: "custom", label: "Custom…" },
 ];
 const MAX_HIGHLIGHTS = 5;
+const FOLLOW_KEEP = 2000;  // entries kept on the page while following
 const AROUND_S = 120;
 const AROUND_LIMIT = 1000;  // per side
 const REGEX_SCAN = 4096;
@@ -209,6 +210,7 @@ export function mountLogs(page, { params } = {}) {
     h("label", { text: "From" }), fromBox, h("label", { text: "To" }), toBox,
   ]);
   const go = h("button", { class: "lg-btn lg-btn-primary", attrs: { type: "submit" } }, [icon("search"), h("span", { text: "Search" })]);
+  const followBtn = h("button", { class: "lg-btn", attrs: { type: "button", title: "Show new entries that match as they come" } }, [icon("play"), h("span", { text: "Follow" })]);
 
   // Ready-made searches: the set follows the log the server reads (its answer's kind).
   const presetId = uid("sa-lpreset");
@@ -265,6 +267,7 @@ export function mountLogs(page, { params } = {}) {
       h("div", { class: "sa-log-pick" }, [h("label", { class: "lg-sr-only", text: "Ready-made search", attrs: { for: presetId } }), presetSel]),
       custom,
       go,
+      followBtn,
     ]),
     levelChips,
     more,
@@ -279,6 +282,12 @@ export function mountLogs(page, { params } = {}) {
   const key = h("p", { class: "sa-log-key lg-small", attrs: { hidden: true } });
   const notes = h("div", { class: "sa-log-notes" });
   const aroundBar = h("div", { class: "lg-alert lg-alert-info sa-log-around", attrs: { hidden: true } });
+  const followText = h("p", { class: "sa-log-follow-text" });
+  const pauseBtn = h("button", { class: "lg-btn", attrs: { type: "button" } }, [icon("pause"), h("span", { text: "Pause" })]);
+  const stopBtn = h("button", { class: "lg-btn", attrs: { type: "button" } }, [icon("x"), h("span", { text: "Stop" })]);
+  const followBar = h("div", { class: "lg-alert lg-alert-info sa-log-follow", attrs: { hidden: true, role: "status" } }, [
+    icon("activity"), followText, h("div", { class: "sa-log-follow-tools" }, [pauseBtn, stopBtn]),
+  ]);
   const listHost = h("div", { class: "sa-log-host" });
   const olderBtn = h("button", { class: "lg-btn sa-log-older", attrs: { type: "button", hidden: true } }, [h("span", { text: "Load older" })]);
 
@@ -320,6 +329,7 @@ export function mountLogs(page, { params } = {}) {
 
   // A new search (not Load older, not the entries around one): the list and the counts.
   function newSearch(q) {
+    stopFollow();
     linked = null;
     writeAddress(q);
     around = null;
@@ -336,6 +346,7 @@ export function mountLogs(page, { params } = {}) {
     h("section", { class: "lg-card sa-log-card" }, [form]),
     notes,
     aroundBar,
+    followBar,
     overview.el,
     h("div", { class: "sa-log-bar" }, [summary, h("div", { class: "sa-log-bar-tools" }, [utcField, linkBtn, csvBtn, jsonBtn])]),
     key,
@@ -407,6 +418,7 @@ export function mountLogs(page, { params } = {}) {
 
   // ---- searching
   async function search(q, { append = false } = {}) {
+    if (!append) stopFollow();
     const mine = ++seq;
     go.setAttribute("aria-busy", "true");
     olderBtn.disabled = true;
@@ -530,6 +542,134 @@ export function mountLogs(page, { params } = {}) {
   csvBtn.addEventListener("click", () => download("csv"));
   jsonBtn.addEventListener("click", () => download("json"));
 
+  // ---- following new entries (WS /ws/logs)
+  // New entries go on top, the newest FOLLOW_KEEP kept; Pause holds new ones back (counted) until
+  // Resume. Searching, or leaving the page, stops it. It isn't activity for the idle timeout.
+  let following = null;  // {socket, paused, held, dropped, started}
+
+  function startFollow() {
+    const { q, problem } = fromControls();
+    if (problem) {
+      toast(problem, { type: "bad" });
+      return;
+    }
+    stopFollow();
+    seq += 1;         // a search still running is dropped
+    summarySeq += 1;  // and so is its count
+    linked = null;
+    around = null;
+    aroundBar.hidden = true;
+    overview.hide();
+    go.removeAttribute("aria-busy");
+    const ask = { ...q };
+    for (const k of ["since", "until", "last"]) delete ask[k];
+    asked = ask;
+    result = { entries: [], notes: [], source: q.source, kind: null, followed: { from: Date.now() / 1000, to: null } };
+    following = { socket: null, paused: false, held: [], dropped: 0, started: false };
+    const mine = following;
+    mine.socket = logsApi.follow(ask, (frame) => onFollow(mine, frame), (event) => {
+      if (following !== mine) return;
+      stopFollow(mine.error || (event.code === 1008 ? "Following stopped: you were logged out." : "Following stopped: the connection to SimpleAdmin closed."));
+    });
+    followBtn.hidden = true;
+    followBar.hidden = false;
+    setPaused(false);
+    render();
+  }
+
+  function onFollow(mine, frame) {
+    if (following !== mine) return;
+    if (frame.type === "start") {
+      mine.started = true;
+      result.notes = Array.isArray(frame.notes) ? frame.notes : [];
+      if (frame.source === "system") {
+        systemKind = frame.kind || null;
+        fillPresets();
+      }
+      render();
+    } else if (frame.type === "entries" && Array.isArray(frame.entries)) {
+      mine.dropped += Number(frame.dropped) || 0;
+      if (mine.paused) {
+        // held back up to what the page would show; older ones count as left out
+        mine.held.push(...frame.entries);
+        if (mine.held.length > FOLLOW_KEEP) mine.dropped += mine.held.splice(0, mine.held.length - FOLLOW_KEEP).length;
+      }
+      else addFollowed(frame.entries);
+      showFollow();
+    } else if (frame.type === "error") {
+      mine.error = typeof frame.message === "string" ? frame.message : "Following stopped.";
+    }
+  }
+
+  // entries: oldest first, as the server sends them.
+  function addFollowed(entries) {
+    if (!entries.length || !result) return;
+    const newest = entries.slice(-FOLLOW_KEEP).reverse();
+    const hadRows = result.entries.length > 0;
+    result.entries = newest.concat(result.entries).slice(0, FOLLOW_KEEP);
+    const list = listHost.querySelector("ol.sa-log-list");
+    if (!hadRows || !list) {
+      render();
+      return;
+    }
+    const find = finders(asked);
+    const frag = document.createDocumentFragment();
+    for (const e of newest) frag.append(row(e, false, find));
+    list.prepend(frag);
+    while (list.children.length > FOLLOW_KEEP) list.lastElementChild.remove();
+    csvBtn.disabled = jsonBtn.disabled = false;
+    showFollow();
+  }
+
+  function setPaused(paused) {
+    if (!following) return;
+    following.paused = paused;
+    pauseBtn.replaceChildren(icon(paused ? "play" : "pause"), h("span", { text: paused ? "Resume" : "Pause" }));
+    if (!paused && following.held.length) {
+      const held = following.held;
+      following.held = [];
+      addFollowed(held);
+    }
+    showFollow();
+  }
+
+  function showFollow() {
+    if (!following || !result) return;
+    const shown = result.entries.length;
+    const parts = [following.paused
+      ? `Paused · ${following.held.length === 1 ? "1 new entry" : `${following.held.length} new entries`} waiting`
+      : `Following new entries since ${stamp(result.followed.from, utc)}`];
+    if (following.dropped) parts.push(`${following.dropped} left out: more came than the page can show`);
+    followText.textContent = parts.join(" · ");
+    summary.textContent = `${shown === 1 ? "1 entry" : `${shown} entries`}, newest first${shown >= FOLLOW_KEEP ? ` (the newest ${FOLLOW_KEEP} kept)` : ""}`;
+  }
+
+  // Ends following (if on); with a message, says why it ended.
+  function stopFollow(why) {
+    const was = following;
+    if (!was) return;
+    following = null;
+    was.socket.close();
+    if (was.held.length) {
+      // what came while paused isn't lost
+      const held = was.held;
+      was.held = [];
+      const kept = result;
+      if (kept) {
+        kept.entries = held.slice(-FOLLOW_KEEP).reverse().concat(kept.entries).slice(0, FOLLOW_KEEP);
+      }
+    }
+    if (result && result.followed) result.followed.to = Date.now() / 1000;
+    followBar.hidden = true;
+    followBtn.hidden = false;
+    if (why) toast(why, { type: "bad" });
+    if (!destroyed && result && result.followed) render();
+  }
+
+  followBtn.addEventListener("click", startFollow);
+  pauseBtn.addEventListener("click", () => setPaused(!(following && following.paused)));
+  stopBtn.addEventListener("click", () => stopFollow());
+
   // ---- showing
   function render() {
     const entries = result ? result.entries : [];
@@ -538,6 +678,10 @@ export function mountLogs(page, { params } = {}) {
     olderBtn.firstChild.textContent = result && result.partial ? "Search further back" : "Load older";
     notes.replaceChildren(...(result ? result.notes : []).map((n) => h("div", { class: "lg-alert lg-alert-warn sa-log-note", attrs: { role: "note" } }, [icon("lock"), h("p", { text: n })])));
     if (!result) return;
+    if (result.followed) {
+      renderFollowed(entries);
+      return;
+    }
     const parts = [entries.length === 1 ? "1 entry" : `${entries.length} entries`, "newest first"];
     const reached = typeof result.reached === "number" ? result.reached : result.next && result.next.until;
     if (result.partial && result.next) parts.push(`Searched back to ${stamp(reached, utc)} in about 20 seconds`);
@@ -560,6 +704,24 @@ export function mountLogs(page, { params } = {}) {
     listHost.replaceChildren(h("section", { class: "lg-card sa-log-results" }, [list]));
     const focus = around && list.querySelector(".sa-log-focus");
     if (focus) focus.scrollIntoView({ block: "center" });
+  }
+
+  function renderFollowed(entries) {
+    if (following) {
+      showFollow();
+    } else {
+      const { from, to } = result.followed;
+      summary.textContent = `${entries.length === 1 ? "1 entry" : `${entries.length} entries`}, newest first · followed ${stamp(from, utc)}–${stamp(to, utc)}`;
+    }
+    if (!entries.length) {
+      listHost.replaceChildren(h("section", { class: "lg-card" }, [state(following
+        ? { kind: "empty", iconName: "activity", title: "Waiting for new entries", text: "New entries that match appear here as they come, newest on top." }
+        : { kind: "empty", iconName: "search", title: "No new entries came", text: "Nothing matching was written while following. Search to see older entries." })]));
+      return;
+    }
+    const find = finders(asked);
+    const list = h("ol", { class: "sa-log-list", attrs: { "aria-label": "Log entries" } }, entries.map((e) => row(e, !sameDay(entries, utc), find)));
+    listHost.replaceChildren(h("section", { class: "lg-card sa-log-results" }, [list]));
   }
 
   function sameDay(entries, inUtc) {
@@ -822,6 +984,7 @@ export function mountLogs(page, { params } = {}) {
   return {
     destroy() {
       destroyed = true;
+      stopFollow();
       overview.destroy();
       for (const d of overlays) d.remove();
       overlays.clear();

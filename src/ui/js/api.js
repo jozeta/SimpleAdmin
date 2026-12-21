@@ -195,6 +195,37 @@ export const logsApi = {
     for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== null && v !== "") params.set(k, String(v));
     return request("GET", `/api/logs?${params}`);
   },
+  // New entries that match q as they come (WS /ws/logs): onMessage gets each {type, …} frame,
+  // onClose the close event when the socket ends without close() being called.
+  follow: (q, onMessage, onClose) => {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== null && v !== "") params.set(k, String(v));
+    const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${scheme}//${location.host}/ws/logs?${params}`);
+    let closedByUs = false;
+    ws.addEventListener("message", (event) => {
+      let frame;
+      try {
+        frame = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (frame && typeof frame === "object") onMessage(frame);
+    });
+    ws.addEventListener("close", (event) => {
+      if (!closedByUs) onClose(event);
+    });
+    return {
+      close() {
+        closedByUs = true;
+        try {
+          ws.close(1000);
+        } catch {
+          // already closed
+        }
+      },
+    };
+  },
   // The files in /var/log that can be searched with source=file.
   files: () => request("GET", "/api/logs/files"),
   // The same query, counted over its whole range (by time, level and source).

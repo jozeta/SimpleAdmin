@@ -26,7 +26,8 @@ SA_SERVER=ps python3 -m unittest tests.contract.test_api -v   # needs PowerShell
 - **Features:** an endpoint that belongs to a feature turned off in `FEATURES` gives
   `403 {"error": "feature_off", ...}` (after the session and `Origin` checks), and a WebSocket
   handshake to it is refused with `403` before the upgrade. In this version `GET /api/stats` and
-  `WS /ws/stats` belong to `dashboard`, `WS /ws/terminal` to `terminal`, and `/api/users` and
+  `WS /ws/stats` belong to `dashboard`, `WS /ws/terminal` to `terminal`, `WS /ws/logs` to
+  `logs`, and `/api/users` and
   everything under `/api/users/` belong to `users`.
 
 ## Allowed hosts
@@ -112,6 +113,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/services/action` `{id, action}` | session + origin + header; `services` on | `200 {service}`; `400 bad_request`; `404 not_found`; `403 not_elevated`; `409 masked` (start or restart of a masked unit); `502 failed {message}`; `501 not_supported` |
 | `GET /api/security` | session; `security` on | `{checks:[{id, title, state, detail, how}], checked_at}` (see "Security checks") |
 | `WS /ws/terminal?cols=C&rows=R` | session + `Origin` at the handshake; `terminal` on | The account's shell in a pseudo-terminal (see "Terminal"); `400 bad_request` for a size outside 1–1000, `503 busy` when 8 are open, `500 no_shell` if the shell can't start |
+| `WS /ws/logs?<query>` | session + `Origin` at the handshake; `logs` on | New log entries as they come (see "Logs", following) |
 | `WS /ws/stats` | session + `Origin` at the handshake; `dashboard` on | A stats object (as `/api/stats`) every 2 s; closed with code 1008 within 1 s of the session ending (logout) |
 
 `gpu_pct` is the busiest GPU's busy percentage (0–100), or `null` when this machine's GPU usage
@@ -525,6 +527,34 @@ the system log from the same page stops the older one, which then answers `parti
 digits) the page picks once, so two tabs don't stop each other's counts. Same
 errors as `/api/logs`.
 
+**Following.** `WS /ws/logs?` with the same query as `/api/logs` (the time range, `limit`,
+`skip` and `before` are ignored) sends the new entries that match, from the moment it opens:
+
+- First `{type: "start", source, kind, elevated, notes}` (and `file` for a file), as a search's.
+- Then `{type: "entries", entries, dropped}` every 0.5 s while there are any: at most 200
+  entries, oldest first. Entries that match faster than that wait, up to 2000; past that the
+  oldest are left out and `dropped` counts them.
+- The system log is followed with `journalctl -f` (journald), `log stream` (macOS) or by reading
+  the syslog file on as it grows; a file in `/var/log` by reading on (a file renamed away when
+  logs rotate is read to its end, then the new file of that name from its start; a file cut
+  shorter is read again from its start; `.gz` files can't be followed); SimpleAdmin's record by
+  line number. The time range doesn't apply: every new entry counts, whatever its time stamp.
+- A problem with the query, or the log, comes in the stream: `{type: "error", error, message}`,
+  then the socket closes with code 4000 + the status `/api/logs` would give (`4400 bad_request`,
+  `4404 not_found` or `no_log`, `4503 busy` when 4 logs are followed already, `4502 failed`).
+  When the tool stops (`journalctl` or `log` ends), `{type: "error", error: "failed", message}`
+  with what it said, and code 1011. A stream line over 64 KB is skipped and counted in
+  `dropped` (lines up to 1 MB arrive whole). A binary file is refused as a search refuses it
+  (`4415 not_text`). With a regular expression, entries wait for it apart from the matches (up
+  to 20 000 or 32 MB, then counted in `dropped`), so ones that don't match never push matches
+  out; if the expression fails (too slow), what waited is counted and following ends. When the
+  tool stops, the entries still waiting are sent before the error, for up to 2 s (the rest
+  counted in `dropped`). With only `warning`
+  asked for on macOS (which has no such level) nothing comes.
+  Logging out closes it with 1008 within about a second (a few with a regular expression,
+  which may take up to 2 s on a batch); stopping the
+  server with 1001. The page's messages are ignored (Pause is the page's). It isn't activity.
+
 ## Terminal
 
 Implemented by the Python server (macOS and Linux); the Windows server gets it with ConPTY (contract
@@ -616,7 +646,7 @@ from the moment the server starts listening if there has been none. When it runs
 stops, printing `SimpleAdmin stopped.`. `idle_remaining_s` in `/api/stats` is the time left, or
 `null` when the timeout is 0. Reading `/api/stats` is itself activity and resets the timer;
 polling `GET /api/session`, `GET /api/processes?auto=1`, loading the page or assets, and
-`WS /ws/stats` pushes do not. In `WS /ws/terminal`, input from the page is activity and output from
+`WS /ws/stats` and `WS /ws/logs` pushes do not. In `WS /ws/terminal`, input from the page is activity and output from
 the shell isn't, so a running `top` doesn't keep an idle server running but typing does.
 
 ## Session timeout

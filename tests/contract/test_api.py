@@ -1355,6 +1355,85 @@ class LogsTests(ContractCase):
         self.assertAlmostEqual(body["until"] - body["since"], 60, places=3)
         self.assertGreaterEqual(body["until"], before - 1)
 
+    def follow(self, running, client, query):
+        ws = running.ws("/ws/logs?" + query, client=client)
+        self.addCleanup(ws.close)
+        return ws
+
+    def test_follow_sends_new_entries(self):
+        running, client = self.logged_in()
+        ws = self.follow(running, client, "source=simpleadmin&levels=error,warning,info")
+        self.assertEqual(ws.status, 101)
+        start = json.loads(ws.recv_text(3.0))
+        self.assertEqual(start, {"type": "start", "source": "simpleadmin", "kind": "simpleadmin",
+                                 "elevated": True, "notes": []})
+        self.assertIn(running.client().login(password="not it").status, (401, 429))
+        msg = json.loads(ws.recv_text(5.0))
+        self.assertEqual(set(msg), {"type", "entries", "dropped"})
+        self.assertEqual((msg["type"], msg["dropped"]), ("entries", 0))
+        self.assertTrue(any(e["message"].startswith("Login failed") for e in msg["entries"]))
+        for e in msg["entries"]:
+            self.assertEqual(set(e), {"id", "time", "level", "source", "pid", "user", "uid",
+                                      "unit", "message", "fields"})
+
+    def test_follow_the_system_log_starts(self):
+        running, client = self.logged_in()
+        ws = self.follow(running, client, "levels=critical")
+        self.assertEqual(ws.status, 101)
+        start = json.loads(ws.recv_text(5.0))
+        if start["type"] == "error":
+            self.assertEqual(start["error"], "no_log")  # no system log here
+            return
+        self.assertEqual(start["type"], "start")
+        self.assertIn(start["kind"], ("journald", "unified", "file"))
+
+    def test_follow_refusals(self):
+        running, client = self.logged_in()
+        # The search's own problems come in the stream, so the page can say what they are.
+        for q in ("levels=loud", "mode=regex&q=(", "source=file&file=../x", "q=a&q=b", "q=%FF"):
+            ws = self.follow(running, client, q)
+            self.assertEqual(ws.status, 101, q)
+            msg = json.loads(ws.recv_text(3.0))
+            self.assertEqual((msg["type"], msg["error"]), ("error", "bad_request"), q)
+            self.assertTrue(msg["message"])
+            with self.assertRaises(ConnectionError):
+                ws.recv_text(3.0)
+            self.assertEqual(ws.close_code, 4400, q)
+        self.assertEqual(self.follow(running, running.client(), "source=simpleadmin").status,
+                         401)
+        foreign = running.ws("/ws/logs?source=simpleadmin", client=client,
+                             origin="https://evil.example")
+        self.addCleanup(foreign.close)
+        self.assertEqual(foreign.status, 403)
+
+    def test_follow_at_most_four_at_once(self):
+        running, client = self.logged_in()
+        open_ = [self.follow(running, client, "source=simpleadmin") for _ in range(4)]
+        for ws in open_:
+            self.assertEqual(json.loads(ws.recv_text(3.0))["type"], "start")
+        extra = self.follow(running, client, "source=simpleadmin")
+        self.assertEqual(json.loads(extra.recv_text(3.0))["error"], "busy")
+        open_[0].close()
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            ws = self.follow(running, client, "source=simpleadmin")
+            if json.loads(ws.recv_text(3.0))["type"] == "start":
+                break
+            time.sleep(0.3)
+        else:
+            self.fail("a place didn't come free")
+
+    def test_follow_ends_at_logout_and_when_logs_is_off(self):
+        running, client = self.logged_in()
+        ws = self.follow(running, client, "source=simpleadmin")
+        ws.recv_text(3.0)
+        self.assertEqual(client.post("/api/logout").status, 204)
+        with self.assertRaises(ConnectionError):
+            ws.recv_text(3.0)
+        self.assertEqual(ws.close_code, 1008)
+        running, client = self.logged_in(FEATURES={"logs": False})
+        self.assertEqual(self.follow(running, client, "source=simpleadmin").status, 403)
+
     def test_simpleadmin_record_has_logins_and_file_changes(self):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, True)
