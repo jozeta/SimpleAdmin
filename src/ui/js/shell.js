@@ -14,6 +14,7 @@ import { mountUsers } from "./users.js";
 import { mountSecurity } from "./security.js";
 import { mountFiles } from "./files.js";
 import { mountProcesses } from "./processes.js";
+import { mountServices } from "./services.js";
 import { createTerminal } from "./terminal.js";
 
 export const HISTORY = 150;   // 5 minutes at one frame every 2 s
@@ -314,6 +315,8 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       view = mountFiles(page, { editor: !(system && system.features && system.features.editor === false) });
     } else if (sec.id === "security") {
       view = mountSecurity(page);
+    } else if (sec.id === "services") {
+      view = mountServices(page);
     } else if (sec.id === "processes") {
       view = mountProcesses(page, { canStart: !(system && system.features && system.features.terminal === false) });
     } else if (sec.id === "terminal") {

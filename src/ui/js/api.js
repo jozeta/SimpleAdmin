@@ -164,6 +164,12 @@ export const processesApi = {
   start: (command) => request("POST", "/api/processes/start", { command }),
 };
 
+export const servicesApi = {
+  list: () => request("GET", "/api/services"),
+  info: (id) => request("GET", `/api/services/info?id=${encodeURIComponent(id)}`),
+  action: (id, action) => request("POST", "/api/services/action", { id, action }),
+};
+
 export const securityApi = {
   checks: () => request("GET", "/api/security"),
 };

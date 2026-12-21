@@ -107,6 +107,9 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `GET /api/processes[?auto=1]` | session; `processes` on | `{me, elevated, total_mem, processes:[{pid, ppid, name, user, cpu_pct, mem, command, start}]}` (see "Processes"); `auto=1` is not activity |
 | `POST /api/processes/end` `{pid, start, force}` | session + origin + header; `processes` on | `204`; `400 protected`; `404 not_found`; `409 changed`; `403 not_elevated` / `permission_denied` |
 | `POST /api/processes/start` `{command}` | session + origin + header; `processes` and `terminal` on | `201 {pid}`; `400 bad_command`; `404 not_found`; `403 permission_denied` |
+| `GET /api/services` | session; `services` on | `{supported, manager, elevated, services:[{id, name, description, state, detail, pid, boot, scope, needs_admin}]}` (see "Services") |
+| `GET /api/services/info?id=` | as above | `{id, name, path, program, pid, last_exit, boot, keepalive}`; `404 not_found` |
+| `POST /api/services/action` `{id, action}` | session + origin + header; `services` on | `200 {service}`; `400 bad_request`; `404 not_found`; `403 not_elevated`; `502 failed {message}`; `501 not_supported` |
 | `GET /api/security` | session; `security` on | `{checks:[{id, title, state, detail, how}], checked_at}` (see "Security checks") |
 | `WS /ws/terminal?cols=C&rows=R` | session + `Origin` at the handshake; `terminal` on | The account's shell in a pseudo-terminal (see "Terminal"); `400 bad_request` for a size outside 1–1000, `503 busy` when 8 are open, `500 no_shell` if the shell can't start |
 | `WS /ws/stats` | session + `Origin` at the handshake; `dashboard` on | A stats object (as `/api/stats`) every 2 s; closed with code 1008 within 1 s of the session ending (logout) |
@@ -367,6 +370,33 @@ home folder as SimpleAdmin's account, in a new session, with no input and its ou
 
 `GET /api/processes?auto=1` is the page's own refresh: it doesn't count as activity for the idle
 timeout, so an open Processes page doesn't keep an idle server running.
+
+## Services
+
+Implemented by the Python server (macOS and Linux); the Windows server gets the same routes with its
+services backend (contract tests skip for `ps` until then). `manager` is `systemd` (Linux with
+`/run/systemd/system`), `launchd` (macOS) or `null`, and then `supported` is `false` and the list is
+empty.
+
+- systemd: every loaded `.service` unit (`systemctl list-units --type=service --all`). `id` is the
+  unit name, `name` the same without `.service`, `boot` its unit-file state (`enabled`,
+  `disabled`, `static`, …, or `null`), `scope` `system`, and `needs_admin` is always `true`.
+- launchd: the jobs of the `system` domain and of `gui/<uid>` for SimpleAdmin's own account, apart
+  from running apps (`application.*` labels). `id` is `<domain>/<label>`, `name` the label,
+  `description` empty, `boot` `null`; `scope` is `system` (`needs_admin` `true`) or `user`
+  (`false`).
+- `state` is `running` (with `pid` on launchd), `stopped`, `failed` (systemd `failed`; launchd a
+  non-zero last exit status, in `detail`), `starting`, `stopping`, or `done` (a systemd one-shot
+  that has run, `active`/`exited`). systemd's sub-state is in `detail`.
+
+An `id` sent to `info` or `action` must be one the current listing has: anything else is `404
+not_found`, so no other text reaches a tool. `action` is `start`, `stop` or `restart`: systemd
+`systemctl --no-ask-password <action> -- <unit>`; launchd `launchctl kickstart`, `launchctl kill
+SIGTERM` and `launchctl kickstart -k`. Every tool runs as an argument list with a 30 s timeout; a
+tool that fails gives `502 failed` with its first line of output. A service with `needs_admin`
+without administrator rights gives `403 not_elevated` and runs nothing. `info`'s `keepalive` is
+launchd's KeepAlive (`null` on systemd), which starts a stopped job again by itself. Each action
+is logged on the console: `Service <id> stopped (from <ip>)`.
 
 ## Terminal
 

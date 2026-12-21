@@ -127,3 +127,19 @@ class BuildTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PartNamesTests(unittest.TestCase):
+    """The parts are joined into one namespace: a top-level name defined in two parts would let
+    the later one silently replace the earlier."""
+
+    def test_no_top_level_name_is_defined_twice(self):
+        seen = {}
+        clashes = []
+        for part in sorted((ROOT / "src" / "py").glob("*.py")):
+            for m in re.finditer(r"^(?:def|class) ([A-Za-z_]\w*)", part.read_text(), re.M):
+                name = m.group(1)
+                if name in seen and seen[name] != part.name:
+                    clashes.append(f"{name}: {seen[name]} and {part.name}")
+                seen.setdefault(name, part.name)
+        self.assertEqual(clashes, [])
