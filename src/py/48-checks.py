@@ -152,11 +152,21 @@ class LocalSystem:
         return os.path.exists(path)
 
     def listable(self, folder):
-        """False for a folder that exists but can't be listed (its files are unknown)."""
-        return not os.path.isdir(folder) or os.access(folder, os.R_OK | os.X_OK)
+        """False for a folder that exists, or may, but can't be listed (its files are
+        unknown). True when it is missing: there is nothing to list."""
+        try:
+            st = os.stat(folder)
+        except (FileNotFoundError, NotADirectoryError):
+            return True
+        except OSError:  # e.g. a parent that can't be searched
+            return False
+        return not stat.S_ISDIR(st.st_mode) or os.access(folder, os.R_OK | os.X_OK)
 
     def glob(self, pattern):
-        return sorted(p for p in _glob.glob(pattern) if os.path.isfile(p))
+        """Matching paths, sorted, without real folders. A link whose target can't be read
+        stays, so reading it fails and says so."""
+        return sorted(p for p in _glob.glob(pattern)
+                      if os.path.islink(p) or not os.path.isdir(p))
 
 
 def _short(text):
@@ -175,6 +185,18 @@ def _try(system, cmd):
         return system.run(cmd)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
+
+
+def _read_judged(system, path):
+    """(text, blind): a file read whole, or None with blind True when it may exist but
+    couldn't be read (no permission, too large, not a regular file). Only a missing file is
+    not blind: os.path.exists can't tell missing from unsearchable, the error can."""
+    try:
+        return system.read(path, whole=True), False
+    except (FileNotFoundError, NotADirectoryError):
+        return None, False
+    except (OSError, UnicodeDecodeError):
+        return None, True
 
 
 def _read(system, path, whole=False):
@@ -668,10 +690,10 @@ def _settings_in_order(system, folders, pattern, main):
         paths.extend(system.glob(folder + "/" + pattern))
     files = []
     for path in paths + [main]:
-        text = _read(system, path, whole=True)
+        text, unread = _read_judged(system, path)
         if text is not None:
             files.append((path, text))
-        elif system.exists(path):
+        elif unread:
             blind.append(path)
     return files, blind
 
@@ -697,12 +719,12 @@ def _autologin_files(system):
     SDDM read their drop-ins first and the main file last (later wins)."""
     on, blind, seen = [], [], False
     for path in ("/etc/gdm3/custom.conf", "/etc/gdm3/daemon.conf", "/etc/gdm/custom.conf"):
-        text = _read(system, path, whole=True)
+        text, unread = _read_judged(system, path)
         if text is not None:
             seen = True
             if _gdm_on(text):
                 on.append(path)
-        elif system.exists(path):
+        elif unread:
             seen = True
             blind.append(path)
     for files, folder_blind, judge, name in (
@@ -742,8 +764,8 @@ def _linux_more(system):
         else:
             out.append(_check("uid0", title, "ok", "Only root has user ID 0."))
     if system.elevated:  # /etc/shadow is readable by root only
-        shadow = _read(system, "/etc/shadow", whole=True)
-        if shadow is None and system.exists("/etc/shadow"):
+        shadow, unread = _read_judged(system, "/etc/shadow")
+        if unread:
             out.append(_check("empty_passwords", "Empty passwords", "unknown",
                               "/etc/shadow couldn't be read whole."))
         elif shadow is not None:

@@ -187,8 +187,9 @@ class FakeSystem:
         return self.files[path]
 
     def exists(self, path):
-        return (path in self.files or path in self.unreadable
-                or any(c.split(" ")[0] == path for c in self.commands))
+        # like os.path.exists under a folder that can't be searched: an unreadable path
+        # looks missing, so a check must judge it by the error it gets when reading
+        return path in self.files or any(c.split(" ")[0] == path for c in self.commands)
 
     def listable(self, folder):
         return folder not in self.unreadable
@@ -693,6 +694,41 @@ class LocalReadTests(unittest.TestCase):
             f.write("x" * (sa.READ_WHOLE_MAX + 1))
         with self.assertRaises(OSError):  # too large to read whole: never a cut-off answer
             sa.LocalSystem(False).read(path, whole=True)
+
+    @unittest.skipIf(__import__("os").geteuid() == 0, "root reads everything")
+    def test_what_cant_be_read_is_told_apart_from_what_is_missing(self):
+        import os
+        import tempfile
+        d = tempfile.mkdtemp()
+        locked = os.path.join(d, "locked")
+        os.makedirs(os.path.join(locked, "conf.d"))
+        secret = os.path.join(d, "secret.conf")
+        with open(secret, "w") as f:
+            f.write("[Autologin]\nUser=me\n")
+        drop_ins = os.path.join(d, "drop-ins")
+        os.mkdir(drop_ins)
+        os.symlink(secret, os.path.join(drop_ins, "autologin.conf"))
+        os.mkdir(os.path.join(drop_ins, "a-folder.conf"))
+        os.chmod(secret, 0)
+        os.chmod(locked, 0)
+
+        def restore():
+            os.chmod(locked, 0o700)
+            os.chmod(secret, 0o600)
+            __import__("shutil").rmtree(d)
+        self.addCleanup(restore)
+        system = sa.LocalSystem(False)
+        # a folder under one that can't be searched can't be listed either
+        self.assertFalse(system.listable(os.path.join(locked, "conf.d")))
+        self.assertTrue(system.listable(os.path.join(d, "missing")))
+        # a link to a file that can't be read is still listed, so reading it says so
+        self.assertEqual(system.glob(os.path.join(drop_ins, "*.conf")),
+                         [os.path.join(drop_ins, "autologin.conf")])
+        self.assertEqual(sa._read_judged(system, os.path.join(drop_ins, "autologin.conf")),
+                         (None, True))
+        self.assertEqual(sa._read_judged(system, os.path.join(locked, "x.conf")), (None, True))
+        self.assertEqual(sa._read_judged(system, os.path.join(d, "missing.conf")),
+                         (None, False))
 
 
 class CacheTests(unittest.TestCase):
