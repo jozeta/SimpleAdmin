@@ -923,6 +923,9 @@ class Handler(BaseHTTPRequestHandler):
     def _api_processes(self, token):
         result = self._process_call(self.server.processes.listing)
         if result is not _FAILED:
+            files_on = self.server.settings.features.get("files", True)
+            for row in result["processes"]:
+                row["files_path"] = self.server.files_path(row["path"]) if files_on else None
             self._json(200, result)
 
     def _api_processes_end(self, token):
@@ -1364,6 +1367,7 @@ class Server(ThreadingHTTPServer):
         self.files = FileArea(settings.file_root)
         self.processes = Processes(elevated=self.is_elevated)
         self.services = Services(elevated=self.is_elevated)
+        self._real_paths = {}  # program path -> resolved path, for files_path()
         self.address_family = socket.AF_INET6 if ":" in settings.bind else socket.AF_INET
         super().__init__((settings.bind, settings.port), Handler)
 
@@ -1415,6 +1419,19 @@ class Server(ThreadingHTTPServer):
             except Exception:  # noqa: BLE001  (the change is done; report it as done)
                 found = None
             return found or {"name": wanted}, warning
+
+    def files_path(self, program):
+        """Where Files finds a process's program (relative to FILE_ROOT), or None when it is
+        outside FILE_ROOT or unknown. Resolved paths are remembered: the list refreshes often."""
+        if not program:
+            return None
+        real = self._real_paths.get(program)
+        if real is None:
+            if len(self._real_paths) > 4096:
+                self._real_paths.clear()
+            real = self._real_paths[program] = os.path.realpath(program)
+        # files.root is the root as the system names it (case, Unicode form), as programs are
+        return files_path_of(real, self.files.root)
 
     def is_elevated(self):
         return self._euid() == 0

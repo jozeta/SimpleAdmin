@@ -33,8 +33,27 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(rows[1], {"pid": 788, "ppid": 1, "name": "My App", "user": "zeta",
                                    "cpu_pct": 12.5, "mem": 103936 * 1024,
                                    "command": "/Applications/My App.app/Contents/MacOS/My App -x",
-                                   "start": "Fri Nov  6 08:15:49 2026"})
+                                   "start": "Fri Nov  6 08:15:49 2026",
+                                   "path": "/Applications/My App.app/Contents/MacOS/My App"})
         self.assertEqual(rows[0]["name"], "launchd")
+        self.assertEqual(rows[0]["path"], "/sbin/launchd")
+
+    def test_a_program_in_another_root_is_not_named(self):
+        # a container's or chroot's /usr/bin/x is not the host's /usr/bin/x
+        self.assertEqual(sa.linux_program_path("/usr/bin/x", (1, 2), (1, 2)), "/usr/bin/x")
+        self.assertIsNone(sa.linux_program_path("/usr/bin/x", (9, 9), (1, 2)))
+        self.assertIsNone(sa.linux_program_path("/usr/bin/x", None, (1, 2)))  # can't tell
+        self.assertIsNone(sa.linux_program_path("/usr/bin/x (deleted)", (1, 2), (1, 2)))
+        self.assertIsNone(sa.linux_program_path(None, (1, 2), (1, 2)))
+
+    def test_files_path_of_a_program(self):
+        rel = sa.files_path_of
+        self.assertEqual(rel("/usr/bin/python3", "/"), "usr/bin/python3")
+        self.assertEqual(rel("/home/me/bin/tool", "/home/me"), "bin/tool")
+        self.assertIsNone(rel("/home/meme/tool", "/home/me"))  # not inside, only a similar name
+        self.assertIsNone(rel("/usr/bin/x", "/home/me"))
+        self.assertIsNone(rel(None, "/"))
+        self.assertIsNone(rel("kernel_task", "/"))  # no full path
 
     def test_linux_status_gives_the_real_owner_and_the_process_id(self):
         text = ("Name:\tssh-agent\nUmask:\t0077\nState:\tS (sleeping)\nTgid:\t812\n"

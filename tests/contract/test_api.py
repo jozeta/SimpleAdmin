@@ -565,7 +565,7 @@ class ProcessesTests(ContractCase):
         self.assertEqual(set(body), {"me", "elevated", "total_mem", "processes"})
         row = next(iter(body["processes"]))
         self.assertEqual(set(row), {"pid", "ppid", "name", "user", "cpu_pct", "mem", "command",
-                                    "start"})
+                                    "start", "path", "files_path"})
         self.assertTrue(any("simpleadmin" in r["command"] for r in body["processes"]))
         resp = client.post("/api/processes/start", {"command": "sleep 30"})
         self.assertEqual(resp.status, 201)
@@ -1287,3 +1287,34 @@ class SessionRemainingContractTests(ContractCase):
         self.assertTrue(590 <= left <= 600, left)
         _, other = self.logged_in()  # the default, 30 minutes
         self.assertEqual(other.get("/api/system").json()["session_timeout_s"], 30 * 60)
+
+
+@unittest.skipIf(KIND == "ps", "Windows processes follow the Windows server (CLAUDE.md)")
+class ProcessPathTests(ContractCase):
+    def server_row(self, running, client):
+        rows = client.get("/api/processes").json()["processes"]
+        return next(r for r in rows if r["pid"] == running.proc.pid)
+
+    def test_the_program_and_where_files_finds_it(self):
+        running, client = self.logged_in(FILE_ROOT="/")
+        row = self.server_row(running, client)
+        self.assertTrue(row["path"].startswith("/"), row)
+        self.assertIn("python", os.path.basename(row["path"]).lower())
+        self.assertEqual(row["files_path"], os.path.realpath(row["path"])[1:])
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS disks ignore case by default")
+    def test_a_file_root_typed_in_another_case(self):
+        running, client = self.logged_in(FILE_ROOT="/")
+        program = self.server_row(running, client)["path"]
+        folder = os.path.dirname(program)
+        running, client = self.logged_in(FILE_ROOT=folder.swapcase())
+        self.assertEqual(self.server_row(running, client)["files_path"],
+                         os.path.basename(program))
+
+    def test_outside_file_root_or_files_off(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        running, client = self.logged_in(FILE_ROOT=root)
+        self.assertIsNone(self.server_row(running, client)["files_path"])
+        running, client = self.logged_in(FEATURES={"files": False})
+        self.assertIsNone(self.server_row(running, client)["files_path"])

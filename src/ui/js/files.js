@@ -59,7 +59,8 @@ function describe(err) {
   return err instanceof ApiError ? err.message : "Something went wrong.";
 }
 
-export function mountFiles(page, { editor = true } = {}) {
+// reveal: a path (relative to FILE_ROOT) to open at, its folder listed and the file marked.
+export function mountFiles(page, { editor = true, reveal = null } = {}) {
   let path = "";
   let data = null;
   // The root's own name from the server ("/" for the whole disk, "C:" on Windows), never its path.
@@ -814,7 +815,27 @@ export function mountFiles(page, { editor = true } = {}) {
     });
   }
 
-  load("");
+  if (reveal) revealFile(reveal);
+  else load("");
+
+  async function revealFile(rel) {
+    const cut = rel.lastIndexOf("/");
+    const folder = cut < 0 ? "" : rel.slice(0, cut);
+    const name = rel.slice(cut + 1);
+    if (isHidden(name) && !showHidden) {
+      showHidden = hiddenBox.checked = true;  // for this visit only: the saved choice stays
+    }
+    await load(folder);
+    if (destroyed) return;
+    const li = listHost.querySelector(`.sa-file[data-name="${CSS.escape(name)}"]`);
+    if (!li) {
+      if (data) toast(`${name} isn't in this folder any more.`, { type: "bad" });
+      return;
+    }
+    li.classList.add("sa-file-reveal");
+    li.scrollIntoView({ block: "center" });
+    li.querySelector(".sa-file-name").focus();
+  }
   return {
     destroy() {
       destroyed = true;
