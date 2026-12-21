@@ -499,6 +499,41 @@ class ReviewFixTests(unittest.TestCase):
         page = sa.log_page(iter(entries), q)
         self.assertEqual([e["message"] for e in page["entries"]], ["failed for root"])
 
+    def test_the_deadline_holds_while_matching(self):
+        q = query(mode="regex", q="needle", since=0)
+        entries = [entry(NOW - i, "hay") for i in range(10)]
+        page = sa.log_page(iter(entries), q, deadline=time.monotonic() - 1)
+        self.assertTrue(page["partial"])
+        self.assertEqual(page["next"], {"until": NOW, "skip": 0})  # nothing was checked yet
+
+    def test_regular_expressions_go_to_the_helper_in_batches(self):
+        calls = []
+        real = sa.RegexHelper.search_many
+
+        def counted(self, pairs):
+            calls.append(len(pairs))
+            return real(self, pairs)
+        sa.RegexHelper.search_many = counted
+        try:
+            q = query(mode="regex", q=r"needle\d", since=0, limit=5)
+            entries = [entry(NOW - i / 1000, "hay") for i in range(5000)]
+            entries[4000]["source"] = "needle7"
+            page = sa.log_page(iter(entries), q)
+        finally:
+            sa.RegexHelper.search_many = real
+        self.assertEqual(len(page["entries"]), 1)
+        self.assertLessEqual(len(calls), 25)
+
+    def test_a_helper_that_cannot_start_is_an_error(self):
+        saved = sa.sys.executable
+        sa.sys.executable = "/nonexistent/python"
+        try:
+            with self.assertRaises(sa.LogsError) as cm:
+                sa.log_page(iter([entry(NOW)]), query(mode="regex", q="x", since=0))
+        finally:
+            sa.sys.executable = saved
+        self.assertEqual(cm.exception.status, 502)
+
     def test_a_search_waits_for_a_free_slot(self):
         logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: []),
                        has_journald=True, max_searches=1, slot_wait=0.2)

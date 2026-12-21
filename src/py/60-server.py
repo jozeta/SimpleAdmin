@@ -412,11 +412,16 @@ class RefusalLog:
         """The line to print for this address (text with %s for it), or None to stay quiet."""
         with self._lock:
             now = self._now()
-            table = self._tables.setdefault(text, {"seen": {}, "nets": {}, "full": [None, 0]})
+            table = self._tables.setdefault(text, {"seen": {}, "nets": {}, "full": [None, 0],
+                                                   "pruned": None})
+            # Clearing out old entries walks the whole table: at most once a minute, as it runs
+            # in the accept loop for every refused connection.
+            may_prune = table["pruned"] is None or now - table["pruned"] >= self.WINDOW
             seen, nets = table["seen"], table["nets"]
             shown, key = ip, ip
             addr, net = self._net(ip)
-            if net is not None and net not in nets and len(nets) >= self.MAX_IPS:
+            if net is not None and net not in nets and len(nets) >= self.MAX_IPS and may_prune:
+                table["pruned"], may_prune = now, False
                 for n in [n for n, m in nets.items()
                           if all(now - t >= self.WINDOW for t in m.values())]:
                     del nets[n]
@@ -436,18 +441,19 @@ class RefusalLog:
                 entry[1] += 1
                 return None
             more = entry[1] if entry else 0
-            if entry is None and len(seen) >= self.MAX_IPS:
+            if entry is None and len(seen) >= self.MAX_IPS and may_prune:
+                table["pruned"] = now
                 for stale in [k for k, e in seen.items() if now - e[0] >= self.WINDOW]:
                     del seen[stale]
                 for n in [n for n, m in nets.items() if not m]:
                     del nets[n]
-                if len(seen) >= self.MAX_IPS:
-                    full = table["full"]
-                    if full[0] is not None and now - full[0] < self.WINDOW:
-                        full[1] += 1
-                        return None
-                    held, table["full"] = full[1], [now, 0]
-                    return text % shown + self.FULL_TEXT % ("; %d not shown" % held if held else "")
+            if entry is None and len(seen) >= self.MAX_IPS:
+                full = table["full"]
+                if full[0] is not None and now - full[0] < self.WINDOW:
+                    full[1] += 1
+                    return None
+                held, table["full"] = full[1], [now, 0]
+                return text % shown + self.FULL_TEXT % ("; %d not shown" % held if held else "")
             seen[key] = [now, 0]
         line = text % shown
         return line + (" (%d more)" % more if more else "")
