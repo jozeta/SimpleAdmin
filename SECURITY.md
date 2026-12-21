@@ -89,6 +89,13 @@ The design limits who can reach the login, protects the session, and keeps each 
    install, and an install waits for a restart or shutdown that has been asked for.
    Power: restart and shut down run a second after the answer, as root only, behind a confirmation
    that names the computer.
+   Hardware: read-only. `smartctl` (disk health) runs only when SimpleAdmin runs as root, as an
+   argument list with a 10 s timeout, and only a copy found in fixed system folders (never `PATH`)
+   whose real path is a regular file owned by root that group and others can't change, in folders
+   up to `/` that are all the same (a sticky world-writable folder like `/tmp` doesn't count).
+   Homebrew's copy belongs to a normal account, so it is never run as root: whoever could replace
+   it would get root. The disk name passed to it comes from `/sys/block` or `diskutil`, checked
+   against a strict pattern.
 4. **Server → browser**: a strict CSP with Trusted Types and no inline script; the UI renders every
    value from the computer with `textContent`.
 

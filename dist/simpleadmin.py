@@ -22019,10 +22019,10 @@ HARDWARE_TTL_S = 60.0      # /api/hardware is read again after this, or on ?refr
 SMARTCTL_TIMEOUT_S = 10
 DISKUTIL_TIMEOUT_S = 10
 SYSTEM_PROFILER_TIMEOUT_S = 15
-# Where smartctl is looked for; never the request's or the caller's PATH. Homebrew's folders are
-# included because that is how smartmontools gets onto a Mac.
-SMARTCTL_DIRS = ("/usr/sbin", "/usr/bin", "/sbin", "/bin", "/usr/local/sbin", "/usr/local/bin",
-                 "/opt/homebrew/sbin", "/opt/homebrew/bin")
+# Where smartctl is looked for: fixed system folders, never PATH. smartctl runs as root, so only
+# a copy that root owns, in folders only root can change, is used (find_smartctl); Homebrew's
+# folders belong to a normal account and are left out.
+SMARTCTL_DIRS = ("/usr/sbin", "/usr/bin", "/sbin", "/bin", "/usr/local/sbin", "/usr/local/bin")
 DISKUTIL = "/usr/sbin/diskutil"
 SYSTEM_PROFILER = "/usr/sbin/system_profiler"
 SYSCTL = "/usr/sbin/sysctl"
@@ -22038,6 +22038,7 @@ _HW_PLACEHOLDERS = {"", "to be filled by o.e.m.", "system product name", "system
 SMART_NOTE_BOTH = "Install smartmontools and run as root to see disk health."
 SMART_NOTE_ROOT = "Run SimpleAdmin as root to see disk health."
 SMART_NOTE_INSTALL = "Install smartmontools to see disk health."
+SMART_NOTE_UNTRUSTED = "smartctl was found but isn't owned by root, so it isn't run as root."
 SMART_NOTE_OLD = "Disk health needs smartmontools 7 or newer."
 SMART_NOTE_NONE = "This disk doesn't report its health."
 SMART_NOTE_TIMEOUT = "Reading this disk's health didn't finish in time."
@@ -22438,18 +22439,37 @@ def macos_disks(list_plist, info_plist, visible):
 
 # ---- SMART through smartctl --------------------------------------------------------------------
 
-def find_smartctl(dirs=SMARTCTL_DIRS):
-    """smartctl's path from fixed folders, or None. A copy anyone but its owner can change is
-    refused: it would run as root."""
+def _hw_root_only(st):
+    """Owned by root and not writable by group or others (a sticky world-writable folder such
+    as /tmp is not safe either: anyone can put a file there)."""
+    return st.st_uid == 0 and not st.st_mode & 0o022
+
+
+def find_smartctl(dirs=SMARTCTL_DIRS, stat_fn=os.stat, realpath=os.path.realpath):
+    """(path, untrusted): the first smartctl in `dirs` that is safe to run as root, by its real
+    path, and whether a copy that isn't was found. Safe: a regular, executable file owned by root
+    that group and others can't change, in folders up to / that are all the same."""
+    untrusted = False
     for folder in dirs:
-        path = os.path.join(folder, "smartctl")
+        path = realpath(os.path.join(folder, "smartctl"))
         try:
-            st = os.stat(path)
+            st = stat_fn(path)
         except OSError:
             continue
-        if stat.S_ISREG(st.st_mode) and st.st_mode & 0o111 and not st.st_mode & 0o022:
-            return path
-    return None
+        if not stat.S_ISREG(st.st_mode) or not st.st_mode & 0o111:
+            continue
+        trusted = _hw_root_only(st)
+        parent = path
+        while trusted and parent != os.path.dirname(parent):
+            parent = os.path.dirname(parent)
+            try:
+                trusted = _hw_root_only(stat_fn(parent))
+            except OSError:
+                trusted = False
+        if trusted:
+            return path, False
+        untrusted = True
+    return None, untrusted
 
 
 def parse_smartctl(text):
@@ -22477,13 +22497,15 @@ def parse_smartctl(text):
             "power_on_hours": whole("power_on_time", "hours")}, None
 
 
-def add_smart(disks, elevated, tool, run):
-    """Fills each disk's smart / smart_note in place. smartctl runs only as root and only when
-    found; a disk that already has a verdict from the system (macOS) keeps it otherwise."""
+def add_smart(disks, elevated, tool, run, untrusted=False):
+    """Fills each disk's smart / smart_note in place. smartctl runs only as root and only a
+    trusted copy (tool, from find_smartctl; untrusted: an unsafe copy was found and skipped); a
+    disk that already has a verdict from the system (macOS) keeps it otherwise."""
     for disk in disks:
         if not (tool and elevated):
             if disk.get("smart") is None:
                 disk["smart_note"] = (SMART_NOTE_ROOT if tool else
+                                      SMART_NOTE_UNTRUSTED if untrusted else
                                       SMART_NOTE_INSTALL if elevated else SMART_NOTE_BOTH)
             continue
         name = disk.get("name") or ""
@@ -22516,8 +22538,8 @@ def collect_linux(elevated, proc="/proc", sys_block="/sys/block", dmi="/sys/clas
     except (KeyError, ValueError):
         memory = None
     disks = linux_disks(sys_block, _hw_read(mounts) or "")
-    tool = smartctl() if callable(smartctl) else smartctl
-    add_smart(disks, elevated, tool, run or Runner())
+    tool, untrusted = smartctl() if callable(smartctl) else (smartctl, False)
+    add_smart(disks, elevated, tool, run or Runner(), untrusted)
     return {"cpu": cpu, "memory_total": memory, "machine": read_machine_linux(dmi, dt_model),
             "disks": disks, "read_at": time.time()}
 
@@ -22557,8 +22579,8 @@ def collect_macos(elevated, run=None, smartctl=find_smartctl, diskutil=_hw_disku
                             lambda name: diskutil(["info", "-plist", name]), visible)
     except (OSError, subprocess.SubprocessError):
         disks = []
-    tool = smartctl() if callable(smartctl) else smartctl
-    add_smart(disks, elevated, tool, run)
+    tool, untrusted = smartctl() if callable(smartctl) else (smartctl, False)
+    add_smart(disks, elevated, tool, run, untrusted)
     return {"cpu": cpu, "memory_total": memory, "machine": _hw_macos_machine(run),
             "disks": disks, "read_at": time.time()}
 

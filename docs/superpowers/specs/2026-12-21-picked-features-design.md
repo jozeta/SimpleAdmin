@@ -239,6 +239,11 @@ F. Scheduled tasks, read-only (10).
   (over `high` = warning, over `crit` = critical, with a text label, never colour alone), and a
   list of all readings and fans on expand. Hidden when `sensors` is null and the platform has
   none, with a one-line note on macOS.
+- Built (my calls): labels are the hwmon chip's `name` plus the sensor's label (or its number when
+  a chip has several unlabelled ones); readings outside −40…150 °C and limits of 0 or ≥ 200 °C are
+  dropped as unset; thermal zones use their `hot` and `critical` trip points. The card shows the
+  most worrying reading (critical, then high, then the hottest) with Normal / High / Critical as a
+  word and an icon; fans show "Spinning" / "Stopped". `sensors` is `null` when nothing is found.
 
 ## E2. Disk and hardware information (item 19)
 
@@ -255,6 +260,19 @@ F. Scheduled tasks, read-only (10).
 - Cached for 60 s; a "Refresh" button bypasses the cache.
 - UI: a "Hardware" card on the Dashboard (CPU model, memory, disks with type, size, mounts and
   SMART health with a text label) under the system information.
+- Built (my calls): smartctl is looked for only in fixed system folders (`/usr/sbin`, `/usr/bin`,
+  `/sbin`, `/bin`, `/usr/local/sbin`, `/usr/local/bin`), never `PATH` or Homebrew's folders, and
+  only a copy whose real path is root-owned and not group/world-writable, in folders up to `/` that
+  are all the same, is run as root; otherwise `smart_note` says "smartctl was found but isn't owned
+  by root, so it isn't run as root." (a security review finding: a user-owned smartctl run as root
+  is a privilege escalation). The note names only what is missing ("Run SimpleAdmin as root…" or
+  "Install smartmontools…") when one of the two is met. On macOS diskutil's own SMART verdict
+  (`Verified` / `Failing`, with temperature and power-on hours when the drive reports them) fills
+  `smart` without root. Physical whole disks only (APFS containers and disk images skipped);
+  mounts limited to the dashboard's list. `read_at` added to the body for a "Read at HH:MM" line.
+  The serial number is never read into the answer. DMI `product_version` goes in front of
+  `product_name` when it differs (Lenovo keeps the readable name there); DMI placeholders are
+  dropped; `/proc/device-tree/model` is the fallback (Raspberry Pi).
 
 ## F. Scheduled tasks, read-only (item 10)
 

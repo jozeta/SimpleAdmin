@@ -6,6 +6,7 @@ fixtures, and the real macOS tools only where this runs on macOS.
 import json
 import os
 import plistlib
+import stat
 import sys
 import tempfile
 import unittest
@@ -381,13 +382,81 @@ class SmartctlTests(unittest.TestCase):
         sa.add_smart(disks, elevated=True, tool="/usr/sbin/smartctl", run=run)
         run.assert_not_called()
 
-    def test_find_smartctl_refuses_a_writable_binary(self):
-        t = Tree(self)
-        tool = t.put("bin/smartctl", "#!/bin/sh")
-        os.chmod(tool, 0o755)
-        self.assertEqual(sa.find_smartctl((t.path("nope"), t.path("bin"))), tool)
-        os.chmod(tool, 0o777)
-        self.assertIsNone(sa.find_smartctl((t.path("bin"),)))
+    def test_an_untrusted_copy_is_a_note_not_run(self):
+        disks = [{"name": "sda", "smart": None, "smart_note": None}]
+        run = mock.Mock()
+        for elevated in (True, False):
+            sa.add_smart(disks, elevated=elevated, tool=None, run=run, untrusted=True)
+            self.assertEqual(disks[0]["smart_note"], sa.SMART_NOTE_UNTRUSTED)
+        run.assert_not_called()
+        self.assertEqual(sa.SMART_NOTE_UNTRUSTED,
+                         "smartctl was found but isn't owned by root, so it isn't run as root.")
+
+
+class FindSmartctlTests(unittest.TestCase):
+    """Only a root-owned copy in a root-owned folder chain is trusted (it runs as root). Owners
+    can't be changed without root here, so the stat function is faked: every path is root's and
+    0755 unless `odd` says otherwise."""
+
+    def setUp(self):
+        self.t = Tree(self)
+        self.tool = self.t.put("sbin/smartctl", "#!/bin/sh")
+        os.chmod(self.tool, 0o755)
+        self.odd = {}
+
+    def stat(self, path):
+        real = os.stat(path)
+        uid, mode = self.odd.get(path, (0, None))
+        if mode is None:
+            mode = stat.S_IFMT(real.st_mode) | (0o755 if stat.S_ISDIR(real.st_mode)
+                                                else real.st_mode & 0o755)
+        return mock.Mock(st_uid=uid, st_mode=mode)
+
+    def find(self, dirs=None):
+        return sa.find_smartctl(dirs or (self.t.path("none"), self.t.path("sbin")),
+                                stat_fn=self.stat)
+
+    def test_a_root_owned_copy_is_used(self):
+        self.assertEqual(self.find(), (os.path.realpath(self.tool), False))
+
+    def test_not_found(self):
+        self.assertEqual(self.find((self.t.path("none"),)), (None, False))
+
+    def test_owned_by_a_user(self):
+        self.odd[os.path.realpath(self.tool)] = (501, None)
+        self.assertEqual(self.find(), (None, True))
+
+    def test_writable_by_group_or_others(self):
+        self.odd[os.path.realpath(self.tool)] = (0, stat.S_IFREG | 0o775)
+        self.assertEqual(self.find(), (None, True))
+
+    def test_a_folder_on_the_way_owned_by_a_user(self):
+        self.odd[os.path.realpath(self.t.path("sbin"))] = (501, stat.S_IFDIR | 0o755)
+        self.assertEqual(self.find(), (None, True))
+
+    def test_a_sticky_world_writable_folder_on_the_way(self):
+        self.odd[os.path.realpath(self.t.root)] = (0, stat.S_IFDIR | 0o1777)
+        self.assertEqual(self.find(), (None, True))
+
+    def test_a_link_is_judged_by_its_target(self):
+        other = self.t.put("user/smartctl", "#!/bin/sh")
+        os.chmod(other, 0o755)
+        link = self.t.path("bin/smartctl")
+        os.makedirs(os.path.dirname(link))
+        os.symlink(other, link)
+        self.odd[os.path.realpath(self.t.path("user"))] = (501, stat.S_IFDIR | 0o755)
+        self.assertEqual(self.find((self.t.path("bin"),)), (None, True))
+
+    def test_the_first_trusted_copy_wins(self):
+        other = self.t.put("bin/smartctl", "#!/bin/sh")
+        os.chmod(other, 0o755)
+        self.odd[os.path.realpath(other)] = (501, None)
+        self.assertEqual(self.find((self.t.path("bin"), self.t.path("sbin"))),
+                         (os.path.realpath(self.tool), False))
+
+    def test_only_fixed_system_folders(self):
+        self.assertEqual(sa.SMARTCTL_DIRS, ("/usr/sbin", "/usr/bin", "/sbin", "/bin",
+                                            "/usr/local/sbin", "/usr/local/bin"))
 
 
 # ---- E2 on macOS -------------------------------------------------------------------------------

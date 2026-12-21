@@ -249,13 +249,15 @@ reused in between, so the 2 s sample stays cheap.
   stored on them. diskutil's own SMART verdict (`Verified` → `passed`, `Failing` → `failed`) and,
   where the drive reports them, its temperature and power-on hours fill `smart` without root.
 - `smart` from `smartctl -j -H -A /dev/<name>` (an argument list, 10 s timeout) only when SimpleAdmin
-  runs as root and `smartctl` is found in `/usr/sbin`, `/usr/bin`, `/sbin`, `/bin`,
-  `/usr/local/sbin`, `/usr/local/bin`, `/opt/homebrew/sbin` or `/opt/homebrew/bin` (never `PATH`),
-  and only a copy that group and others can't change. Its exit code is a bit mask, so the JSON is
-  read whatever it is. `health` is `smart_status.passed`; `temperature_c` is
+  runs as root and a trusted `smartctl` is found in `/usr/sbin`, `/usr/bin`, `/sbin`, `/bin`,
+  `/usr/local/sbin` or `/usr/local/bin` (never `PATH`, never Homebrew's folders): its real path is a
+  regular, executable file owned by root that group and others can't change, and every folder up
+  to `/` is owned by root and not writable by group or others. Its exit code is a bit mask, so the
+  JSON is read whatever it is. `health` is `smart_status.passed`; `temperature_c` is
   `temperature.current`; `power_on_hours` is `power_on_time.hours`.
 - `smart_note` says why `smart` is `null`: "Install smartmontools and run as root to see disk
-  health." (or just one of the two when the other is met), "Disk health needs smartmontools 7 or
+  health." (or just one of the two when the other is met), "smartctl was found but isn't owned by
+  root, so it isn't run as root." (only untrusted copies were found), "Disk health needs smartmontools 7 or
   newer.", "This disk doesn't report its health.", "Reading this disk's health didn't finish in
   time." or "Reading this disk's health failed."
 
