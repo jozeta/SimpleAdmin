@@ -23172,6 +23172,7 @@ class Updates:
         self._lines = collections.deque(maxlen=UPDATES_JOB_LINES)  # [{seq, text}]
         self._seq = 0
         self._job_first = 1
+        self._claimed = False
 
     def state(self):
         """The last result (checked_at None: never checked). Nothing starts a check but
@@ -23230,7 +23231,8 @@ class Updates:
     # ---- installing: one job at a time, kept going whatever happens to the page
 
     def _running(self):
-        return bool(self._job) and self._job["state"] == "running"
+        """An install runs, or one is being started (claimed)."""
+        return self._claimed or (bool(self._job) and self._job["state"] == "running")
 
     def installing(self):
         with self._lock:
@@ -23240,6 +23242,8 @@ class Updates:
         """True while an install runs, for UPDATES_IDLE_HOLD_S at most: a tool that hangs
         mustn't keep SimpleAdmin up on the network for ever (Power and Stop still wait)."""
         with self._lock:
+            if self._claimed:
+                return True
             return self._running() and self._clock() - self._job["started"] < UPDATES_IDLE_HOLD_S
 
     def _log(self, line):
@@ -23251,6 +23255,8 @@ class Updates:
     def busy_reason(self):
         """Why restarting or stopping must wait, or None."""
         with self._lock:
+            if self._claimed:
+                return "Updates are being installed."
             if self._running():
                 return "Updates from %s are being installed." % self._job["name"]
         return None
@@ -23286,22 +23292,25 @@ class Updates:
             if any(i not in listed or i.startswith("-") for i in ids):
                 raise UpdatesError("An update asked for isn't in the last check: check "
                                    "again.", 400, "unknown_update")
-            self._jobs += 1
-            self._job = {"id": self._jobs, "source": source_id, "name": source["name"],
-                         "ids": ids, "state": "running", "started": self._clock(),
-                         "ended": None, "code": None}
-            self._lines.clear()
-            self._job_first = self._seq + 1  # the first line number of this job
-            job = dict(self._job)
+            # claimed, not yet begun: the last install and its output stay until Power is asked
+            self._claimed = True
         # Claimed first, then Power asked (it does the same the other way round): of an
         # install and a restart asked for at once, at least one sees the other.
         try:
             going = self._power_pending()
         except BaseException:
             going = "unknown"
+        with self._lock:
+            self._claimed = False
+            if not going:
+                self._jobs += 1
+                self._job = {"id": self._jobs, "source": source_id, "name": source["name"],
+                             "ids": ids, "state": "running", "started": self._clock(),
+                             "ended": None, "code": None}
+                self._lines.clear()
+                self._job_first = self._seq + 1  # the first line number of this job
+                job = dict(self._job)
         if going:
-            with self._lock:
-                self._job, self._jobs = None, self._jobs - 1
             raise UpdatesError("This computer is going to %s: install the updates after it."
                                % ("restart" if going == "restart" else "shut down"),
                                409, "busy")

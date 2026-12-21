@@ -506,6 +506,20 @@ class InstallTests(unittest.TestCase):
         self.assertFalse(u.installing())
         self.assertIsNone(u.state()["job"])
 
+    def test_a_refusal_keeps_the_last_install_and_its_output(self):
+        going = []
+        u = self.updates(text="E: broken\n", code=100, power=lambda: going[0] if going else None)
+        u.install("apt", [])
+        going.append("restart")
+        with self.assertRaises(sa.UpdatesError):
+            u.install("apt", [])
+        got = u.job_since(0)
+        self.assertEqual((got["job"]["id"], got["job"]["state"]), (1, "failed"))
+        self.assertEqual([x["text"] for x in got["lines"]], ["E: broken"])
+        going.clear()
+        u.install("apt", [])
+        self.assertEqual(u.job_since(0)["job"]["id"], 2)
+
     def test_a_log_that_fails_doesnt_leave_the_job_running(self):
         def broken(line):
             raise OSError(5, "Input/output error")
