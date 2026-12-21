@@ -1760,6 +1760,7 @@ class LogFollow:
         self._waiting = collections.deque()  # matches, ready to send
         self._unchecked = collections.deque()  # waiting for the regular expression
         self._unchecked_bytes = 0
+        self._regex_failed = False  # set under the lock with the waiting entries counted
         self._queue = queue
         self._dropped = 0
         self._closed = False
@@ -1786,6 +1787,8 @@ class LogFollow:
         if self._failed or not self._match(e):
             return
         with self._lock:
+            if self._regex_failed:
+                return
             if self._regex is not None:
                 # checked in take(); kept apart so entries that don't match never push out
                 # matches (a busy log may still outrun the expression: then counted)
@@ -1820,6 +1823,7 @@ class LogFollow:
                                                  for e in batch])
             except LogsError:
                 with self._lock:  # this batch, and all still waiting, are lost: counted
+                    self._regex_failed = True
                     self._dropped += len(batch) + len(self._unchecked)
                     self._unchecked.clear()
                     self._unchecked_bytes = 0
@@ -1868,7 +1872,16 @@ class LogFollow:
                 yield batch
             with self._lock:
                 done = not self._unchecked and not self._waiting
-            if done or (self._failed and not self._waiting):
+                left = 0
+                if not done and self._failed and not self._waiting:
+                    # the expression failed: what still waits for it is counted, not lost
+                    left, self._dropped = len(self._unchecked) + self._dropped, 0
+                    self._unchecked.clear()
+                    self._unchecked_bytes = 0
+                    done = True
+            if left:
+                yield {"entries": [], "dropped": left}
+            if done:
                 return
 
     def close(self):

@@ -422,3 +422,16 @@ class FollowReviewTests(unittest.TestCase):
         self.assertEqual(batch["dropped"], 100)
         f._add(self.plain(200))
         self.assertEqual(len(f._unchecked), 0)
+
+    def test_an_entry_added_as_the_regex_fails_is_counted(self):
+        f = self.regex_follow()
+        f._add(self.plain(1))
+        too_slow = sa.LogsError(400, "bad_request", "too long")
+        with mock.patch.object(f._regex, "search_many", side_effect=too_slow):
+            first = f.take()
+        # a reader thread that got past its check before the failure was recorded
+        f._unchecked.append(self.plain(2))
+        f._add(self.plain(3))  # after the failure: not stored
+        rest = list(f.drain())
+        self.assertEqual(first["dropped"] + sum(b["dropped"] for b in rest), 2)
+        self.assertEqual(len(f._unchecked), 0)
