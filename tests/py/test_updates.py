@@ -61,6 +61,14 @@ class ParserTests(unittest.TestCase):
                           ("tzdata", "2023c-0ubuntu0.22.04.2", "2024a-0ubuntu0.22.04.1",
                            False)])
 
+    def test_dnf_joins_a_long_name_wrapped_onto_its_own_line(self):
+        text = ("kernel-modules-extra-matched-long.x86_64\n"
+                "                                     6.8.9-300.fc40          updates\n"
+                "bash.x86_64                          5.2.26-3.fc40           updates\n")
+        self.assertEqual([(u["name"], u["available"]) for u in sa.parse_dnf(text)],
+                         [("kernel-modules-extra-matched-long", "6.8.9-300.fc40"),
+                          ("bash", "5.2.26-3.fc40")])
+
     def test_dnf_stops_at_obsoleting_and_lists_a_name_once(self):
         got = sa.parse_dnf(DNF)
         self.assertEqual([(u["name"], u["available"]) for u in got],
@@ -97,7 +105,7 @@ class Tools:
 
     def __call__(self, argv, env, timeout):
         self.calls.append((argv, env))
-        key = argv[0].rsplit("/", 1)[-1] + " " + argv[1]
+        key = argv[0].rsplit("/", 1)[-1] + " " + (argv[1] if len(argv) > 1 else "x")
         answer = self.answers.get(key, (0, "", ""))
         if isinstance(answer, Exception):
             raise answer
@@ -127,9 +135,17 @@ class SourceTests(unittest.TestCase):
                                     lambda n: n if n in tools | {"checkupdates"} else None, "/")
         self.assertEqual(with_cu[2]["list"], ["checkupdates"])
 
+    def test_another_users_homebrew_isnt_run(self):
+        have = {"/usr/local/bin/brew"}
+        got = sa.update_sources("darwin", False, lambda n: n if n in have else None, "/Users/a",
+                                owner=lambda path: 502, uid=501)
+        self.assertTrue(got[0]["skip"])
+        self.assertIn("another user", got[0]["note"])
+
     def test_mac_sources_and_brew(self):
         have = {"softwareupdate", "/opt/homebrew/bin/brew"}
-        got = sa.update_sources("darwin", False, lambda n: n if n in have else None, "/Users/me")
+        got = sa.update_sources("darwin", False, lambda n: n if n in have else None, "/Users/me",
+                                owner=lambda path: 501, uid=501)
         self.assertEqual([s["id"] for s in got], ["softwareupdate", "brew"])
         brew = got[1]
         self.assertEqual(brew["env"]["HOME"], "/Users/me")
@@ -171,6 +187,37 @@ class CheckTests(unittest.TestCase):
         sources = u.state()["sources"]
         self.assertEqual(sources[0]["error"], "E: Could not open lock file")
         self.assertIn("didn't answer within 300 s", sources[1]["error"])
+
+    def test_exit_codes_per_tool(self):
+        failed = self.updates({"checkupdates x": (1, "", "==> ERROR: Cannot fetch updates")},
+                              have=("pacman", "checkupdates"))
+        self.assertIn("Cannot fetch updates", failed.state()["sources"][0]["error"])
+        none = self.updates({"checkupdates x": (2, "", "")}, have=("pacman", "checkupdates"))
+        self.assertIsNone(none.state()["sources"][0]["error"])
+        qu = self.updates({"pacman -Qu": (1, "", "")}, have=("pacman",))
+        self.assertIsNone(qu.state()["sources"][0]["error"])  # -Qu: 1 is "nothing to list"
+        z = self.updates({"zypper --non-interactive": (106, ZYPPER, "Repository 'x' is out of"
+                                                       " date")}, have=("zypper",))
+        self.assertIsNone(z.state()["sources"][0]["error"])
+        self.assertEqual(len(z.state()["sources"][0]["updates"]), 2)
+
+    def test_a_refresh_that_hangs_is_a_note_and_the_list_still_runs(self):
+        for failure in (subprocess.TimeoutExpired(["apt-get"], 300), OSError(2, "No such file")):
+            u = self.updates({"apt-get update": failure, "apt list": (0, APT, "")},
+                             elevated=True)
+            source = u.state()["sources"][0]
+            self.assertIsNone(source["error"])
+            self.assertEqual(len(source["updates"]), 2)
+            self.assertIn("Refreshing the list failed", source["note"])
+
+    def test_a_skipped_source_is_marked_and_not_counted(self):
+        u = self.updates({}, platform="darwin", have=("/opt/homebrew/bin/brew",), elevated=True)
+        source = u.state()["sources"][0]
+        self.assertTrue(source["skipped"])
+        self.assertEqual(self.tools.calls, [])
+        item = u.summary_check()
+        self.assertEqual(item["state"], "unknown")  # nothing was checked: not "up to date"
+        self.assertIn("Homebrew", item["detail"])
 
     def test_dnf_exit_100_means_updates(self):
         u = self.updates({"dnf -q": (100, DNF, "")}, have=("dnf",))

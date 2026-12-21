@@ -20,6 +20,7 @@ export function mountUpdates(page) {
   let destroyed = false;
   let timer = null;
   let asked = false;
+  let rendered = false;  // a result is on the page
   const expanded = new Set();
 
   const again = h("button", { class: "lg-btn", attrs: { type: "button" } }, [icon("refresh"), h("span", { text: "Check again" })]);
@@ -39,18 +40,26 @@ export function mountUpdates(page) {
       body = await updatesApi.check();
     } catch (err) {
       again.disabled = false;
-      if (!destroyed) LadaGlass.toast(describe(err), { type: "bad" });
+      if (destroyed) return;
+      if (rendered) {
+        LadaGlass.toast(describe(err), { type: "bad" });
+      } else {  // the first check: nothing on the page yet but "Loading…"
+        const retry = h("button", { class: "lg-btn", text: "Try again", attrs: { type: "button" } });
+        retry.addEventListener("click", () => check());
+        host.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "error", title: "The check couldn't be started", text: describe(err), actions: [retry] })]));
+      }
       return;
     }
     render(body);
     if (body.checking) schedule();
   }
 
-  async function load() {
+  // auto: a look again while a check runs (the server doesn't count it as activity)
+  async function load(auto = false) {
     clearTimeout(timer);
     let body;
     try {
-      body = await updatesApi.status();
+      body = await updatesApi.status(auto);
     } catch (err) {
       if (destroyed) return;
       const retry = h("button", { class: "lg-btn", text: "Try again", attrs: { type: "button" } });
@@ -73,18 +82,25 @@ export function mountUpdates(page) {
 
   function schedule() {
     clearTimeout(timer);
-    if (!destroyed) timer = setTimeout(load, POLL_MS);
+    if (!destroyed) timer = setTimeout(() => load(true), POLL_MS);
   }
 
   function render(body) {
     if (destroyed) return;
     again.disabled = !!body.checking;
     const sources = Array.isArray(body.sources) ? body.sources : [];
-    const waiting = sources.reduce((n, s) => n + (s.error ? 0 : s.updates.length), 0);
+    const checked = sources.filter((s) => !s.error && !s.skipped);
+    const failed = sources.filter((s) => s.error);
+    const waiting = checked.reduce((n, s) => n + s.updates.length, 0);
     const when = typeof body.checked_at === "number" ? `Checked ${timeFmt.format(new Date(body.checked_at * 1000))}` : "";
+    let found = "";
+    if (waiting) found = `${waiting} update${waiting === 1 ? "" : "s"} waiting`;
+    else if (checked.length) found = "Up to date";
+    else if (sources.length) found = "Couldn't be checked";
+    const notChecked = failed.length && checked.length ? `${failed.map((s) => s.name).join(", ")} couldn't be checked` : "";
     summary.textContent = body.checking
       ? `Checking for updates…${when ? ` · Last ${when.toLowerCase()}` : ""}`
-      : [sources.length ? (waiting ? `${waiting} update${waiting === 1 ? "" : "s"} waiting` : "Up to date") : "", when].filter(Boolean).join(" · ");
+      : [found, notChecked, when].filter(Boolean).join(" · ");
 
     if (body.checked_at === null && body.checking && !sources.length) {
       host.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "loading", title: "Checking for updates…", text: "Each package tool is asked in turn; Apple's Software Update can take a minute." })]));
@@ -102,12 +118,15 @@ export function mountUpdates(page) {
     }
     for (const s of sources) parts.push(card(s));
     host.replaceChildren(...parts);
+    rendered = true;
   }
 
   function card(s) {
     const head = h("div", { class: "sa-upd-head" }, [
       h("h2", { class: "sa-upd-title", text: String(s.name) }),
-      s.error ? null : h("span", { class: `lg-badge ${s.updates.length ? "lg-badge-warn" : "lg-badge-ok"}`, text: s.updates.length ? `${s.updates.length} waiting` : "Up to date" }),
+      s.error ? null
+        : s.skipped ? h("span", { class: "lg-badge", text: "Not checked" })
+          : h("span", { class: `lg-badge ${s.updates.length ? "lg-badge-warn" : "lg-badge-ok"}`, text: s.updates.length ? `${s.updates.length} waiting` : "Up to date" }),
     ]);
     const body = [head];
     if (s.note) body.push(h("p", { class: "lg-small lg-muted", text: String(s.note) }));

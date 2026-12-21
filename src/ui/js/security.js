@@ -51,7 +51,7 @@ export function mountSecurity(page) {
     }
     let body;
     try {
-      body = await securityApi.checks();
+      body = await securityApi.checks(quiet);
     } catch (err) {
       if (destroyed) return;
       const retry = h("button", { class: "lg-btn", text: "Try again", attrs: { type: "button" } });

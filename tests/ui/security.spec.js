@@ -101,7 +101,7 @@ test("the Updates item: a first look asks for a check and follows it to the end"
   const item = { id: "updates", title: "Updates", how: "", state: "unknown" };
   let checked = false;
   let checks = 0;
-  await page.route("**/api/security", (route) => route.fulfill({ json: {
+  await page.route(/\/api\/security(\?.*)?$/, (route) => route.fulfill({ json: {
     checked_at: 1700000000,
     checks: [checked
       ? { ...item, state: "attention", detail: "3 updates are waiting (1 for security).", how: "See them, and install them, on the Updates page." }

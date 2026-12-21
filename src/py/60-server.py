@@ -51,6 +51,7 @@ FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard",
                  "/api/security": "security", "/ws/terminal": "terminal", "/ws/logs": "logs",
                  "/api/power": "power"}
 WS_PATHS = ("/ws/stats", "/ws/terminal", "/ws/logs")
+AUTO_REFRESH_PATHS = ("/api/processes", "/api/updates", "/api/security")  # ?auto=1: not activity
 TERMINAL_SEND_TIMEOUT_S = 30.0  # a slow phone link may take a while to take a burst of output
 TERMINAL_GRACE_S = 2.0          # SIGHUP, then SIGKILL after this long
 TERMINAL_CUT_S = 1.0            # logout or stop: a terminal socket still open after this is cut
@@ -797,9 +798,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if feature_for(path) == "users" and not self._users_gate(method, path):
             return
-        # Only requests that pass every check count as activity, and not the Processes page's
-        # own refresh (auto=1): an open page must not keep an idle server running.
-        if not (path == "/api/processes" and self._query().get("auto") == "1"):
+        # Only requests that pass every check count as activity, and not a page's own refresh
+        # (auto=1 on these): an open page must not keep an idle server running.
+        if not (path in AUTO_REFRESH_PATHS and self._query().get("auto") == "1"):
             self._activity()
         handler(token)
 

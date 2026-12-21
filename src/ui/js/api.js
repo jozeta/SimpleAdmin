@@ -182,7 +182,8 @@ export const processesApi = {
 };
 
 export const updatesApi = {
-  status: () => request("GET", "/api/updates"),
+  // auto: the page's own look again while a check runs, which the server doesn't count as activity
+  status: (auto = false) => request("GET", auto ? "/api/updates?auto=1" : "/api/updates"),
   check: () => request("POST", "/api/updates/check", {}),
 };
 
@@ -249,7 +250,8 @@ export const logsApi = {
 };
 
 export const securityApi = {
-  checks: () => request("GET", "/api/security"),
+  // auto: the page's own look again while the updates check runs (not activity)
+  checks: (auto = false) => request("GET", auto ? "/api/security?auto=1" : "/api/security"),
 };
 
 export const usersApi = {

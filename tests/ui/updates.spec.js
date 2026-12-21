@@ -19,7 +19,7 @@ const CHECKED = {
 
 async function fake(page, { first, after = CHECKED, checks = [] }) {
   let current = first;
-  await page.route("**/api/updates", (route) => route.fulfill({ json: current }));
+  await page.route(/\/api\/updates(\?.*)?$/, (route) => route.fulfill({ json: current }));
   await page.route("**/api/updates/check", (route) => {
     checks.push(route.request().method());
     current = after;
@@ -47,7 +47,7 @@ test("lists what is waiting per tool, text stays text, 24-hour time", async ({ p
   const apt = page.locator('[data-source="apt"]');
   await expect(apt.getByText("E: Could not open lock file")).toBeVisible();
   await expect(apt.getByText("The package lists weren't refreshed.")).toBeVisible();
-  await expect(page.locator(".sa-upd-summary")).toHaveText(/^3 updates waiting · Checked \d{2}:\d{2}$/);
+  await expect(page.locator(".sa-upd-summary")).toHaveText(/^3 updates waiting · APT packages couldn't be checked · Checked \d{2}:\d{2}$/);
   expect(checks).toEqual([]);  // checked before: no new check
   expect(cspErrors).toEqual([]);
 });
@@ -87,4 +87,53 @@ test("fits a phone", async ({ page, server }) => {
   await expect(page.locator('[data-source="brew"]')).toBeVisible();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(0);
+});
+
+test("no tool could be checked: the summary says so, and a skipped tool isn't up to date", async ({ page, server }) => {
+  await fake(page, { first: { ...CHECKED, sources: [
+    { id: "apt", name: "APT packages", note: null, error: "E: Could not open lock file", updates: [] },
+    { id: "brew", name: "Homebrew", note: "Homebrew refuses to run as root.", error: null, skipped: true, updates: [] },
+  ] } });
+  await openUpdates(page, server);
+  await expect(page.locator(".sa-upd-summary")).toHaveText(/^Couldn't be checked · Checked \d{2}:\d{2}$/);
+  const brew = page.locator('[data-source="brew"]');
+  await expect(brew.getByText("Not checked")).toBeVisible();
+  await expect(brew.getByText("Up to date")).toHaveCount(0);
+});
+
+test("some tools failed: the summary names them", async ({ page, server }) => {
+  await fake(page, { first: CHECKED });
+  await openUpdates(page, server);
+  await expect(page.locator(".sa-upd-summary")).toHaveText(/^3 updates waiting · APT packages couldn't be checked · Checked \d{2}:\d{2}$/);
+});
+
+test("a first check that can't start says so, and Try again asks again", async ({ page, server }) => {
+  let posts = 0;
+  await page.route("**/api/updates", (route) => route.fulfill({ json: { checking: false, checked_at: null, elevated: false, sources: [], restart_needed: false } }));
+  await page.route("**/api/updates/check", (route) => {
+    posts += 1;
+    return posts === 1
+      ? route.fulfill({ status: 500, json: { error: "internal", message: "Something went wrong on the server." } })
+      : route.fulfill({ status: 202, json: CHECKED });
+  });
+  await openUpdates(page, server);
+  await expect(page.getByText("The check couldn't be started")).toBeVisible();
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.locator('[data-source="brew"]')).toBeVisible();
+});
+
+test("looking again while a check runs is marked as the page's own (not activity)", async ({ page, server }) => {
+  const urls = [];
+  let looks = 0;
+  await page.route("**/api/updates*", (route) => {
+    const url = route.request().url();
+    if (url.includes("/check")) return route.fallback();
+    urls.push(url);
+    looks += 1;
+    return route.fulfill({ json: { ...CHECKED, checking: looks < 3 } });
+  });
+  await openUpdates(page, server);
+  await expect.poll(() => urls.length, { timeout: 15_000 }).toBeGreaterThanOrEqual(3);
+  expect(urls[0]).not.toContain("auto=1");
+  for (const url of urls.slice(1)) expect(url).toContain("auto=1");
 });
