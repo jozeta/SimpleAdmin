@@ -202,14 +202,15 @@ test("fits a phone with no sideways scrolling", async ({ page, server }) => {
 test("a search cut short at 20 seconds says how far back it got and can go further", async ({ page, server }) => {
   const calls = await fake(page, (params) => (params.skip !== undefined
     ? answer({ entries: [e({ id: "far", time: T0 - 7200, message: "found further back" })] })
-    : answer({ entries: [], more: true, partial: true, partial_reason: "time", next: { until: T0 - 3600, skip: 0 } })));
+    : answer({ entries: [], more: true, partial: true, partial_reason: "time", reached: T0 - 3600, next: { until: T0, skip: 0, before: 900 } })));
   await openLogs(page, server);
   await page.locator(".sa-log-bar-tools").getByText("UTC").click();
   await expect(page.locator(".sa-log-summary")).toContainText("Searched back to 2026-12-21 08:30:15 in about 20 seconds");
   await page.getByRole("button", { name: "Search further back" }).click();
   await expect(rows(page)).toHaveCount(1);
-  expect(Number(calls[1].until)).toBe(T0 - 3600);
+  expect(Number(calls[1].until)).toBe(T0);
   expect(calls[1].skip).toBe("0");
+  expect(calls[1].before).toBe("900");
 });
 
 test("surrounding entries of surrounding entries stay in the same source", async ({ page, server }) => {
@@ -234,4 +235,11 @@ test("a regular expression marks matches in the first 4 KB only, as the server s
   await page.getByRole("searchbox", { name: "Search the log" }).fill("need\\w+");
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(rows(page).first().locator("mark.sa-log-hit")).toHaveCount(1);
+});
+
+test("a search that couldn't get further back says so", async ({ page, server }) => {
+  await fake(page, () => answer({ entries: [], more: true, partial: true, partial_reason: "time", reached: T0, next: null }));
+  await openLogs(page, server);
+  await expect(page.locator(".sa-log-summary")).toContainText("couldn't get further back in about 20 seconds");
+  await expect(page.getByRole("button", { name: "Search further back" })).toBeHidden();
 });

@@ -417,7 +417,7 @@ Implemented by the Python server (macOS and Linux); the Windows server gets the 
 Event Log (contract tests skip for `ps` until then). Read-only.
 
 `GET /api/logs?source=&last=&since=&until=&levels=&q=&mode=&case=&exclude=&unit=&pid=&user=&limit=&skip=&before=`
-→ `{source, kind, since, until, entries:[{id, time, level, source, pid, user, uid, unit, message,
+→ `{source, kind, since, until, reached, entries:[{id, time, level, source, pid, user, uid, unit, message,
 fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
 
 - `source`: `system` (default) or `simpleadmin`. `kind` says what was read: `journald`
@@ -453,10 +453,12 @@ fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
   for ever. It runs in a separate Python process on batches of 64 entries, which is stopped
   when a batch takes over 1 s an entry or 2 s in all (`400 bad_request`, "took too long"), so no
   pattern can hold up the server. After a stop at 20 s, `next` starts at the newest entry not
-  yet checked, and never repeats the page it came from (when it would, `next` is `null` and
-  `more` false). Syslog files are only roughly in time order, so their pages go by position:
+  yet checked, and never repeats the page it came from: when it would (stuck), `next` is `null`
+  while `partial` and `more` stay true. `reached` is how far back reading got when it stopped
+  early (`null` otherwise). Syslog files are only roughly in time order, so their pages go by position:
   their `next` also has `before`, a byte offset, and the next page reads only the lines that
-  start before it (send it back with `until` and `skip`). A regex batch under way at 20 s finishes first, so a
+  start before it (send it back with `until` and `skip`). A file read is only complete once it
+  has passed a minute before `since`, as its lines can be that far out of order. A regex batch under way at 20 s finishes first, so a
   search can take up to about 24 s. `exclude` is up to 10 terms, one per line, that leave an entry out (substring, any
   case). `unit` (source or unit name, exact, any case), `pid` and `user` (name, or the number
   in `uid`) narrow further. `q`, `unit`, `user` and `exclude` can't hold control characters

@@ -365,7 +365,9 @@ export function mountLogs(page) {
     notes.replaceChildren(...(result ? result.notes : []).map((n) => h("div", { class: "lg-alert lg-alert-warn sa-log-note", attrs: { role: "note" } }, [icon("lock"), h("p", { text: n })])));
     if (!result) return;
     const parts = [entries.length === 1 ? "1 entry" : `${entries.length} entries`, "newest first"];
-    if (result.partial && result.next) parts.push(`Searched back to ${stamp(result.next.until, utc)} in about 20 seconds`);
+    const reached = typeof result.reached === "number" ? result.reached : result.next && result.next.until;
+    if (result.partial && result.next) parts.push(`Searched back to ${stamp(reached, utc)} in about 20 seconds`);
+    else if (result.partial) parts.push("The search couldn't get further back in about 20 seconds: narrow the time range or the search");
     else if (result.partial) parts.push("reading stopped after 20 seconds: narrow the search or the time range to see more");
     else if (result.more) parts.push("older entries match too");
     summary.textContent = parts.join(" · ");

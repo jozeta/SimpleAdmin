@@ -1291,7 +1291,7 @@ class SessionRemainingContractTests(ContractCase):
 
 class LogsTests(ContractCase):
     KEYS = {"source", "kind", "entries", "more", "next", "partial", "partial_reason", "elevated",
-            "notes", "since", "until"}
+            "notes", "since", "until", "reached"}
 
     def test_system_log(self):
         _, client = self.logged_in()

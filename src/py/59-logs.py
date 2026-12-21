@@ -404,7 +404,9 @@ def log_page(entries, q, regex_entry_s=LOG_REGEX_ENTRY_S, deadline=None):
             out.append(e)
     except LogsTimeUp as exc:
         reached, before = exc.reached, exc.before
-        if reached is None or reached > q["since"]:
+        # A file's lines can be up to a minute out of order (_file_entries reads that far).
+        floor = q["since"] - 60 if before is not None else q["since"]
+        if reached is None or reached > floor:
             partial, more = "time", True
     finally:
         if matches is not None:
@@ -417,10 +419,13 @@ def log_page(entries, q, regex_entry_s=LOG_REGEX_ENTRY_S, deadline=None):
     nxt = None
     # A syslog file is only roughly in time order: its pages go by position in the file.
     if partial and before is not None:
-        return _page(out, more, {"until": q["until"], "skip": 0, "before": before}, partial, q)
+        if q["before"] is not None and before >= q["before"]:
+            return _page(out, more, None, partial, q, reached)  # read nothing: no way on
+        return _page(out, more, {"until": q["until"], "skip": 0, "before": before}, partial, q,
+                     reached)
     if more and out and _file_start(out[-1]) is not None:
         return _page(out, more, {"until": q["until"], "skip": 0,
-                                 "before": _file_start(out[-1])}, partial, q)
+                                 "before": _file_start(out[-1])}, partial, q, reached)
     if partial and reached is not None:
         # Go on from where reading stopped: everything newer was checked, matched or not.
         last = min(reached, q["until"])
@@ -434,13 +439,15 @@ def log_page(entries, q, regex_entry_s=LOG_REGEX_ENTRY_S, deadline=None):
             same += q["skip"]
         nxt = {"until": last, "skip": same}
         if nxt == {"until": q["until"], "skip": q["skip"]}:
-            nxt = more = None  # no way on (this same page again): say so, don't loop
-    return _page(out, bool(more), nxt, partial, q)
+            nxt = None  # stuck (this same page again): no next page, but not "no more" either
+    return _page(out, more, nxt, partial, q, reached)
 
 
-def _page(out, more, nxt, partial, q):
-    return {"entries": out, "more": more, "next": nxt, "partial": partial is not None,
-            "partial_reason": partial, "since": q["since"], "until": q["until"]}
+def _page(out, more, nxt, partial, q, reached):
+    """`reached`: how far back reading got when it stopped early, else None."""
+    return {"entries": out, "more": bool(more), "next": nxt, "partial": partial is not None,
+            "partial_reason": partial, "since": q["since"], "until": q["until"],
+            "reached": reached if partial else None}
 
 
 def _cut(text, size=LOG_MAX_MESSAGE):
@@ -731,8 +738,7 @@ class Logs:
         elevated = self._elevated() if callable(self._elevated) else self._elevated
         notes = [] if elevated else [LOG_NOT_ELEVATED_TEXT]
         if kind is None:
-            page = {"entries": [], "more": False, "next": None, "partial": False,
-                    "partial_reason": None}
+            page = _page([], False, None, None, q, None)
             notes.append(LOG_NONE_TEXT)
         else:
             # Every search ends by its deadline, so waiting here is bounded; only a few wait.

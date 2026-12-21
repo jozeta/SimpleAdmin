@@ -412,6 +412,49 @@ class FilePagingTests(unittest.TestCase):
             self.assertEqual(self.pages(logs, raw, now), [f"line {i}" for i in range(39, -1, -1)])
 
 
+class PagingEdgeTests(unittest.TestCase):
+    def test_a_file_page_that_read_nothing_offers_no_same_page(self):
+        q = query(since=0, before=500)
+        page = sa.log_page(iter([entry(NOW - 1) | {"id": "f:499"}]), q, deadline=-1)
+        self.assertTrue(page["partial"])
+        self.assertIsNone(page["next"])
+
+    def test_a_file_time_up_just_before_the_range_is_partial(self):
+        # file lines can be a minute out of order: one 30 s older than since isn't the end
+        q = query(since=NOW - 100, levels="error")
+        entries = [entry(NOW - 50) | {"id": "f:900"}, entry(NOW - 130) | {"id": "f:800"}]
+        ticks = iter([0])
+        saved = sa.time.monotonic
+        sa.time.monotonic = lambda: next(ticks, 100)
+        try:
+            page = sa.log_page(iter(entries), q, deadline=50)
+        finally:
+            sa.time.monotonic = saved
+        self.assertTrue(page["partial"])
+        self.assertEqual(page["next"]["before"], 801)
+
+    def test_reached_says_how_far_back_reading_got(self):
+        q = query(since=0)
+        entries = [entry(NOW - 1) | {"id": "f:900"}, entry(NOW - 9) | {"id": "f:800"}]
+        ticks = iter([0])
+        saved = sa.time.monotonic
+        sa.time.monotonic = lambda: next(ticks, 100)
+        try:
+            page = sa.log_page(iter(entries), q, deadline=50)
+        finally:
+            sa.time.monotonic = saved
+        self.assertEqual(page["reached"], NOW - 9)
+        self.assertEqual(sa.log_page(iter([]), q)["reached"], None)  # read it all
+
+    def test_stuck_is_not_the_end(self):
+        # ordered log, deadline on an entry newer than until: partial, no next, but more
+        q = query(since=0, until=NOW)
+        page = sa.log_page(iter([entry(NOW + 1)]), q, deadline=-1)
+        self.assertTrue(page["partial"])
+        self.assertIsNone(page["next"])
+        self.assertTrue(page["more"])  # stuck, not "no more entries"
+
+
 class RecordTests(unittest.TestCase):
     def test_keeps_the_newest_and_searches_them(self):
         rec = sa.ActivityRecord(keep=3, now=lambda: NOW)
@@ -559,7 +602,11 @@ class ReviewFixTests(unittest.TestCase):
         finally:
             sa._nested_repeat = saved
         entries = [entry(NOW - i, "x" * 21) for i in range(30)]
-        page = sa.log_page(iter(entries), q, regex_entry_s=1.0)
+        cap, sa._REGEX_BATCH_MAX_S = sa._REGEX_BATCH_MAX_S, 30.0  # only the per-entry rule here
+        try:
+            page = sa.log_page(iter(entries), q, regex_entry_s=1.0)
+        finally:
+            sa._REGEX_BATCH_MAX_S = cap
         self.assertEqual(page["entries"], [])
 
     def test_a_time_up_with_a_batch_waiting_still_matches_it(self):
@@ -600,7 +647,7 @@ class ReviewFixTests(unittest.TestCase):
             sa.time.monotonic = saved
         # time order broken (files page by position instead): no next page, rather than this one
         self.assertIsNone(page["next"])
-        self.assertFalse(page["more"])
+        self.assertTrue(page["more"])  # stuck, not the end
 
     def test_no_next_page_when_nothing_could_be_checked(self):
         q = query(since=0, q="needle", until=NOW)
