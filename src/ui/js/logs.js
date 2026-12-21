@@ -446,6 +446,13 @@ export function mountLogs(page, { params } = {}) {
   }
 
   function submit() {
+    if (sourceSel.value === "file" && !filesLoaded) {
+      // The list couldn't be read before: Search reads it again (then a file is chosen from it).
+      loadFiles().then((ok) => {
+        if (!destroyed && ok) toast("Choose a file in /var/log.", { type: "ok" });
+      });
+      return;
+    }
     const { q, problem } = fromControls();
     if (problem) {
       toast(problem, { type: "bad" });

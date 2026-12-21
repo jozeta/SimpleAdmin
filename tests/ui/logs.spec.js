@@ -596,6 +596,11 @@ test.describe("the search in the page address", () => {
     await page.goto(`${server.base_url}/#/logs?source=file&file=syslog`);
     await expect(page.getByText("The list of files in /var/log couldn't be read")).toBeVisible();
     await expect(page.getByText("isn't in /var/log any more")).toHaveCount(0);
+    // Search reads the list again
+    await page.unroute("**/api/logs/files");
+    await page.route("**/api/logs/files", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ root: "/var/log", files: [{ path: "syslog", size: 10, mtime: T0, gz: false }] }) }));
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect(page.getByLabel("File in /var/log").locator("option[value=syslog]")).toHaveCount(1);
     await page.goto(`${server.base_url}/#/logs?since=1766311234&until=1766300000`);
     await expect(page.getByText("From must be before To.")).toBeVisible();
     expect(calls.length).toBe(0);
