@@ -1,0 +1,579 @@
+# ---- logs -----------------------------------------------------------------------------------
+# The Logs section (docs/superpowers/specs/2026-12-21-logs-design.md): the system log (journald,
+# the macOS unified log, or /var/log/syslog / messages) and SimpleAdmin's own record, searched
+# newest first. Tools run as argument lists with a deadline; text from the request reaches a tool
+# only as a quoted predicate literal (macOS) or a number (PIDs), never through a shell.
+# Uses _TOOL_ENV and _int_or_none from 58-services.py.
+import calendar
+import collections
+import json
+import math
+import os
+import pwd
+import re
+import select
+import subprocess
+import sys
+import threading
+import time
+
+LOG_LEVELS = ("critical", "error", "warning", "info", "debug")
+LOG_DEFAULT_LEVELS = ("critical", "error", "warning")
+LOG_DEFAULT_RANGE_S = 15 * 60
+LOG_READ_LIMIT_S = 20.0
+LOG_MAX_LIMIT = 2000
+LOG_DEFAULT_LIMIT = 500
+LOG_MAX_MESSAGE = 16 * 1024
+LOG_MAX_FIELDS = 40
+LOG_MAX_FIELD_VALUE = 2000
+LOG_MAX_QUERY = 300
+LOG_MAX_EXCLUDE = 10
+LOG_RECORD_KEEP = 5000
+LOG_SYSLOG_FILES = ("/var/log/syslog", "/var/log/messages")
+LOG_NOT_ELEVATED_TEXT = ("Run SimpleAdmin as administrator / root to see every log entry: some "
+                         "are hidden, or shown as <private>, without it.")
+LOG_NONE_TEXT = "No system log was found here (no journald, /var/log/syslog or /var/log/messages)."
+
+_JOURNAL_LEVELS = ("critical", "critical", "critical", "error", "warning", "info", "info", "debug")
+_UNIFIED_LEVELS = {"fault": "critical", "error": "error", "default": "info", "info": "info",
+                   "debug": "debug"}
+_LEVEL_TO_PRIORITY = {"critical": 2, "error": 3, "warning": 4, "info": 6, "debug": 7}
+_UNIFIED_FIELDS = ("subsystem", "category", "processImagePath", "senderImagePath", "userID",
+                   "threadID", "activityIdentifier", "bootUUID", "formatString", "eventType",
+                   "traceID")
+_WINDOW_FIRST_S = 60
+_WINDOW_MAX_S = 3600
+_SYSLOG_BSD = re.compile(r"^([A-Z][a-z]{2}) +(\d{1,2}) (\d\d):(\d\d):(\d\d) (\S+) (.*)$")
+_SYSLOG_ISO = re.compile(r"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.\d+)?"
+                         r"(Z|[+-]\d\d:?\d\d)? (\S+) (.*)$")
+_SYSLOG_TAG = re.compile(r"^([^\s:\[]{1,64})(?:\[(\d+)\])?: ?(.*)$", re.S)
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+class LogsError(Exception):
+    def __init__(self, status, code, message):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+
+
+class LogsTimeUp(Exception):
+    """Reading ran into LOG_READ_LIMIT_S."""
+
+
+def _log_bad(message):
+    return LogsError(400, "bad_request", message)
+
+
+def _log_number(raw, name, integer=False):
+    try:
+        value = int(raw) if integer else float(raw)
+    except ValueError:
+        raise _log_bad("%s must be a number." % name) from None
+    if not math.isfinite(value):
+        raise _log_bad("%s must be a number." % name)
+    return value
+
+
+def parse_log_query(raw, now=None):
+    """The /api/logs query string ({name: text}) as checked values; raises LogsError (400)."""
+    now = time.time() if now is None else now
+    out = {}
+    out["source"] = raw.get("source") or "system"
+    if out["source"] not in ("system", "simpleadmin"):
+        raise _log_bad("source must be system or simpleadmin.")
+    until = raw.get("until", "")
+    out["until"] = float(now) if until == "" else _log_number(until, "until")
+    since = raw.get("since", "")
+    out["since"] = out["until"] - LOG_DEFAULT_RANGE_S if since == "" else _log_number(since,
+                                                                                      "since")
+    if out["since"] > out["until"]:
+        raise _log_bad("since must be before until.")
+    levels = raw.get("levels")
+    names = LOG_DEFAULT_LEVELS if levels is None else [x.strip() for x in levels.split(",")]
+    if not names or not all(n in LOG_LEVELS for n in names):
+        raise _log_bad("levels must name one or more of %s." % ", ".join(LOG_LEVELS))
+    out["levels"] = set(names)
+    out["q"] = raw.get("q", "")
+    if len(out["q"]) > LOG_MAX_QUERY:
+        raise _log_bad("The search can be at most %d characters." % LOG_MAX_QUERY)
+    out["mode"] = raw.get("mode") or "text"
+    if out["mode"] not in ("text", "word", "regex"):
+        raise _log_bad("mode must be text, word or regex.")
+    case = raw.get("case", "")
+    if case not in ("", "0", "1"):
+        raise _log_bad("case must be 0 or 1.")
+    out["case"] = case == "1"
+    terms = [t.strip() for t in raw.get("exclude", "").split("\n")]
+    out["exclude"] = [t for t in terms if t]
+    if len(out["exclude"]) > LOG_MAX_EXCLUDE or any(len(t) > 100 for t in out["exclude"]):
+        raise _log_bad("Exclude at most %d terms of up to 100 characters." % LOG_MAX_EXCLUDE)
+    out["unit"] = raw.get("unit", "").strip()
+    if len(out["unit"]) > 200:
+        raise _log_bad("The source name can be at most 200 characters.")
+    out["user"] = raw.get("user", "").strip()
+    if len(out["user"]) > 64:
+        raise _log_bad("The user can be at most 64 characters.")
+    pid = raw.get("pid", "")
+    out["pid"] = None if pid == "" else _log_number(pid, "pid", integer=True)
+    if out["pid"] is not None and out["pid"] < 1:
+        raise _log_bad("pid must be a positive whole number.")
+    limit = raw.get("limit", "")
+    out["limit"] = LOG_DEFAULT_LIMIT if limit == "" else _log_number(limit, "limit", integer=True)
+    if not 1 <= out["limit"] <= LOG_MAX_LIMIT:
+        raise _log_bad("limit must be from 1 to %d." % LOG_MAX_LIMIT)
+    skip = raw.get("skip", "")
+    out["skip"] = 0 if skip == "" else _log_number(skip, "skip", integer=True)
+    if not 0 <= out["skip"] <= 1_000_000:
+        raise _log_bad("skip must be 0 or more.")
+    out["pattern"] = _log_pattern(out)
+    return out
+
+
+def _log_pattern(q):
+    if not q["q"]:
+        return None
+    if q["mode"] == "text":
+        return None  # plain substring: no regular expression needed
+    flags = 0 if q["case"] else re.IGNORECASE
+    text = q["q"] if q["mode"] == "regex" else r"\b%s\b" % re.escape(q["q"])
+    try:
+        return re.compile(text, flags)
+    except re.error as exc:
+        raise _log_bad("The regular expression doesn't work: %s." % exc) from None
+
+
+def log_matcher(q):
+    """entry -> True when it passes every filter of the query q."""
+    levels, since, until = q["levels"], q["since"], q["until"]
+    pattern = q["pattern"]
+    needle = q["q"] if q["case"] else q["q"].casefold()
+    excludes = [t.casefold() for t in q["exclude"]]
+    unit = q["unit"].casefold()
+    user, pid = q["user"], q["pid"]
+
+    def found(text):
+        if pattern is not None:
+            return pattern.search(text) is not None
+        return needle in (text if q["case"] else text.casefold())
+
+    def match(e):
+        if e["level"] not in levels or not since <= e["time"] <= until:
+            return False
+        if pid is not None and e.get("pid") != pid:
+            return False
+        if unit and unit not in ((e.get("source") or "").casefold(),
+                                 (e.get("unit") or "").casefold()):
+            return False
+        if user and user != (e.get("user") or ""):
+            return False
+        message = e["message"]
+        if q["q"] and not (found(message) or found(e.get("source") or "")):
+            return False
+        if excludes:
+            folded = message.casefold()
+            if any(t in folded for t in excludes):
+                return False
+        return True
+    return match
+
+
+def log_page(entries, q):
+    """The first q['limit'] matches of `entries` (newest first), after skipping q['skip'] matches
+    stamped exactly q['until']; with `more` and the `next` page's {until, skip}."""
+    match = log_matcher(q)
+    limit, skip = q["limit"], q["skip"]
+    out, more, partial = [], False, None
+    try:
+        for e in entries:
+            if not match(e):
+                continue
+            if skip and e["time"] == q["until"]:
+                skip -= 1
+                continue
+            if len(out) == limit:
+                more = True
+                break
+            out.append(e)
+    except LogsTimeUp:
+        partial, more = "time", True
+    finally:
+        close = getattr(entries, "close", None)
+        if close:
+            close()
+    nxt = None
+    if more and out:
+        last = out[-1]["time"]
+        same = sum(1 for e in out if e["time"] == last)
+        if last == q["until"]:
+            same += q["skip"]
+        nxt = {"until": last, "skip": same}
+    return {"entries": out, "more": more, "next": nxt, "partial": partial is not None,
+            "partial_reason": partial}
+
+
+def _cut(text, size=LOG_MAX_MESSAGE):
+    return text if len(text) <= size else text[:size] + " [cut]"
+
+
+def _user_name(uid, users):
+    if uid is None:
+        return None
+    if uid not in users:
+        try:
+            users[uid] = pwd.getpwuid(uid).pw_name
+        except (KeyError, OverflowError):
+            users[uid] = None
+    return users[uid] or str(uid)
+
+
+def _journal_text(value):
+    if isinstance(value, list):  # journald sends non-UTF-8 text as a list of bytes
+        try:
+            return bytes(v & 0xFF for v in value if isinstance(v, int)).decode("utf-8", "replace")
+        except (TypeError, ValueError):
+            return ""
+    return value if isinstance(value, str) else ""
+
+
+def journald_entry(obj, users):
+    """One `journalctl -o json` object as a log entry."""
+    priority = _int_or_none(obj.get("PRIORITY"))
+    level = _JOURNAL_LEVELS[priority] if priority is not None and 0 <= priority <= 7 else "info"
+    stamp = _int_or_none(obj.get("__REALTIME_TIMESTAMP")) or 0
+    fields = {}
+    for key, value in obj.items():
+        if key == "MESSAGE" or key.startswith("__") or len(fields) >= LOG_MAX_FIELDS:
+            continue
+        text = _journal_text(value)
+        if text:
+            fields[key] = _cut(text, LOG_MAX_FIELD_VALUE)
+    return {"id": _journal_text(obj.get("__CURSOR")) or str(stamp),
+            "time": stamp / 1e6,
+            "level": level,
+            "source": _journal_text(obj.get("SYSLOG_IDENTIFIER")) or _journal_text(obj.get("_COMM"))
+            or "",
+            "pid": _int_or_none(obj.get("_PID") or obj.get("SYSLOG_PID")),
+            "user": _user_name(_int_or_none(obj.get("_UID")), users),
+            "unit": _journal_text(obj.get("_SYSTEMD_UNIT")) or None,
+            "message": _cut(_journal_text(obj.get("MESSAGE"))),
+            "fields": fields}
+
+
+def journalctl_argv(q):
+    lowest = max(_LEVEL_TO_PRIORITY[n] for n in q["levels"])
+    argv = ["journalctl", "-o", "json", "-r", "--no-pager",
+            "--since=@%d" % math.floor(q["since"]), "--until=@%d" % math.ceil(q["until"])]
+    if q["pid"] is not None:
+        argv.append("_PID=%d" % q["pid"])
+    return argv + ["-p", "0..%d" % lowest]
+
+
+def _unified_time(stamp):
+    # "2026-12-21 10:42:11.794303+0100"
+    try:
+        base = time.strptime(stamp[:19], "%Y-%m-%d %H:%M:%S")
+        rest = stamp[19:]
+        frac = 0.0
+        if rest.startswith("."):
+            digits = re.match(r"\.(\d+)", rest).group(1)
+            frac = int(digits) / (10 ** len(digits))
+            rest = rest[1 + len(digits):]
+        sign = -1 if rest[:1] == "-" else 1
+        offset = sign * (int(rest[1:3]) * 3600 + int(rest[3:5]) * 60) if rest else None
+    except (ValueError, AttributeError):
+        return 0.0
+    if offset is None:
+        return time.mktime(base) + frac
+    return calendar.timegm(base) - offset + frac
+
+
+def unified_entry(obj, users):
+    """One `log show --style ndjson` object as a log entry."""
+    path = obj.get("processImagePath") or ""
+    fields = {}
+    for key in _UNIFIED_FIELDS:
+        value = obj.get(key)
+        if value not in (None, ""):
+            fields[key] = _cut(str(value), LOG_MAX_FIELD_VALUE)
+    message = obj.get("eventMessage")
+    return {"id": "%s:%s" % (obj.get("machTimestamp", ""), obj.get("processID", "")),
+            "time": _unified_time(str(obj.get("timestamp", ""))),
+            "level": _UNIFIED_LEVELS.get(str(obj.get("messageType", "")).lower(), "info"),
+            "source": os.path.basename(path) if isinstance(path, str) else "",
+            "pid": _int_or_none(obj.get("processID")),
+            "user": _user_name(_int_or_none(obj.get("userID")), users),
+            "unit": obj.get("subsystem") or None,
+            "message": _cut(message if isinstance(message, str) else ""),
+            "fields": fields}
+
+
+def _predicate_text(text):
+    return '"%s"' % text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def unified_types(q):
+    """The macOS message types for the query's levels (macOS has no warning level)."""
+    return {t for t, level in _UNIFIED_LEVELS.items() if level in q["levels"]}
+
+
+def unified_predicate(q):
+    """The `log show --predicate` for the query's levels, text (text mode) and PID; "" for none."""
+    parts = []
+    types = unified_types(q)
+    if types != set(_UNIFIED_LEVELS):
+        parts.append("(%s)" % " OR ".join("messageType == %s" % t for t in sorted(types)))
+    if q["q"] and q["mode"] == "text":
+        lit = _predicate_text(q["q"])
+        parts.append("(eventMessage CONTAINS[c] %s OR process CONTAINS[c] %s OR subsystem "
+                     "CONTAINS[c] %s)" % (lit, lit, lit))
+    if q["pid"] is not None:
+        parts.append("processID == %d" % q["pid"])
+    return " AND ".join(parts)
+
+
+def unified_argv(q, start, end):
+    argv = ["/usr/bin/log", "show", "--style", "ndjson", "--no-pager", "--start", "@%d" % start,
+            "--end", "@%d" % end]
+    if "info" in q["levels"]:
+        argv.append("--info")
+    if "debug" in q["levels"]:
+        argv.append("--debug")
+    predicate = unified_predicate(q)
+    if predicate:
+        argv += ["--predicate", predicate]
+    return argv
+
+
+def syslog_entry(line, offset, now):
+    """One /var/log/syslog or messages line as a log entry, or None when it doesn't parse."""
+    m = _SYSLOG_ISO.match(line)
+    if m:
+        y, mo, d, hh, mm, ss, frac, zone, host, rest = m.groups()
+        parts = (int(y), int(mo), int(d), int(hh), int(mm), int(ss))
+        if zone in (None, ""):
+            t = time.mktime(parts + (0, 0, -1))
+        else:
+            off = 0
+            if zone != "Z":
+                z = zone.replace(":", "")
+                off = (1 if z[0] == "+" else -1) * (int(z[1:3]) * 3600 + int(z[3:5]) * 60)
+            t = calendar.timegm(parts + (0, 0, 0)) - off
+        t += float(frac) if frac else 0.0
+    else:
+        m = _SYSLOG_BSD.match(line)
+        if not m or m.group(1) not in _MONTHS:
+            return None
+        mon, d, hh, mm, ss, host, rest = m.groups()
+        year = time.localtime(now).tm_year
+        fields = (year, _MONTHS.index(mon) + 1, int(d), int(hh), int(mm), int(ss), 0, 0, -1)
+        t = time.mktime(fields)
+        if t > now + 86400:  # December lines read in January
+            t = time.mktime((year - 1,) + fields[1:])
+    tag = _SYSLOG_TAG.match(rest)
+    source, pid, message = (tag.group(1), _int_or_none(tag.group(2)), tag.group(3)) if tag \
+        else ("", None, rest)
+    return {"id": "f:%d" % offset, "time": t, "level": "info", "source": source, "pid": pid,
+            "user": None, "unit": None, "message": _cut(message), "fields": {"host": host}}
+
+
+def _lines_backwards(path, block=65536):
+    """(offset, line) from the end of a text file to its start."""
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        pos = f.tell()
+        tail = b""
+        while pos > 0:
+            step = min(block, pos)
+            pos -= step
+            f.seek(pos)
+            chunk = f.read(step) + tail
+            lines = chunk.split(b"\n")
+            tail = lines[0]
+            at = pos + len(tail) + 1
+            starts = []
+            for part in lines[1:]:
+                starts.append((at, part))
+                at += len(part) + 1
+            for start, part in reversed(starts):
+                if part:
+                    yield start, part.decode("utf-8", "replace")
+        if tail:
+            yield 0, tail.decode("utf-8", "replace")
+
+
+def run_lines(argv, deadline):
+    """The lines a tool prints, read as they come; LogsTimeUp at the deadline. Closing the
+    generator (enough found) ends the tool."""
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, env=_TOOL_ENV, close_fds=True)
+    buf = b""
+    try:
+        fd = proc.stdout.fileno()
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise LogsTimeUp()
+            ready, _, _ = select.select([fd], [], [], min(left, 1.0))
+            if not ready:
+                continue
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            buf += chunk
+            *lines, buf = buf.split(b"\n")
+            for line in lines:
+                yield line.decode("utf-8", "replace")
+        if buf:
+            yield buf.decode("utf-8", "replace")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.stdout.close()
+        proc.wait()
+
+
+class Logs:
+    """The system log, searched newest first (docs/api.md "Logs")."""
+
+    def __init__(self, platform=None, elevated=False, lines=run_lines, has_journald=None,
+                 files=LOG_SYSLOG_FILES, clock=time.monotonic):
+        self._platform = platform or sys.platform
+        self._elevated = elevated
+        self._lines = lines
+        self._files = files
+        self._clock = clock
+        if has_journald is None:
+            has_journald = (self._platform.startswith("linux")
+                            and os.path.isdir("/run/systemd/journal"))
+        self._journald = has_journald
+        self._users = {}
+
+    def _kind(self):
+        if self._platform == "darwin":
+            return "unified", None
+        if self._journald:
+            return "journald", None
+        for path in self._files:
+            if os.path.isfile(path):
+                return "file", path
+        return None, None
+
+    def search(self, q):
+        kind, path = self._kind()
+        elevated = self._elevated() if callable(self._elevated) else self._elevated
+        notes = [] if elevated else [LOG_NOT_ELEVATED_TEXT]
+        if kind is None:
+            page = {"entries": [], "more": False, "next": None, "partial": False,
+                    "partial_reason": None}
+            notes.append(LOG_NONE_TEXT)
+        else:
+            deadline = self._clock() + LOG_READ_LIMIT_S
+            source = {"journald": self._journald_entries, "unified": self._unified_entries,
+                      "file": self._file_entries}[kind]
+            page = log_page(source(q, deadline, path), q)
+        page.update(source="system", kind=kind, elevated=bool(elevated), notes=notes)
+        return page
+
+    def _journald_entries(self, q, deadline, _path):
+        lines = self._lines(journalctl_argv(q), deadline)
+        try:
+            for line in lines:
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict):
+                    yield journald_entry(obj, self._users)
+        finally:
+            close = getattr(lines, "close", None)
+            if close:
+                close()
+
+    def _unified_entries(self, q, deadline, _path):
+        end = math.ceil(q["until"])
+        floor = math.floor(q["since"])
+        if not unified_types(q):
+            return  # only "warning" asked for, which macOS doesn't have
+        span = _WINDOW_FIRST_S
+        upper = None  # entries at or after this time came in the previous window
+        while end >= floor:
+            start = max(floor, end - span)
+            found = []
+            for line in self._lines(unified_argv(q, start, end), deadline):
+                if not line.startswith("{"):
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(obj, dict) or obj.get("eventType", "logEvent") != "logEvent":
+                    continue
+                e = unified_entry(obj, self._users)
+                if upper is not None and e["time"] >= upper:
+                    continue
+                found.append(e)
+            found.sort(key=lambda e: e["time"], reverse=True)  # stable: same-time order kept
+            yield from found
+            if self._clock() > deadline:
+                raise LogsTimeUp()
+            if not found and span < _WINDOW_MAX_S:
+                span = min(span * 2, _WINDOW_MAX_S)
+            upper = start
+            end = start
+            if start == floor:
+                break
+
+    def _file_entries(self, q, deadline, path):
+        now = time.time()
+        for offset, line in _lines_backwards(path):
+            if self._clock() > deadline:
+                raise LogsTimeUp()
+            e = syslog_entry(line, offset, now)
+            if e is None:
+                continue
+            if e["time"] < q["since"] - 60:  # files are in order, give or take a little
+                return
+            yield e
+
+
+def record_level(line):
+    """The level of one of SimpleAdmin's own console lines."""
+    if line.startswith("Error"):
+        return "error"
+    if line.startswith("Warning") or line.startswith("Refused") or line.startswith("Login failed") \
+            or line.startswith("Login refused"):
+        return "warning"
+    if "couldn't" in line or "failed" in line.split(" (from ")[0].lower():
+        return "error"
+    return "info"
+
+
+class ActivityRecord:
+    """SimpleAdmin's own console lines since it started, the newest `keep` in memory."""
+
+    def __init__(self, keep=LOG_RECORD_KEEP, now=time.time):
+        self._lines = collections.deque(maxlen=keep)
+        self._now = now
+        self._seq = 0
+        self._lock = threading.Lock()
+
+    def add(self, line):
+        with self._lock:
+            self._seq += 1
+            self._lines.append({"id": "s:%d" % self._seq, "time": self._now(),
+                                "level": record_level(line), "source": "simpleadmin",
+                                "pid": os.getpid(), "user": None, "unit": None,
+                                "message": _cut(line), "fields": {}})
+
+    def search(self, q):
+        with self._lock:
+            snapshot = list(self._lines)
+        snapshot.reverse()
+        page = log_page(iter(snapshot), q)
+        page.update(source="simpleadmin", kind="simpleadmin", elevated=True, notes=[])
+        return page
+
+
+activity_record = ActivityRecord()

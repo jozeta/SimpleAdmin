@@ -74,12 +74,18 @@ def set_log_file(path):
         _log_file = path
 
 
+def _joined(folder, name):
+    """A folder and a name as one path, for log lines."""
+    return (folder.rstrip("/") + "/" + name) if folder else name
+
+
 def say(line):
     """One console line, and the same line with the date and time in LOG_FILE if set; safe from
     any thread. A log file that can't be written is reported once and then left alone."""
     global _log_file
     with _print_lock:
         print(line, flush=True)
+        activity_record.add(line)  # the Logs section's "SimpleAdmin" source
         if _log_file is None:
             return
         # Written under the lock, so a slow disk holds up other log lines for that moment. Never
@@ -137,6 +143,8 @@ def feature_for(path):
         return "processes"
     if path == "/api/services" or path.startswith("/api/services/"):
         return "services"
+    if path == "/api/logs":
+        return "logs"
     return FEATURE_PATHS.get(path)
 
 
@@ -683,6 +691,7 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", "/api/services"): self._api_services,
             ("GET", "/api/services/info"): self._api_services_info,
             ("POST", "/api/services/action"): self._api_services_action,
+            ("GET", "/api/logs"): self._api_logs,
             ("POST", "/api/keepalive"): self._api_keepalive,
             ("POST", "/api/stop"): self._api_stop,
             ("GET", "/ws/stats"): self._ws_stats,
@@ -765,21 +774,25 @@ class Handler(BaseHTTPRequestHandler):
         wait = self.server.limiter.attempt(ip)
         if wait > 0:
             retry = max(1, int(math.ceil(wait)))
+            say("Login refused: too many attempts (from %s)" % _printable(self._client_ip()))
             self._json(429, {"error": "too_many_attempts", "retry_after": retry,
                              "message": "Too many attempts. Try again in %d seconds." % retry},
                        headers=[("Retry-After", str(retry))])
             return
         if not passwords_match(password, self.server.settings.password):
+            say("Login failed: wrong password (from %s)" % _printable(self._client_ip()))
             self._error(401, "wrong_password", "Wrong password.")
             return
         self.server.limiter.succeeded(ip)
         self.server.idle.touch()
         token = self.server.sessions.create()
+        say("Logged in (from %s)" % _printable(self._client_ip()))
         self._json(200, {"ok": True}, headers=[self._cookie(token)])
 
     def _api_logout(self, token):
         self.server.sessions.drop(token)
         self.server.cut_terminals(token)
+        say("Logged out (from %s)" % _printable(self._client_ip()))
         self._respond(204, headers=[self._cookie("", max_age=0)])
 
     def _api_system(self, token):
@@ -888,28 +901,54 @@ class Handler(BaseHTTPRequestHandler):
         result = self._files_call(self.server.files.write_text, body["path"], body["text"],
                                   body.get("expect"))
         if result is not _FAILED:
+            self._file_said("Saved %s", body["path"])
             self._json(200, result)
 
     def _api_files_mkdir(self, token):
         body = self._body_fields("path", "name")
         if self._files_call(self.server.files.mkdir, body["path"], body["name"]) is not _FAILED:
+            self._file_said("Created folder %s", _joined(body["path"], body["name"]))
             self._respond(201)
 
     def _api_files_rename(self, token):
         body = self._body_fields("path", "name")
         if self._files_call(self.server.files.rename, body["path"], body["name"]) is not _FAILED:
+            self._file_said("Renamed %s to %s", body["path"], body["name"])
             self._respond(204)
 
     def _api_files_delete(self, token):
         body = self._body_fields("path")
         if self._files_call(self.server.files.delete, body["path"]) is not _FAILED:
+            self._file_said("Deleted %s", body["path"])
             self._respond(204)
 
     def _api_files_new(self, token):
         body = self._body_fields("path", "name")
         if self._files_call(self.server.files.new_file, body["path"], body["name"]) \
                 is not _FAILED:
+            self._file_said("Created file %s", _joined(body["path"], body["name"]))
             self._respond(201)
+
+    def _file_said(self, text, *paths):
+        """One line in the console and SimpleAdmin's record for a change in Files."""
+        say((text % tuple(_printable(p, 200) for p in paths))
+            + " (from %s)" % _printable(self._client_ip()))
+
+    def _api_logs(self, token):
+        try:
+            q = parse_log_query(self._query())
+            if q["source"] == "simpleadmin":
+                result = activity_record.search(q)
+            else:
+                result = self.server.logs.search(q)
+        except LogsError as exc:
+            self._error(exc.status, exc.code, exc.message)
+            return
+        except OSError as exc:
+            self._error(502, "failed", "The log couldn't be read: %s." % (
+                _printable(exc.strerror or exc, 200)))
+            return
+        self._json(200, result)
 
     def _process_call(self, fn, *args):
         try:
@@ -993,6 +1032,7 @@ class Handler(BaseHTTPRequestHandler):
     def _api_files_move(self, token):
         src, to, name = self._move_or_copy_fields()
         if self._files_call(self.server.files.move, src, to, name) is not _FAILED:
+            self._file_said("Moved %s to %s", src, _joined(to, name) if name else to)
             self._respond(204)
 
     def _api_files_copy(self, token):
@@ -1000,6 +1040,7 @@ class Handler(BaseHTTPRequestHandler):
         # each file copied counts as activity, so a long copy isn't cut off by the idle timeout
         if self._files_call(self.server.files.copy, src, to, name,
                             self._activity) is not _FAILED:
+            self._file_said("Copied %s to %s", src, _joined(to, name) if name else to)
             self._respond(201)
 
     def _api_files_info(self, token):
@@ -1041,6 +1082,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True  # the body may be partly unread
             return
         self._body_read = True
+        self._file_said("Uploaded %s", _joined(query.get("path", ""), query.get("name", "")))
         self._respond(201)
 
     def _api_users(self, token):
@@ -1364,6 +1406,7 @@ class Server(ThreadingHTTPServer):
         self.files = FileArea(settings.file_root)
         self.processes = Processes(elevated=self.is_elevated)
         self.services = Services(elevated=self.is_elevated)
+        self.logs = Logs(elevated=self.is_elevated)
         self.address_family = socket.AF_INET6 if ":" in settings.bind else socket.AF_INET
         super().__init__((settings.bind, settings.port), Handler)
 

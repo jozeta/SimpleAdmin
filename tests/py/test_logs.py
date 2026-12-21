@@ -1,0 +1,356 @@
+"""Logs: query checks, matching, the three system sources and SimpleAdmin's record (tools faked)."""
+import calendar
+import json
+import os
+import tempfile
+import time
+import unittest
+
+from tests.helpers import load_built_python
+
+sa = load_built_python()
+
+NOW = 1_766_300_000.0
+
+
+def query(**kw):
+    raw = {k: str(v) for k, v in kw.items()}
+    return sa.parse_log_query(raw, now=NOW)
+
+
+def entry(t, message="hello", level="error", source="sshd", pid=10, user=None, unit=None):
+    return {"id": f"x{t!r}", "time": t, "level": level, "source": source, "pid": pid,
+            "user": user, "unit": unit, "message": message, "fields": {}}
+
+
+class QueryTests(unittest.TestCase):
+    def test_defaults(self):
+        q = query()
+        self.assertEqual(q["source"], "system")
+        self.assertEqual(q["until"], NOW)
+        self.assertEqual(q["since"], NOW - 900)
+        self.assertEqual(q["levels"], {"critical", "error", "warning"})
+        self.assertEqual((q["mode"], q["case"], q["limit"], q["skip"]), ("text", False, 500, 0))
+        self.assertEqual(q["exclude"], [])
+
+    def test_values(self):
+        q = query(source="simpleadmin", since=100, until=200.5, levels="debug,info", q="Fail",
+                  mode="word", case="1", exclude="cron\n\n  noise  ", unit="sshd.service",
+                  pid=42, user="root", limit=2000, skip=3)
+        self.assertEqual((q["since"], q["until"]), (100.0, 200.5))
+        self.assertEqual(q["levels"], {"debug", "info"})
+        self.assertEqual(q["exclude"], ["cron", "noise"])
+        self.assertEqual((q["pid"], q["user"], q["unit"], q["case"]),
+                         (42, "root", "sshd.service", True))
+
+    def test_refused(self):
+        bad = [dict(source="kernel"), dict(levels=""), dict(levels="error,loud"),
+               dict(mode="glob"), dict(q="x" * 301), dict(mode="regex", q="(unclosed"),
+               dict(since=10, until=5), dict(since="nan"), dict(until="inf"), dict(since="x"),
+               dict(limit=0), dict(limit=2001), dict(skip=-1), dict(pid=0), dict(pid="1.5"),
+               dict(exclude="\n".join(f"t{i}" for i in range(11))), dict(case="yes"),
+               dict(unit="u" * 201), dict(user="u" * 65)]
+        for kw in bad:
+            with self.assertRaises(sa.LogsError, msg=kw) as cm:
+                query(**kw)
+            self.assertEqual(cm.exception.status, 400)
+
+    def test_bad_regex_says_why(self):
+        with self.assertRaises(sa.LogsError) as cm:
+            query(mode="regex", q="a(b")
+        self.assertIn("regular expression", cm.exception.message)
+
+
+class MatcherTests(unittest.TestCase):
+    def match(self, e, **kw):
+        kw.setdefault("since", 0)
+        return sa.log_matcher(query(**kw))(e)
+
+    def test_text_is_case_insensitive_by_default_and_looks_at_the_source(self):
+        e = entry(1, "Failed password for root", source="sshd")
+        self.assertTrue(self.match(e, q="failed PASSWORD"))
+        self.assertTrue(self.match(e, q="SSHD"))
+        self.assertFalse(self.match(e, q="failed", case="1"))
+        self.assertTrue(self.match(e, q="Failed", case="1"))
+
+    def test_word_and_regex(self):
+        e = entry(1, "user rooted the box; root=0")
+        self.assertTrue(self.match(e, q="root", mode="word"))
+        self.assertFalse(self.match(entry(1, "rooted"), q="root", mode="word"))
+        self.assertTrue(self.match(e, q=r"root=\d", mode="regex"))
+        self.assertFalse(self.match(e, q=r"ROOT=\d", mode="regex", case="1"))
+        self.assertTrue(self.match(entry(1, "a.b"), q="a.b", mode="word"))
+        self.assertFalse(self.match(entry(1, "axb"), q="a.b", mode="word"))  # escaped
+
+    def test_level_time_exclude_and_more_filters(self):
+        e = entry(NOW - 10, "disk full", level="warning", source="kernel", pid=7, user="root")
+        self.assertTrue(self.match(e))
+        self.assertFalse(self.match(e, levels="error"))
+        self.assertFalse(self.match(e, exclude="FULL"))
+        self.assertTrue(self.match(e, since=NOW - 900))
+        self.assertFalse(self.match(e, since=NOW - 5))
+        self.assertFalse(self.match(e, until=NOW - 20, since=NOW - 30))
+        self.assertTrue(self.match(e, unit="KERNEL", pid=7, user="root"))
+        self.assertFalse(self.match(e, unit="kern"))
+        self.assertFalse(self.match(e, pid=8))
+        self.assertFalse(self.match(e, user="zeta"))
+        self.assertTrue(self.match(dict(e, unit="ssh.service", source="sshd"), unit="ssh.service"))
+
+
+class PageTests(unittest.TestCase):
+    def test_newest_first_with_more_and_next(self):
+        stream = [entry(NOW - i) for i in range(10)]
+        page = sa.log_page(iter(stream), query(limit=4, since=0))
+        self.assertEqual([e["time"] for e in page["entries"]], [NOW, NOW - 1, NOW - 2, NOW - 3])
+        self.assertTrue(page["more"])
+        self.assertEqual(page["next"], {"until": NOW - 3, "skip": 1})
+        last = sa.log_page(iter(stream[6:]), query(limit=4, since=0))
+        self.assertFalse(last["more"])
+        self.assertIsNone(last["next"])
+
+    def test_entries_sharing_a_time_are_not_lost_or_repeated(self):
+        stream = [entry(NOW, "a"), entry(NOW - 1, "b"), entry(NOW - 1, "c"), entry(NOW - 1, "d"),
+                  entry(NOW - 2, "e")]
+        first = sa.log_page(iter(stream), query(limit=2, since=0))
+        self.assertEqual([e["message"] for e in first["entries"]], ["a", "b"])
+        self.assertEqual(first["next"], {"until": NOW - 1, "skip": 1})
+        older = [e for e in stream if e["time"] <= NOW - 1]
+        second = sa.log_page(iter(older), query(limit=2, since=0, until=NOW - 1, skip=1))
+        self.assertEqual([e["message"] for e in second["entries"]], ["c", "d"])
+        self.assertEqual(second["next"], {"until": NOW - 1, "skip": 3})
+
+    def test_running_out_of_time_says_so(self):
+        def slow():
+            yield entry(NOW)
+            raise sa.LogsTimeUp()
+        page = sa.log_page(slow(), query(since=0))
+        self.assertEqual(len(page["entries"]), 1)
+        self.assertTrue(page["partial"])
+        self.assertEqual(page["partial_reason"], "time")
+        self.assertTrue(page["more"])
+
+
+JOURNAL = [
+    {"__CURSOR": "s=1;i=2", "__REALTIME_TIMESTAMP": "1766299990123456", "PRIORITY": "3",
+     "SYSLOG_IDENTIFIER": "sshd", "_PID": "812", "_UID": "0", "_SYSTEMD_UNIT": "ssh.service",
+     "MESSAGE": "Failed password for invalid user admin from 203.0.113.9 port 51234 ssh2",
+     "_HOSTNAME": "box", "_BOOT_ID": "b1"},
+    {"__CURSOR": "s=1;i=1", "__REALTIME_TIMESTAMP": "1766299980000000", "PRIORITY": "6",
+     "_COMM": "cron", "MESSAGE": [104, 105], "_UID": "999999"},
+]
+
+
+class JournaldTests(unittest.TestCase):
+    def test_entry(self):
+        e = sa.journald_entry(JOURNAL[0], users={0: "root"})
+        self.assertEqual(e["time"], 1766299990.123456)
+        self.assertEqual((e["level"], e["source"], e["pid"], e["unit"], e["user"]),
+                         ("error", "sshd", 812, "ssh.service", "root"))
+        self.assertEqual(e["id"], "s=1;i=2")
+        self.assertIn("203.0.113.9", e["message"])
+        self.assertEqual(e["fields"]["_HOSTNAME"], "box")
+        self.assertNotIn("MESSAGE", e["fields"])
+        other = sa.journald_entry(JOURNAL[1], users={})
+        self.assertEqual((other["level"], other["source"], other["message"], other["user"]),
+                         ("info", "cron", "hi", "999999"))
+
+    def test_levels(self):
+        got = [sa.journald_entry({"__REALTIME_TIMESTAMP": "1", "PRIORITY": str(p), "MESSAGE": ""},
+                                 users={})["level"] for p in range(8)]
+        self.assertEqual(got, ["critical"] * 3 + ["error", "warning", "info", "info", "debug"])
+
+    def test_long_messages_are_cut(self):
+        e = sa.journald_entry({"__REALTIME_TIMESTAMP": "1", "MESSAGE": "x" * 20000}, users={})
+        self.assertLessEqual(len(e["message"]), 16 * 1024 + 20)
+        self.assertTrue(e["message"].endswith("[cut]"))
+
+    def test_argv(self):
+        argv = sa.journalctl_argv(query(levels="error,critical", pid=5, since=100.7, until=200.2))
+        self.assertEqual(argv[:5], ["journalctl", "-o", "json", "-r", "--no-pager"])
+        self.assertIn("--since=@100", argv)
+        self.assertIn("--until=@201", argv)
+        self.assertIn("-p", argv)
+        self.assertEqual(argv[argv.index("-p") + 1], "0..3")
+        self.assertIn("_PID=5", argv)
+        self.assertEqual(sa.journalctl_argv(query(levels="debug"))[-2:], ["-p", "0..7"])
+
+
+UNIFIED = {"messageType": "Error", "timestamp": "2026-12-21 10:42:11.794303+0100",
+           "eventMessage": "auth failed for zeta", "processImagePath": "/usr/libexec/authd",
+           "processID": 1297, "userID": 501, "subsystem": "com.apple.authd", "category": "x",
+           "machTimestamp": 64500117624218, "bootUUID": "B", "senderImagePath": "/a/b"}
+
+
+class UnifiedTests(unittest.TestCase):
+    def test_entry(self):
+        e = sa.unified_entry(UNIFIED, users={501: "zeta"})
+        self.assertEqual((e["level"], e["source"], e["pid"], e["user"], e["unit"]),
+                         ("error", "authd", 1297, "zeta", "com.apple.authd"))
+        utc = calendar.timegm((2026, 12, 21, 9, 42, 11, 0, 0, 0)) + 0.794303
+        self.assertAlmostEqual(e["time"], utc, places=5)
+        self.assertEqual(e["fields"]["subsystem"], "com.apple.authd")
+        levels = [sa.unified_entry(dict(UNIFIED, messageType=m), users={})["level"]
+                  for m in ("Fault", "Error", "Default", "Info", "Debug")]
+        self.assertEqual(levels, ["critical", "error", "info", "info", "debug"])
+
+    def test_predicate_quotes_the_text(self):
+        p = sa.unified_predicate(query(levels="error,critical", q='say "hi" \\ there', pid=3))
+        self.assertIn("messageType == error", p)
+        self.assertIn("messageType == fault", p)
+        self.assertNotIn("default", p)
+        self.assertIn(r'eventMessage CONTAINS[c] "say \"hi\" \\ there"', p)
+        self.assertIn("processID == 3", p)
+        self.assertNotIn("CONTAINS", sa.unified_predicate(query(q="x", mode="regex")))
+        self.assertEqual(sa.unified_predicate(query(levels="info,debug,error,warning,critical")),
+                         "")
+
+    def test_argv_asks_for_info_and_debug_only_when_needed(self):
+        self.assertNotIn("--info", sa.unified_argv(query(), 1, 2))
+        argv = sa.unified_argv(query(levels="debug"), 100, 160)
+        self.assertIn("--debug", argv)
+        self.assertEqual(argv[argv.index("--start") + 1], "@100")
+        self.assertEqual(argv[argv.index("--end") + 1], "@160")
+
+
+class FakeLines:
+    """Stands in for running a tool: argv -> the lines it prints."""
+
+    def __init__(self, fn):
+        self.fn = fn
+        self.calls = []
+
+    def __call__(self, argv, deadline):
+        self.calls.append(argv)
+        return iter(self.fn(argv))
+
+
+class LogsSearchTests(unittest.TestCase):
+    def test_journald_stops_reading_once_enough_are_found(self):
+        read = []
+
+        def lines(argv):
+            for i in range(100):
+                read.append(i)
+                yield json.dumps({"__REALTIME_TIMESTAMP": str(int((NOW - i) * 1e6)),
+                                  "PRIORITY": "3", "MESSAGE": f"m{i}", "__CURSOR": str(i)})
+        logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lines),
+                       has_journald=True)
+        page = logs.search(query(limit=5, since=0))
+        self.assertEqual(len(page["entries"]), 5)
+        self.assertTrue(page["more"])
+        self.assertLess(len(read), 10)
+        self.assertEqual(page["kind"], "journald")
+
+    def test_unified_reads_backwards_in_growing_windows(self):
+        def lines(argv):
+            start = int(argv[argv.index("--start") + 1][1:])
+            end = int(argv[argv.index("--end") + 1][1:])
+            # one entry a minute, on the minute
+            for t in range(start - start % 60, end + 1, 60):
+                if start <= t <= end:
+                    stamp = time.strftime("%Y-%m-%d %H:%M:%S.000000%z", time.localtime(t))
+                    yield json.dumps(dict(UNIFIED, timestamp=stamp, eventMessage=f"at {t}"))
+        fake = FakeLines(lines)
+        logs = sa.Logs(platform="darwin", elevated=True, lines=fake, has_journald=False)
+        page = logs.search(query(limit=3, since=NOW - 3600))
+        times = [e["time"] for e in page["entries"]]
+        self.assertEqual(times, sorted(times, reverse=True))
+        self.assertEqual(len(times), 3)
+        self.assertEqual(len(set(times)), 3)
+        self.assertTrue(all(t % 60 == 0 for t in times))
+        self.assertTrue(page["more"])
+        self.assertEqual(page["kind"], "unified")
+        spans = [int(c[c.index("--end") + 1][1:]) - int(c[c.index("--start") + 1][1:])
+                 for c in fake.calls]
+        self.assertEqual(spans[0], 60)
+
+    def test_unified_window_edges_give_no_duplicates(self):
+        def lines(argv):
+            start = int(argv[argv.index("--start") + 1][1:])
+            end = int(argv[argv.index("--end") + 1][1:])
+            for t in range(start, end + 1):  # both edges included, as log show does
+                stamp = time.strftime("%Y-%m-%d %H:%M:%S.000000%z", time.localtime(t))
+                yield json.dumps(dict(UNIFIED, timestamp=stamp))
+        logs = sa.Logs(platform="darwin", elevated=True, lines=FakeLines(lines),
+                       has_journald=False)
+        page = logs.search(query(limit=2000, since=NOW - 200, until=NOW))
+        times = [e["time"] for e in page["entries"]]
+        self.assertEqual(len(times), len(set(times)))
+        self.assertEqual(times[0], NOW)
+        self.assertEqual(times[-1], NOW - 200)
+
+    def test_not_elevated_says_so(self):
+        logs = sa.Logs(platform="linux", elevated=False, lines=FakeLines(lambda a: []),
+                       has_journald=True)
+        page = logs.search(query())
+        self.assertFalse(page["elevated"])
+        self.assertTrue(any("administrator" in n for n in page["notes"]))
+
+    def test_no_system_log(self):
+        logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: []),
+                       has_journald=False, files=())
+        page = logs.search(query())
+        self.assertIsNone(page["kind"])
+        self.assertEqual(page["entries"], [])
+        self.assertTrue(page["notes"])
+
+
+class SyslogFileTests(unittest.TestCase):
+    def test_parse_lines(self):
+        now = time.mktime((2026, 1, 2, 12, 0, 0, 0, 0, -1))
+        e = sa.syslog_entry("Jan  2 11:59:58 box sshd[812]: Accepted publickey for zeta", 7, now)
+        self.assertEqual((e["source"], e["pid"], e["level"]), ("sshd", 812, "info"))
+        self.assertEqual(e["message"], "Accepted publickey for zeta")
+        self.assertEqual(e["time"], now - 2)
+        dec = sa.syslog_entry("Dec 31 23:00:00 box cron: job", 8, now)
+        self.assertEqual(time.localtime(dec["time"]).tm_year, 2025)  # last year, not the future
+        iso = sa.syslog_entry("2026-01-02T11:00:00.500000+00:00 box kernel: oops", 9, now)
+        self.assertEqual(iso["time"], 1767351600.5)
+        self.assertEqual(iso["source"], "kernel")
+        self.assertIsNone(sa.syslog_entry("garbage", 1, now))
+
+    def test_reads_newest_first_from_the_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "syslog")
+            now = int(time.time())  # year-less syslog dates are read as this year
+            with open(path, "w") as f:
+                for i in range(3000):  # several blocks
+                    t = time.localtime(now - 3000 + i)
+                    f.write(f"{time.strftime('%b %d %H:%M:%S', t)} box app[1]: line {i}\n")
+            logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: []),
+                           has_journald=False, files=(os.path.join(d, "missing"), path))
+            page = logs.search(sa.parse_log_query(
+                {"limit": "3", "levels": "info", "since": str(now - 3600), "q": "line"}, now=now))
+            self.assertEqual([e["message"] for e in page["entries"]],
+                             ["line 2999", "line 2998", "line 2997"])
+            self.assertEqual(page["kind"], "file")
+
+
+class RecordTests(unittest.TestCase):
+    def test_keeps_the_newest_and_searches_them(self):
+        rec = sa.ActivityRecord(keep=3, now=lambda: NOW)
+        for i in range(5):
+            rec.add(f"Login succeeded (from 192.168.0.{i})")
+        rec.add("Warning: something")
+        page = rec.search(query(source="simpleadmin", levels="info,warning", since=0))
+        msgs = [e["message"] for e in page["entries"]]
+        self.assertEqual(msgs, ["Warning: something", "Login succeeded (from 192.168.0.4)",
+                                "Login succeeded (from 192.168.0.3)"])
+        self.assertEqual(page["entries"][0]["level"], "warning")
+        self.assertEqual(page["kind"], "simpleadmin")
+        self.assertEqual(rec.search(query(source="simpleadmin", q="0.4", since=0))["entries"], [])
+        self.assertEqual(
+            len(rec.search(query(source="simpleadmin", q="0.4", levels="info", since=0))
+                ["entries"]), 1)
+
+    def test_levels_from_the_line(self):
+        self.assertEqual(sa.record_level("Error: x"), "error")
+        self.assertEqual(sa.record_level("Warning: x"), "warning")
+        self.assertEqual(sa.record_level("Login failed: wrong password (from 1.2.3.4)"),
+                         "warning")
+        self.assertEqual(sa.record_level("Service x couldn't be started: y (from z)"), "error")
+        self.assertEqual(sa.record_level("Saved /etc/hosts (from 1.2.3.4)"), "info")
+
+
+if __name__ == "__main__":
+    unittest.main()

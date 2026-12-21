@@ -1287,3 +1287,59 @@ class SessionRemainingContractTests(ContractCase):
         self.assertTrue(590 <= left <= 600, left)
         _, other = self.logged_in()  # the default, 30 minutes
         self.assertEqual(other.get("/api/system").json()["session_timeout_s"], 30 * 60)
+
+
+class LogsTests(ContractCase):
+    KEYS = {"source", "kind", "entries", "more", "next", "partial", "partial_reason", "elevated",
+            "notes"}
+
+    def test_system_log(self):
+        _, client = self.logged_in()
+        resp = client.get("/api/logs?limit=5")
+        self.assertEqual(resp.status, 200)
+        body = resp.json()
+        self.assertEqual(set(body), self.KEYS)
+        self.assertEqual(body["source"], "system")
+        self.assertIn(body["kind"], ("journald", "unified", "file", None))
+        self.assertLessEqual(len(body["entries"]), 5)
+        for e in body["entries"]:
+            self.assertEqual(set(e), {"id", "time", "level", "source", "pid", "user", "unit",
+                                      "message", "fields"})
+            self.assertIn(e["level"], ("critical", "error", "warning"))
+        times = [e["time"] for e in body["entries"]]
+        self.assertEqual(times, sorted(times, reverse=True))
+
+    def test_refusals(self):
+        _, client = self.logged_in()
+        for q in ("source=kernel", "levels=loud", "mode=regex&q=(", "since=10&until=5",
+                  "limit=0", "pid=x", "q=a&q=b"):
+            resp = client.get("/api/logs?" + q)
+            self.assertEqual((resp.status, resp.json()["error"]), (400, "bad_request"), q)
+
+    def test_simpleadmin_record_has_logins_and_file_changes(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        running, client = self.logged_in(FILE_ROOT=str(root))
+        stranger = running.client()
+        self.assertEqual(stranger.login(password="not it").status, 401)
+        self.assertEqual(client.post("/api/files/new", {"path": "", "name": "a.txt"}).status,
+                         201)
+        resp = client.get("/api/logs?source=simpleadmin&levels=critical,error,warning,info,debug"
+                          "&since=0")
+        self.assertEqual(resp.status, 200)
+        body = resp.json()
+        self.assertEqual(body["kind"], "simpleadmin")
+        lines = [e["message"] for e in body["entries"]]
+        self.assertTrue(any(m.startswith("Logged in (from ") for m in lines), lines)
+        self.assertTrue(any(m.startswith("Login failed: wrong password (from ") for m in lines))
+        self.assertTrue(any(m.startswith("Created file ") and "a.txt" in m for m in lines), lines)
+        failed = next(e for e in body["entries"] if e["message"].startswith("Login failed"))
+        self.assertEqual(failed["level"], "warning")
+        # newest first
+        self.assertLess(lines.index(next(m for m in lines if m.startswith("Created file"))),
+                        lines.index(next(m for m in lines if m.startswith("Logged in"))))
+
+    def test_feature_off(self):
+        _, client = self.logged_in(FEATURES={"logs": False})
+        resp = client.get("/api/logs")
+        self.assertEqual((resp.status, resp.json()["error"]), (403, "feature_off"))
