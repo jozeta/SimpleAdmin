@@ -625,6 +625,14 @@ The list, in this order (a check that doesn't apply is left out):
 | `auto_updates` | `defaults read /Library/Preferences/com.apple.SoftwareUpdate` (`AutomaticCheckEnabled`, `AutomaticDownload`, `CriticalUpdateInstall`; missing keys are macOS's defaults) | apt: `APT::Periodic::Unattended-Upgrade` from every `apt.conf.d` file (last wins) + `unattended-upgrade`; dnf: `dnf-automatic-install.timer`, or `dnf-automatic`/`dnf5-automatic` timer with `apply_updates = yes` |
 | `ssh` | — | `/etc/ssh/sshd_config` (with `Include`; a `Match` in an included file ends only that file), only when it exists; passwords count as accepted through `PasswordAuthentication` or keyboard-interactive with `UsePAM yes`; an unreadable file gives `unknown` |
 | `mac` | — | AppArmor or SELinux enforcing |
+| `auto_login`, `guest` | `defaults read /Library/Preferences/com.apple.loginwindow` `autoLoginUser` / `GuestEnabled` (a missing key is off) | — |
+| `stealth` | `socketfilterfw --getstealthmode`; `attention` while the firewall is off (stealth mode works only with it on) | — |
+| `sharing` | `launchctl print system` (no root needed): `com.openssh.sshd`, `com.apple.screensharing`, `com.apple.smbd` in its services are on | — |
+| `uid0` | — | `/etc/passwd`, read whole (over 1 MiB: `unknown`): accounts other than root whose user ID is the number 0 (`00`, `+0` count) |
+| `empty_passwords` | — | `/etc/shadow`, read whole (over 1 MiB: `unknown`), as root only (left out otherwise) |
+| `auto_login` | (see above) | GDM (`custom.conf`, Debian's `daemon.conf`) `[daemon] AutomaticLoginEnable` or `TimedLoginEnable`; LightDM `autologin-user` or `autologin-guest` per seat (`[Seat:*]`/`[SeatDefaults]` is the default each `[Seat:name]` inherits), from `/usr/share`, `/usr/local/share`, `/etc/xdg` and `/etc/lightdm` drop-ins then `lightdm.conf`; SDDM `[Autologin] User`, every file of its drop-in folders then `sddm.conf` (last wins); each file read whole; a file or folder that exists but can't be read makes it `unknown`; left out with no display manager |
+| `kernel` | — | `/proc/sys/kernel/randomize_va_space` (2), `kptr_restrict` (not 0), `dmesg_restrict` (not 0) |
+| `time_sync` | — | `timedatectl show -p NTPSynchronized` (left out without timedatectl) |
 | `updates` | the last updates check (see "Updates"), fresh on every look; only while `updates` is on | same |
 
 With `updates` on, the answer also has `updates: {checking, checked_at}` so the page can ask for

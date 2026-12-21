@@ -766,10 +766,12 @@ test.describe("following new entries", () => {
     await expect(page.getByText(/Following new entries since/)).toBeVisible();
     await expect(page.getByText("Waiting for new entries")).toBeVisible();
     // a failed login from somewhere else is written to the record
-    await request.post(`${server.base_url}/api/login`, {
+    const refused = await request.post(`${server.base_url}/api/login`, {
       data: { password: "not it" }, ignoreHTTPSErrors: true,
       headers: { Origin: server.base_url, "X-SimpleAdmin": "1" },
     });
-    await expect(rows(page).first()).toContainText("Login failed", { timeout: 5000 });
+    expect(refused.status()).toBe(401);  // written to the record as "Login failed"
+    // the full suite runs many servers at once: allow for a slow machine
+    await expect(rows(page).first()).toContainText("Login failed", { timeout: 10_000 });
   });
 });

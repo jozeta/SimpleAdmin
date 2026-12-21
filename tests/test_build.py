@@ -143,3 +143,24 @@ class PartNamesTests(unittest.TestCase):
                     clashes.append(f"{name}: {seen[name]} and {part.name}")
                 seen.setdefault(name, part.name)
         self.assertEqual(clashes, [])
+
+
+class SharedNamespaceTests(unittest.TestCase):
+    """build.py joins src/py/NN-*.py into one module: a name defined twice silently replaces
+    the first one, and every caller of the first then gets the second."""
+
+    def test_no_part_redefines_another_parts_top_level_name(self):
+        import ast
+        seen = {}
+        for part in sorted((ROOT / "src" / "py").glob("*.py")):
+            for node in ast.parse(part.read_text(encoding="utf-8")).body:
+                if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                    names = [node.name]
+                elif isinstance(node, ast.Assign):
+                    names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+                else:
+                    continue
+                for name in names:
+                    if name in seen and seen[name] != part.name:
+                        self.fail(f"{name} is defined in {seen[name]} and {part.name}")
+                    seen.setdefault(name, part.name)
