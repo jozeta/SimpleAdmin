@@ -20,6 +20,8 @@ broken.service                       bad-setting active running Broken but runni
 rescue.service                       loaded    inactive dead    Rescue Shell
 timesyncd.service                    masked    inactive dead    timesyncd.service
 masked-running.service               masked    active   running Masked while running
+masked-failed.service                masked    failed   failed  Masked after it failed
+systemd-cryptsetup@home.service      loaded    active   exited  Cryptography Setup for home
 debug-shell.service                  loaded    inactive dead    Early root shell
 """
 UNIT_FILES = """\
@@ -185,7 +187,9 @@ class SystemdTests(unittest.TestCase):
                      "timesyncd.service",  # masked
                      # generated per device: starting one is never what an admin means
                      "systemd-hibernate-resume@dev-sda2.service",
-                     "systemd-cryptsetup@root.service"):
+                     "systemd-cryptsetup@root.service",
+                     "systemd-cryptsetup@home.service",  # loaded: still system plumbing
+                     "masked-failed.service"):  # masked with nothing running: nothing to do
 
             self.assertNotIn(gone, by)
         # Masking doesn't stop a service: a running masked one can still be stopped.

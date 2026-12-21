@@ -156,7 +156,9 @@ export function mountServices(page) {
     name.addEventListener("click", () => details(s, name));
     const sub = [s.description, data.manager === "launchd" ? (s.scope === "system" ? "System" : "Yours") : null, s.boot ? `starts at boot: ${s.boot === "enabled" ? "yes" : s.boot}` : null].filter(Boolean).join(" · ");
     const running = s.state === "running" || s.state === "starting";
-    const actions = running ? [actionButton(s, "restart"), actionButton(s, "stop")] : [actionButton(s, "start")];
+    // A masked systemd unit can't be started again: Stop only, never Restart.
+    const masked = s.detail === "masked";
+    const actions = running ? (masked ? [actionButton(s, "stop")] : [actionButton(s, "restart"), actionButton(s, "stop")]) : [actionButton(s, "start")];
     return h("li", { class: "sa-svc", attrs: { "data-id": s.id, "data-state": s.state } }, [
       h("div", { class: "sa-svc-main" }, [name, sub ? h("span", { class: "sa-svc-sub lg-muted lg-small", text: sub }) : null]),
       badge(s),

@@ -48,8 +48,13 @@ def parse_systemd_units(text):
         parts = line.lstrip("\u25cf* ").split(None, 4)
         if len(parts) < 4 or not parts[0].endswith(".service"):
             continue
-        gone = parts[1] == "not-found" or parts[1] in _NOT_STARTABLE  # masking doesn't stop one
-        if (gone and parts[2] == "inactive") or parts[0] in _POWER_UNITS:
+        if parts[0] in _POWER_UNITS or (parts[0].startswith("systemd-") and "@" in parts[0]):
+            continue  # power, or system plumbing per device (cryptsetup@, fsck@, resume@)
+        if parts[1] == "not-found" and parts[2] == "inactive":
+            continue
+        # Masking doesn't stop a unit: one with something still running stays, to be stopped.
+        if parts[1] in _NOT_STARTABLE and parts[2] not in (
+                "active", "activating", "deactivating", "reloading"):
             continue
         units.append({"name": parts[0], "load": parts[1], "active": parts[2], "sub": parts[3],
                       "description": parts[4].strip() if len(parts) > 4 else ""})

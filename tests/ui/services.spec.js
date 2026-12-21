@@ -12,6 +12,7 @@ const LISTING = {
     svc({ id: "gui/501/com.apple.hidden", name: "com.apple.hidden", state: "running", pid: 9 }),
     svc({ id: "system/com.example.daemon", name: "com.example.daemon", state: "running", pid: 77, scope: "system", needs_admin: true }),
     svc({ id: "gui/501/<img src=x onerror=alert(1)>", name: "<img src=x onerror=alert(1)>" }),
+    svc({ id: "gui/501/com.example.masked", name: "com.example.masked", state: "running", pid: 5, detail: "masked" }),
   ],
 };
 
@@ -44,14 +45,16 @@ const rowOf = (page, name) => page.locator(".sa-svc").filter({ has: page.getByRo
 test("lists services with their state; filter, search and Apple's services", async ({ page, server, cspErrors }) => {
   await fake(page);
   await openServices(page, server);
-  await expect(page.locator(".sa-svc")).toHaveCount(5);  // Apple's hidden
-  await expect(page.locator(".sa-svc-count")).toHaveText("6 services, 5 shown");
+  await expect(page.locator(".sa-svc")).toHaveCount(6);  // Apple's hidden
+  await expect(page.locator(".sa-svc-count")).toHaveText("7 services, 6 shown");
+  // A masked unit can't start again, so it offers Stop but not Restart.
+  await expect(rowOf(page, "com.example.masked").getByRole("button")).toHaveText(["com.example.masked", "Stop"]);
   await expect(rowOf(page, "com.example.agent").locator(".sa-svc-state")).toHaveText("Running · PID 512");
   await expect(rowOf(page, "com.example.broken").locator(".sa-svc-state")).toHaveText("Failed");
   await expect(rowOf(page, "<img src=x onerror=alert(1)>")).toHaveCount(1);  // only ever text
   await expect(page.locator(".sa-svc img")).toHaveCount(0);
   await page.getByLabel("Show Apple's services").check();
-  await expect(page.locator(".sa-svc")).toHaveCount(6);
+  await expect(page.locator(".sa-svc")).toHaveCount(7);
   await page.getByLabel("Show", { exact: true }).selectOption("failed");
   await expect(page.locator(".sa-svc")).toHaveCount(1);
   await page.getByLabel("Show", { exact: true }).selectOption("all");

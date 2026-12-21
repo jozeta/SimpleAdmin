@@ -381,7 +381,9 @@ empty.
 - systemd: every loaded `.service` unit (`systemctl list-units --type=service --all`), and every
   installed one systemd has unloaded (from `list-unit-files`, `stopped` with `detail` `not loaded`;
   masked units, aliases, templates, instances (`name@x`) and units others pull in (`static` and the
-  like) left out; a masked unit that is still running stays listed so it can be stopped).
+  like) left out, and so are system instances such as `systemd-cryptsetup@…` even when loaded; a
+  masked unit stays listed only while it runs, with `detail` `masked`, so it can be stopped: it
+  can't be started or restarted, and the page offers Stop only).
   Units that power off, reboot, suspend, switch to rescue or emergency mode or open the debug
   shell are never listed, so they can't be started from here. That list goes by name and is best
   effort; the page asks before every start, stop and restart, naming the service. `id` is the unit name, `name` the same without `.service`, `boot` its unit-file state (`enabled`,
