@@ -44,6 +44,7 @@ export function mountProcesses(page, { canStart = true } = {}) {
   let destroyed = false;
   let timer = 0;
   let loading = false;
+  let liveDetails = null;  // the open details dialog's update, run after each refresh
   const overlays = new Set();
 
   // ---- page frame -----------------------------------------------------------------------------
@@ -111,7 +112,10 @@ export function mountProcesses(page, { canStart = true } = {}) {
       loading = false;
     }
     if (destroyed) return;
-    if (data) render();
+    if (data) {
+      render();
+      if (liveDetails) liveDetails();
+    }
     schedule();
   }
   function schedule() {
@@ -241,15 +245,31 @@ export function mountProcesses(page, { canStart = true } = {}) {
       class: "lg-btn lg-btn-icon sa-modal-x",
       attrs: { type: "button", "aria-label": "Close", title: "Close" },
     }, [icon("x")]);
-    const memShare = data.total_mem > 0 ? (p.mem / data.total_mem) * 100 : null;
-    const tile = (label, value, note, pct) => h("div", { class: "sa-proc-tile" }, [
-      h("p", { class: "sa-proc-tile-label", text: label }),
-      h("p", { class: "sa-proc-tile-value", text: value }),
-      note ? h("p", { class: "sa-proc-tile-note", text: note }) : null,
-      pct === null ? null : h("span", { class: "sa-proc-meter", attrs: { "aria-hidden": "true" } }, [
-        h("span", { class: "sa-proc-meter-fill", attrs: { "data-pct": String(Math.round(Math.min(100, Math.max(0, pct)))) } }),
-      ]),
-    ]);
+    // Each tile is built once and filled by set(), so a refresh can update it in place.
+    const tile = (label) => {
+      const value = h("p", { class: "sa-proc-tile-value" });
+      const note = h("p", { class: "sa-proc-tile-note" });
+      const fill = h("span", { class: "sa-proc-meter-fill" });
+      const meter = h("span", { class: "sa-proc-meter", attrs: { "aria-hidden": "true" } }, [fill]);
+      const el = h("div", { class: "sa-proc-tile" }, [h("p", { class: "sa-proc-tile-label", text: label }), value, note, meter]);
+      el.set = (text, noteText, pct) => {
+        value.textContent = text;
+        note.textContent = noteText || "";
+        note.hidden = !noteText;
+        meter.hidden = pct === null;
+        if (pct !== null) fill.style.width = `${Math.round(Math.min(100, Math.max(0, pct)))}%`;
+      };
+      return el;
+    };
+    const cpuTile = tile("CPU");
+    const memTile = tile("Memory");
+    const show = (q) => {
+      const share = data.total_mem > 0 ? (q.mem / data.total_mem) * 100 : null;
+      cpuTile.set(`${q.cpu_pct.toFixed(1)} %`, "of one core", q.cpu_pct);
+      memTile.set(bytes(q.mem), share === null ? null : `${share < 0.1 && share > 0 ? "< 0.1" : share.toFixed(1)} % of RAM`, share);
+    };
+    show(p);
+    const endedNote = h("p", { class: "sa-proc-ended lg-small", text: "This process has ended.", attrs: { role: "status", hidden: true } });
     const parent = data.processes.find((q) => q.pid === p.ppid);
     const facts = [
       ["PID", String(p.pid)],
@@ -277,10 +297,8 @@ export function mountProcesses(page, { canStart = true } = {}) {
         closeBtn,
       ]),
       h("div", { class: "lg-modal-body sa-modal-body" }, [
-        h("div", { class: "sa-proc-tiles" }, [
-          tile("CPU", `${p.cpu_pct.toFixed(1)} %`, "of one core", Math.min(100, p.cpu_pct)),
-          tile("Memory", bytes(p.mem), memShare === null ? null : `${memShare < 0.1 && memShare > 0 ? "< 0.1" : memShare.toFixed(1)} % of RAM`, memShare),
-        ]),
+        endedNote,
+        h("div", { class: "sa-proc-tiles" }, [cpuTile, memTile]),
         h("dl", { class: "sa-props sa-proc-facts" }, facts.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })])),
         h("div", { class: "sa-proc-cmd-block" }, [
           h("div", { class: "sa-proc-cmd-head" }, [h("p", { class: "lg-label", text: "Command line" }), copyBtn]),
@@ -289,7 +307,18 @@ export function mountProcesses(page, { canStart = true } = {}) {
       ]),
       h("div", { class: "lg-modal-actions" }, [endButton(p, `dend-${p.pid}`)]),
     ]);
-    for (const fill of dialog.querySelectorAll(".sa-proc-meter-fill")) fill.style.width = `${fill.dataset.pct}%`;
+    // Follow the list's refresh: the same process (PID and start time) or, once it is gone, say so.
+    liveDetails = () => {
+      if (!dialog.isConnected) {
+        liveDetails = null;
+        return;
+      }
+      const now = data.processes.find((q) => q.pid === p.pid && q.start === p.start);
+      if (now) return void show(now);
+      endedNote.hidden = false;
+      const end = dialog.querySelector(".sa-proc-end");
+      if (end) end.disabled = true;
+    };
     closeBtn.addEventListener("click", () => close(dialog));
     dialog.querySelector(".sa-proc-end").addEventListener("click", () => close(dialog), { capture: true });
     open(dialog, trigger);

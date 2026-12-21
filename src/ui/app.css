@@ -593,3 +593,5 @@ body { min-height: 100dvh; }
 .sa-proc-details .sa-proc-cmd-full { padding: var(--lg-space-s) var(--lg-space-m); border: 1px solid var(--lg-line); border-radius: var(--lg-radius-small); background: var(--lg-code, var(--lg-field)); }
 @media (max-width: 400px) { .sa-proc-tiles { grid-template-columns: minmax(0, 1fr); } }
 @media (forced-colors: active) { .sa-proc-meter-fill { background: Highlight; } }
+.sa-proc-tile-note[hidden], .sa-proc-meter[hidden], .sa-proc-ended[hidden] { display: none; }
+.sa-proc-ended { margin: 0 0 var(--lg-space-s); color: var(--lg-warn-text); font-weight: 600; }

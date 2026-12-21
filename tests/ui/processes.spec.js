@@ -180,3 +180,27 @@ test("the details dialog: × in the corner, CPU and memory, copy the command", a
   await page.getByRole("dialog", { name: "End sleep?" }).getByRole("button", { name: "Force end" }).click();
   expect(cspErrors).toEqual([]);
 });
+
+test("the details dialog keeps CPU and memory up to date, and says when the process ends", async ({ page, server }) => {
+  let round = 0;
+  const proc = (cpu, mem) => ({ pid: 4242, ppid: 1, name: "busyapp", user: ME, cpu_pct: cpu, mem, command: "/opt/busyapp --run", start: "77" });
+  await page.route("**/api/processes*", (route) => {
+    round += 1;
+    const processes = round <= 1 ? [proc(1.5, 100 * 1024 * 1024)] : round === 2 ? [proc(42.5, 512e6)] : [];
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ me: ME, elevated: false, total_mem: 8e9, processes }) });
+  });
+  await login(page, server);
+  await page.getByRole("link", { name: "Processes" }).first().click();
+  await page.getByRole("button", { name: "Details of busyapp, PID 4242" }).click();
+  const dialog = page.getByRole("dialog", { name: "busyapp" });
+  const cpu = dialog.locator(".sa-proc-tile").first();
+  await expect(cpu.locator(".sa-proc-tile-value")).toHaveText("1.5 %");
+  // The next refresh (every 3 s) shows in the open dialog.
+  await expect(cpu.locator(".sa-proc-tile-value")).toHaveText("42.5 %", { timeout: 6000 });
+  await expect(cpu.locator(".sa-proc-meter-fill")).toHaveAttribute("style", /width: 43%/);
+  await expect(dialog.locator(".sa-proc-tile").nth(1).locator(".sa-proc-tile-value")).toHaveText("512 MB");
+  await expect(dialog.locator(".sa-proc-tile").nth(1).locator(".sa-proc-tile-note")).toHaveText("6.4 % of RAM");
+  // Then the process is gone: the dialog says so and End is off.
+  await expect(dialog.getByText("This process has ended.")).toBeVisible({ timeout: 6000 });
+  await expect(dialog.getByRole("button", { name: /End/ })).toBeDisabled();
+});
