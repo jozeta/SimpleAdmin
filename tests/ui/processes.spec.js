@@ -63,7 +63,7 @@ test("details show the full command, and Force end stops it", async ({ page, ser
   const row = page.locator(".sa-proc").filter({ hasText: cmd });
   await row.getByRole("button", { name: /^Details of sleep/ }).click();
   const details = page.getByRole("dialog", { name: "sleep" });
-  await expect(details.getByText("Parent PID")).toBeVisible();
+  await expect(details.getByText("Parent", { exact: true })).toBeVisible();
   await expect(details.locator(".sa-proc-cmd-full")).toHaveText(cmd);
   await details.getByRole("button", { name: /^End sleep/ }).click();
   await page.getByRole("dialog", { name: "End sleep?" }).getByRole("button", { name: "Force end" }).click();
@@ -143,4 +143,40 @@ test("fits a phone without sideways scrolling, and sorts there too", async ({ pa
   const end = page.locator(".sa-proc-end").first();
   const box = await end.boundingBox();
   expect(box.height).toBeGreaterThanOrEqual(43.9);  // 44 px, give or take rounding
+});
+
+test("the details dialog: × in the corner, CPU and memory, copy the command", async ({ page, server, cspErrors }) => {
+  await openProcesses(page, server);
+  const cmd = nap();
+  await startCommand(page, cmd);
+  await search(page).fill(cmd);
+  const row = page.locator(".sa-proc").filter({ hasText: cmd });
+  const pid = await row.getAttribute("data-pid");
+  await row.getByRole("button", { name: /^Details of sleep/ }).click();
+  const details = page.getByRole("dialog", { name: "sleep" });
+  await expect(details.getByRole("button", { name: "Close", exact: true })).toHaveCount(1);
+  await expect(details.getByText("Close", { exact: true })).toHaveCount(0);  // no text button, only ×
+  const x = await details.getByRole("button", { name: "Close", exact: true }).boundingBox();
+  const box = await details.boundingBox();
+  expect(x.x + x.width).toBeGreaterThan(box.x + box.width - 40);   // in the top-right corner
+  expect(x.y).toBeLessThan(box.y + 40);
+  // Layout size, not the box mid-way through the dialog's scale-in.
+  const xSize = await details.getByRole("button", { name: "Close", exact: true }).evaluate((el) => [el.offsetWidth, el.offsetHeight]);
+  expect(Math.min(...xSize)).toBeGreaterThanOrEqual(44);
+  await expect(details.locator(".sa-proc-sub")).toHaveText(new RegExp(`PID ${pid}`));
+  await expect(details.locator(".sa-proc-tile")).toHaveCount(2);
+  await expect(details.locator(".sa-proc-tile").first()).toContainText("CPU");
+  await expect(details.locator(".sa-proc-tile").last()).toContainText(/Memory[\s\S]*% of RAM/);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await details.getByRole("button", { name: "Copy the command line" }).click();
+  await expect(page.locator(".lg-toast").filter({ hasText: "Command line copied" })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(cmd);
+  await details.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(details).toHaveCount(0);
+  await row.getByRole("button", { name: /^Details of sleep/ }).click();
+  await page.keyboard.press("Escape");
+  await expect(details).toHaveCount(0);
+  await row.getByRole("button", { name: /^End sleep/ }).click();
+  await page.getByRole("dialog", { name: "End sleep?" }).getByRole("button", { name: "Force end" }).click();
+  expect(cspErrors).toEqual([]);
 });
