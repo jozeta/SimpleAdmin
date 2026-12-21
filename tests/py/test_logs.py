@@ -3,6 +3,7 @@ import calendar
 import json
 import os
 import tempfile
+import threading
 import time
 import unittest
 
@@ -481,9 +482,33 @@ class ReviewFixTests(unittest.TestCase):
                  for c in fake.calls]
         self.assertTrue(all(s <= 100 for s in spans[2:]), spans)
 
+    def test_a_slow_regular_expression_is_stopped_not_left_running(self):
+        # (a|aa)+$ passes the shape check but backtracks for ever on a long run of a's.
+        q = query(mode="regex", q="(a|aa)+$", since=0)
+        entries = [entry(NOW - 1, "fine"), entry(NOW - 2, "a" * 60 + "!")]
+        began = time.monotonic()
+        with self.assertRaises(sa.LogsError) as cm:
+            sa.log_page(iter(entries), q, regex_entry_s=0.5)
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertIn("took too long", cm.exception.message)
+
+    def test_regular_expressions_match_in_a_helper(self):
+        q = query(mode="regex", q=r"fail\w+ for (\w+)", since=0)
+        entries = [entry(NOW - 1, "failed for root"), entry(NOW - 2, "ok"),
+                   entry(NOW - 3, "x" * 5000 + "failed for late")]
+        page = sa.log_page(iter(entries), q)
+        self.assertEqual([e["message"] for e in page["entries"]], ["failed for root"])
+
+    def test_a_search_waits_for_a_free_slot(self):
+        logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: []),
+                       has_journald=True, max_searches=1, slot_wait=0.2)
+        self.assertTrue(logs._slots.acquire(blocking=False))
+        threading.Timer(0.05, logs._slots.release).start()
+        logs.search(query())  # got the slot once the other search ended
+
     def test_only_a_few_searches_at_once(self):
         logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: []),
-                       has_journald=True, max_searches=1)
+                       has_journald=True, max_searches=1, slot_wait=0.1)
         self.assertTrue(logs._slots.acquire(blocking=False))
         with self.assertRaises(sa.LogsError) as cm:
             logs.search(query())

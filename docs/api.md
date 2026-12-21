@@ -426,9 +426,10 @@ fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
   there is no system log (no entries, and a note).
 - `simpleadmin` is SimpleAdmin's own console lines since it started, the newest 5000 in memory
   (refused connections and failed or refused logins, which come from people who aren't logged
-  in, are kept apart, the newest 1000, so they never push the other lines out; IPv6 addresses
-  count per /64 network there, and when 1024 addresses are being counted at once new ones stay
-  quiet):
+  in, are kept apart, the newest 1000, so they never push the other lines out. Each wording
+  counts up to 1024 addresses of its own; an IPv6 /64 network gets 4 addresses named apart, then
+  is counted as one, named by the network; when a table is full, new addresses get one line a
+  minute that says so and how many were held back):
   start, refused connections, logins (`Logged in`, `Login failed: wrong password`, `Login refused:
   too many attempts`, each with the address; a refused connection or a failed or refused login
   is one line per address a minute, the next one counting the rest), `Logged out`, file changes
@@ -449,7 +450,8 @@ fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
   (substring, the default), `word` (whole word) or `regex` (Python `re`); `case=1` matches case
   exactly. A regular expression looks at the first 4 KB of each message, and one that repeats,
   without limit, something that itself repeats (`(a+)+`, `(\w+\s?)+`) is refused: it can run
-  for ever. `exclude` is up to 10 terms, one per line, that leave an entry out (substring, any
+  for ever. It runs in a separate Python process, which is stopped when one entry takes over 1 s
+  (`400 bad_request`, "took too long"), so no pattern can hold up the server. `exclude` is up to 10 terms, one per line, that leave an entry out (substring, any
   case). `unit` (source or unit name, exact, any case), `pid` and `user` (name, or the number
   in `uid`) narrow further. `q`, `unit`, `user` and `exclude` can't hold control characters
   (other than the newlines between `exclude` terms). On macOS, text mode and `pid` also go into the `log show` predicate, as quoted literals
@@ -462,7 +464,8 @@ fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
   and a `next` that goes on from how far back the log was read (even when nothing matched yet).
   macOS reads backwards in windows of 1 minute, doubling while each read takes under 2 s, up to 6
   hours; a window that prints more than 50,000 lines is read again at half the size, and windows
-  then grow no larger. At most 2 system-log searches run at once (`503 busy` for another).
+  then grow no larger. At most 2 system-log searches run at once; another waits for one to end (`503 busy` after
+  25 s).
 - Each `message` and field is cut at 16 KB and 2000 characters (ending ` [cut]`); `fields` holds up
   to 40 more name/value pairs (journald fields, or macOS subsystem, category, paths, IDs).
 - Not running as administrator / root: `elevated` is `false` and `notes` says some entries are

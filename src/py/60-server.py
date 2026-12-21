@@ -377,47 +377,79 @@ REFUSED_TEXT = "Refused connection from %s (not in ALLOWED_NETWORKS)"
 class RefusalLog:
     """At most one line of each wording per address per WINDOW seconds: refused connections,
     failed and refused logins. Those come from people who aren't logged in, so a burst of them
-    must not flood the console, LOG_FILE or push real actions out of SimpleAdmin's record.
+    must not flood the console, LOG_FILE or SimpleAdmin's record.
 
-    The next line for that address says how many were not printed.
+    The next line for that address says how many were not printed. Each wording has its own
+    table, so refused connections from outside can't crowd out failed logins. An IPv6 network
+    (/64) gets PER_NET addresses of its own; past that, one machine may be taking address after
+    address, and the network is counted as one. A full table holds new addresses back to one
+    line a minute, which says so, rather than forgetting an address it is counting.
     """
 
     WINDOW = 60.0
     MAX_IPS = 1024
+    PER_NET = 4
+    FULL_TEXT = " (too many addresses at once: lines from new ones are held back to one a minute%s)"
 
     def __init__(self, now=time.monotonic):
         self._now = now
         self._lock = threading.Lock()
-        self._seen = {}  # ip -> [time of the last printed line, refusals since]
+        self._tables = {}  # text -> {"seen": {key: [time, count]}, "nets": {net: {ip: time}},
+        #                            "full": [time of the last held-back line, held back since]}
 
     @staticmethod
-    def _group(ip):
-        """IPv6 addresses count per /64 network: one machine can take as many as it likes."""
+    def _net(ip):
+        """(address without a scope, its /64) for IPv6, else (ip, None)."""
         try:
-            addr = ipaddress.ip_address(ip)
+            addr = ipaddress.ip_address(ip.split("%", 1)[0])
         except ValueError:
-            return ip
+            return ip, None
         if addr.version == 6 and addr.ipv4_mapped is None:
-            return str(ipaddress.ip_network("%s/64" % addr, strict=False))
-        return ip
+            return str(addr), str(ipaddress.ip_network("%s/64" % addr, strict=False))
+        return ip, None
 
     def note(self, ip, text=REFUSED_TEXT):
         """The line to print for this address (text with %s for it), or None to stay quiet."""
-        key = (text, self._group(ip))
         with self._lock:
             now = self._now()
-            entry = self._seen.get(key)
+            table = self._tables.setdefault(text, {"seen": {}, "nets": {}, "full": [None, 0]})
+            seen, nets = table["seen"], table["nets"]
+            shown, key = ip, ip
+            addr, net = self._net(ip)
+            if net is not None and net not in nets and len(nets) >= self.MAX_IPS:
+                for n in [n for n, m in nets.items()
+                          if all(now - t >= self.WINDOW for t in m.values())]:
+                    del nets[n]
+            if net is not None and net not in nets and len(nets) >= self.MAX_IPS:
+                key = shown = net  # no room to tell its devices apart
+            elif net is not None:
+                members = nets.setdefault(net, {})
+                for old in [a for a, t in members.items() if now - t >= self.WINDOW]:
+                    del members[old]
+                if addr in members or len(members) < self.PER_NET:
+                    members[addr] = now
+                    key = addr
+                else:
+                    key = shown = net
+            entry = seen.get(key)
             if entry and now - entry[0] < self.WINDOW:
                 entry[1] += 1
                 return None
             more = entry[1] if entry else 0
-            if entry is None and len(self._seen) >= self.MAX_IPS:
-                for stale in [k for k, e in self._seen.items() if now - e[0] >= self.WINDOW]:
-                    del self._seen[stale]
-                if len(self._seen) >= self.MAX_IPS:
-                    return None  # all fresh: stay quiet rather than forget one of them
-            self._seen[key] = [now, 0]
-        line = text % ip
+            if entry is None and len(seen) >= self.MAX_IPS:
+                for stale in [k for k, e in seen.items() if now - e[0] >= self.WINDOW]:
+                    del seen[stale]
+                for n in [n for n, m in nets.items() if not m]:
+                    del nets[n]
+                if len(seen) >= self.MAX_IPS:
+                    full = table["full"]
+                    if full[0] is not None and now - full[0] < self.WINDOW:
+                        full[1] += 1
+                        return None
+                    held, table["full"] = full[1], [now, 0]
+                    return text % shown + self.FULL_TEXT % ("; %d not shown" % held if held else "")
+            seen[key] = [now, 0]
+        line = text % shown
         return line + (" (%d more)" % more if more else "")
 
 

@@ -31,6 +31,7 @@ const RANGES = [
 const MAX_HIGHLIGHTS = 5;
 const AROUND_S = 120;
 const AROUND_LIMIT = 1000;  // per side
+const REGEX_SCAN = 4096;
 
 const pad = (n, w = 2) => String(n).padStart(w, "0");
 
@@ -77,9 +78,10 @@ export function marked(text, finders) {
   for (const f of finders) {
     if (!f.re) continue;
     f.re.lastIndex = 0;
+    const subject = f.scan ? text.slice(0, f.scan) : text;
     let m;
     let guard = 0;
-    while ((m = f.re.exec(text)) && guard++ < 1000) {
+    while ((m = f.re.exec(subject)) && guard++ < 1000) {
       if (m[0] === "") {
         f.re.lastIndex += 1;
         continue;
@@ -252,7 +254,8 @@ export function mountLogs(page) {
 
   function finders(q) {
     const list = [];
-    if (q && q.q) list.push({ re: searchRegExp(q.q, q.mode, q.case === "1"), cls: "sa-log-hit", title: "" });
+    // A regular expression looks at the first 4 KB of each message, as the server's does.
+    if (q && q.q) list.push({ re: searchRegExp(q.q, q.mode, q.case === "1"), cls: "sa-log-hit", title: "", scan: q.mode === "regex" ? REGEX_SCAN : 0 });
     lines(highlightBox).slice(0, MAX_HIGHLIGHTS).forEach((term, i) => {
       list.push({ re: searchRegExp(term, "text", false), cls: `sa-log-hl sa-log-hl-${i + 1}`, title: `Highlight ${i + 1}: ${term}` });
     });
@@ -505,7 +508,8 @@ export function mountLogs(page) {
       back,
     );
     aroundBar.hidden = false;
-    search({ around: { entry: e, source: (asked && asked.source) || "system" } });
+    const source = asked && (asked.around ? asked.around.source : asked.source);
+    search({ around: { entry: e, source: source || "system" } });
     back.focus();
   }
 

@@ -83,7 +83,7 @@ test("highlight terms mark in their own colours without filtering", async ({ pag
 
 test("details, copy, filter to the source and the surrounding entries", async ({ page, server, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  const calls = await fake(page, (params) => (params.limit === "2000"
+  const calls = await fake(page, (params) => (params.limit === "1000"
     ? answer({ entries: [e({ id: "z", time: T0 + 60, message: "after" }), ENTRIES[0], e({ id: "y", time: T0 - 60, level: "debug", message: "before" })] })
     : answer()));
   await openLogs(page, server);
@@ -209,4 +209,28 @@ test("a search cut short at 20 seconds says how far back it got and can go furth
   await expect(rows(page)).toHaveCount(1);
   expect(Number(calls[1].until)).toBe(T0 - 3600);
   expect(calls[1].skip).toBe("0");
+});
+
+test("surrounding entries of surrounding entries stay in the same source", async ({ page, server }) => {
+  const calls = await fake(page);
+  await openLogs(page, server);
+  await page.getByLabel("Source", { exact: true }).selectOption("simpleadmin");
+  await expect.poll(() => calls.length).toBe(2);
+  const dialog = page.locator("dialog.sa-log-details");
+  for (const round of [1, 2]) {
+    await rows(page).nth(0).locator(".sa-log-open").click();
+    await dialog.getByRole("button", { name: "Show surrounding entries" }).click();
+    await expect.poll(() => calls.length).toBe(2 + round * 2);
+  }
+  expect(calls.slice(2).map((c) => c.source)).toEqual(Array(4).fill("simpleadmin"));
+});
+
+test("a regular expression marks matches in the first 4 KB only, as the server searches", async ({ page, server }) => {
+  const long = `${"x".repeat(5000)} needle`;
+  await fake(page, () => answer({ entries: [e({ id: "l", message: `needle ${long}` })] }));
+  await openLogs(page, server);
+  await page.getByText("Regex", { exact: true }).click();
+  await page.getByRole("searchbox", { name: "Search the log" }).fill("need\\w+");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(rows(page).first().locator("mark.sa-log-hit")).toHaveCount(1);
 });

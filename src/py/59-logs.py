@@ -48,6 +48,8 @@ _WINDOW_QUICK_S = 2.0  # a window read faster than this doubles the next one
 _WINDOW_LINES = 50_000  # a window that prints more is read again, smaller
 LOG_MAX_SEARCHES = 2  # system-log searches at once
 LOG_REGEX_SCAN = 4096  # a regular expression looks at this much of each message
+LOG_REGEX_ENTRY_S = 1.0  # longest a regular expression may take on one entry
+LOG_SLOT_WAIT_S = LOG_READ_LIMIT_S + 5  # a search waits this long for a free slot
 LOG_MAX_LAST_S = 400 * 86400
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _SYSLOG_BSD = re.compile(r"^([A-Z][a-z]{2}) +(\d{1,2}) (\d\d):(\d\d):(\d\d) (\S+) (.*)$")
@@ -217,8 +219,63 @@ def _nested_repeat(text):
     return walk(parsed)
 
 
-def log_matcher(q):
-    """entry -> True when it passes every filter of the query q."""
+_REGEX_HELPER = """
+import json, re, sys
+src, out = sys.stdin.buffer, sys.stdout.buffer
+head = json.loads(src.readline())
+pattern = re.compile(head["p"], head["f"])
+for line in src:
+    out.write(b"1\\n" if pattern.search(json.loads(line)) else b"0\\n")
+    out.flush()
+"""
+
+
+class RegexHelper:
+    """Runs a search's regular expression in a child Python, one entry at a time, so one that
+    backtracks for ever (Python's re can't be stopped, and holds the whole server while it
+    runs) is killed after LOG_REGEX_ENTRY_S instead."""
+
+    def __init__(self, pattern, limit_s=LOG_REGEX_ENTRY_S):
+        self._limit = limit_s
+        self._proc = subprocess.Popen([sys.executable, "-I", "-S", "-c", _REGEX_HELPER],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, env=_TOOL_ENV, close_fds=True)
+        self._send({"p": pattern.pattern, "f": pattern.flags})
+
+    def _send(self, value):
+        try:
+            self._proc.stdin.write(json.dumps(value).encode() + b"\n")
+            self._proc.stdin.flush()
+        except OSError:
+            raise LogsError(502, "failed", "The regular expression couldn't be run.") from None
+
+    def search(self, text):
+        self._send(text)
+        fd = self._proc.stdout.fileno()
+        ready, _, _ = select.select([fd], [], [], self._limit)
+        if not ready:
+            self.close()
+            raise _log_bad("The regular expression took too long on one entry (over %g s). "
+                           "Write a simpler one." % self._limit)
+        answer = os.read(fd, 2)
+        if not answer:
+            raise LogsError(502, "failed", "The regular expression couldn't be run.")
+        return answer[:1] == b"1"
+
+    def close(self):
+        if self._proc.poll() is None:
+            self._proc.kill()
+        self._proc.wait()
+        for f in (self._proc.stdin, self._proc.stdout):
+            try:
+                f.close()
+            except OSError:
+                pass
+
+
+def log_matcher(q, search=None):
+    """entry -> True when it passes every filter of the query q. search(text) -> bool, when
+    given, runs a regular expression (RegexHelper) instead of this process."""
     levels, since, until = q["levels"], q["since"], q["until"]
     pattern = q["pattern"]
     needle = q["q"] if q["case"] else q["q"].casefold()
@@ -227,6 +284,8 @@ def log_matcher(q):
     user, pid = q["user"], q["pid"]
 
     def found(text):
+        if search is not None:
+            return search(text[:LOG_REGEX_SCAN])
         if pattern is not None:
             return pattern.search(text[:LOG_REGEX_SCAN]) is not None
         return needle in (text if q["case"] else text.casefold())
@@ -252,10 +311,13 @@ def log_matcher(q):
     return match
 
 
-def log_page(entries, q):
+def log_page(entries, q, regex_entry_s=LOG_REGEX_ENTRY_S):
     """The first q['limit'] matches of `entries` (newest first), after skipping q['skip'] matches
     stamped exactly q['until']; with `more` and the `next` page's {until, skip}."""
-    match = log_matcher(q)
+    helper = None
+    if q["mode"] == "regex" and q["pattern"] is not None:
+        helper = RegexHelper(q["pattern"], regex_entry_s)
+    match = log_matcher(q, helper.search if helper else None)
     limit, skip = q["limit"], q["skip"]
     out, more, partial, reached = [], False, None, None
     try:
@@ -274,6 +336,8 @@ def log_page(entries, q):
         if reached is None or reached > q["since"]:
             partial, more = "time", True
     finally:
+        if helper is not None:
+            helper.close()
         close = getattr(entries, "close", None)
         if close:
             close()
@@ -534,7 +598,8 @@ class Logs:
 
     def __init__(self, platform=None, elevated=False, lines=run_lines, has_journald=None,
                  files=LOG_SYSLOG_FILES, clock=time.monotonic, window_lines=_WINDOW_LINES,
-                 max_searches=LOG_MAX_SEARCHES):
+                 max_searches=LOG_MAX_SEARCHES, slot_wait=LOG_SLOT_WAIT_S):
+        self._slot_wait = slot_wait
         self._platform = platform or sys.platform
         self._window_lines = window_lines
         self._slots = threading.BoundedSemaphore(max_searches)
@@ -567,7 +632,8 @@ class Logs:
                     "partial_reason": None}
             notes.append(LOG_NONE_TEXT)
         else:
-            if not self._slots.acquire(blocking=False):
+            # Every search ends by its deadline, so waiting here is bounded.
+            if not self._slots.acquire(timeout=self._slot_wait):
                 raise LogsError(503, "busy", "Other searches of the system log are still running. "
                                              "Try again in a moment.")
             try:
