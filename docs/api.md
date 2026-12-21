@@ -451,9 +451,11 @@ fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
   exactly. A regular expression looks at the first 4 KB of each message, and one that repeats,
   without limit, something that itself repeats (`(a+)+`, `(\w+\s?)+`) is refused: it can run
   for ever. It runs in a separate Python process on batches of 64 entries, which is stopped
-  when a batch takes over 1 s an entry or 5 s in all (`400 bad_request`, "took too long"), so no
+  when a batch takes over 1 s an entry or 2 s in all (`400 bad_request`, "took too long"), so no
   pattern can hold up the server. After a stop at 20 s, `next` starts at the newest entry not
-  yet checked, so none is skipped (on a log slightly out of order a few may show twice). `exclude` is up to 10 terms, one per line, that leave an entry out (substring, any
+  yet checked, so none is skipped (on a log slightly out of order a few may show twice), and
+  never repeats the page it came from. A regex batch under way at 20 s finishes first, so a
+  search can take up to about 24 s. `exclude` is up to 10 terms, one per line, that leave an entry out (substring, any
   case). `unit` (source or unit name, exact, any case), `pid` and `user` (name, or the number
   in `uid`) narrow further. `q`, `unit`, `user` and `exclude` can't hold control characters
   (other than the newlines between `exclude` terms). On macOS, text mode and `pid` also go into the `log show` predicate, as quoted literals
@@ -467,7 +469,7 @@ fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
   macOS reads backwards in windows of 1 minute, doubling while each read takes under 2 s, up to 6
   hours; a window that prints more than 50,000 lines is read again at half the size, and windows
   then grow no larger. At most 2 system-log searches run at once; up to 4 more wait for one to end, and any
-  further one, or one still waiting after 25 s, gets `503 busy`.
+  further one, or one still waiting after 30 s, gets `503 busy`.
 - Each `message` and field is cut at 16 KB and 2000 characters (ending ` [cut]`); `fields` holds up
   to 40 more name/value pairs (journald fields, or macOS subsystem, category, paths, IDs).
 - Not running as administrator / root: `elevated` is `false` and `notes` says some entries are

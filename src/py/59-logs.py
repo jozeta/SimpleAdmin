@@ -49,7 +49,9 @@ _WINDOW_LINES = 50_000  # a window that prints more is read again, smaller
 LOG_MAX_SEARCHES = 2  # system-log searches at once
 LOG_REGEX_SCAN = 4096  # a regular expression looks at this much of each message
 LOG_REGEX_ENTRY_S = 1.0  # longest a regular expression may take on one entry
-LOG_SLOT_WAIT_S = LOG_READ_LIMIT_S + 5  # a search waits this long for a free slot
+# A search waits this long for a free slot: longer than a search runs (20 s, and a regex batch
+# under way may finish up to 2 s later, twice at most).
+LOG_SLOT_WAIT_S = LOG_READ_LIMIT_S + 10
 LOG_MAX_WAITING = 4  # searches waiting for a slot; more are told the log is busy
 LOG_MAX_LAST_S = 400 * 86400
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -231,7 +233,7 @@ for line in src:
     out.flush()
 """
 _REGEX_BATCH = 64
-_REGEX_BATCH_MAX_S = 5.0  # however many entries, a batch that takes longer is refused
+_REGEX_BATCH_MAX_S = 2.0  # however many entries, a batch that takes longer is refused
 
 
 class RegexHelper:
@@ -277,7 +279,8 @@ class RegexHelper:
             if not ready:
                 self.close()
                 raise _log_bad("The regular expression took too long on the log's entries (over "
-                               "%g s an entry). Write a simpler one." % self._limit)
+                               "%g s an entry, or %g s for %d). Write a simpler one."
+                               % (self._limit, _REGEX_BATCH_MAX_S, len(pairs)))
             chunk = os.read(fd, 65536)
             if not chunk:
                 raise LogsError(502, "failed", "The regular expression couldn't be run.")
@@ -413,6 +416,13 @@ def log_page(entries, q, regex_entry_s=LOG_REGEX_ENTRY_S, deadline=None):
         if last == q["until"]:
             same += q["skip"]
         nxt = {"until": last, "skip": same}
+        if out and nxt == {"until": q["until"], "skip": q["skip"]}:
+            # No way on from where reading stopped (a log out of order): go on from the last
+            # entry shown rather than ask for this same page again. (With nothing shown and
+            # nothing checked, asking again is the way on.)
+            last = out[-1]["time"]
+            same = sum(1 for e in out if e["time"] == last)
+            nxt = {"until": last, "skip": same + (q["skip"] if last == q["until"] else 0)}
     return {"entries": out, "more": more, "next": nxt, "partial": partial is not None,
             "partial_reason": partial, "since": q["since"], "until": q["until"]}
 

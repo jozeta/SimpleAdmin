@@ -506,15 +506,15 @@ class ReviewFixTests(unittest.TestCase):
         self.assertTrue(page["partial"])
         self.assertEqual(page["next"], {"until": NOW, "skip": 0})  # nothing was checked yet
 
-    def test_a_batch_may_take_a_second_an_entry(self):
-        # each entry takes ~0.05 s here, a batch of 40 about 2 s: slow, but not refused
+    def test_a_slow_batch_under_its_limit_is_not_refused(self):
+        # each entry takes ~0.04 s here, a batch of 30 over a second: slow, but not refused
         saved = sa._nested_repeat
         sa._nested_repeat = lambda text: False  # let it past the shape check for the test
         try:
             q = query(mode="regex", q=r"(x+x+)+y", since=0)
         finally:
             sa._nested_repeat = saved
-        entries = [entry(NOW - i, "x" * 22) for i in range(40)]
+        entries = [entry(NOW - i, "x" * 21) for i in range(30)]
         page = sa.log_page(iter(entries), q, regex_entry_s=1.0)
         self.assertEqual(page["entries"], [])
 
@@ -542,6 +542,19 @@ class ReviewFixTests(unittest.TestCase):
         with self.assertRaises(sa.LogsError) as cm:
             sa.log_page(iter(entries), q, deadline=time.monotonic() + 3)
         self.assertIn("took too long", cm.exception.message)
+
+    def test_the_next_page_always_moves_on(self):
+        # page 2 (until=NOW): a match a second older, then the deadline at a line stamped later
+        q = query(since=0, q="needle", until=NOW)
+        entries = [entry(NOW - 1, "needle"), entry(NOW + 1, "hay")]
+        ticks = iter([0])
+        saved = sa.time.monotonic
+        sa.time.monotonic = lambda: next(ticks, 100)
+        try:
+            page = sa.log_page(iter(entries), q, deadline=50)
+        finally:
+            sa.time.monotonic = saved
+        self.assertEqual(page["next"], {"until": NOW - 1, "skip": 1})
 
     def test_reached_is_the_newest_entry_not_checked(self):
         q = query(since=0, q="needle")

@@ -204,7 +204,7 @@ test("a search cut short at 20 seconds says how far back it got and can go furth
     : answer({ entries: [], more: true, partial: true, partial_reason: "time", next: { until: T0 - 3600, skip: 0 } })));
   await openLogs(page, server);
   await page.locator(".sa-log-bar-tools").getByText("UTC").click();
-  await expect(page.locator(".sa-log-summary")).toContainText("Searched back to 2026-12-21 08:30:15 in 20 seconds");
+  await expect(page.locator(".sa-log-summary")).toContainText("Searched back to 2026-12-21 08:30:15 in about 20 seconds");
   await page.getByRole("button", { name: "Search further back" }).click();
   await expect(rows(page)).toHaveCount(1);
   expect(Number(calls[1].until)).toBe(T0 - 3600);
