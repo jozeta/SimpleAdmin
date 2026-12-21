@@ -24,7 +24,9 @@ will be in version 1.0. The [milestones](#roadmap) show what exists so far.
 - **Logs** (macOS and Linux): search the system log or SimpleAdmin's own record of logins and
   changes, by text, whole word or regular expression, level, time and source; highlight terms in
   their own colours, open an entry for every field and the minutes around it, and export what you
-  found. See [How to](#how-to).
+  found. An overview counts every match in the range on a timeline by level, with the busiest
+  sources; ready-made searches cover logins, sudo, account changes, crashes and the firewall.
+  See [How to](#how-to).
 - **Services** (macOS and Linux): every systemd service or launchd job with whether it is running,
   stopped or failed; start, stop and restart (each after a confirmation), and details of each. See
   [How to](#how-to).
@@ -65,7 +67,7 @@ Linux, and runs only while you need it.
 | Processes | Every process with name, PID, user, CPU and memory, sortable and searchable and refreshed every 3 s; end or force-end a process after a confirmation; start a command (macOS and Linux; Windows follows) |
 | Terminal | A real terminal (bash/zsh, or PowerShell on Windows) with colours and full-screen programs |
 | Services | Every service with its state; start, stop or restart one (systemd and launchd built; Windows services follow) |
-| Logs | Search the system log (journald, the macOS unified log or syslog) and SimpleAdmin's own record of who did what: text, whole word or regular expression, levels, a time range, source, PID, user and terms to leave out; matches and up to five highlight terms marked; every field of an entry and the minutes around it; export as CSV or JSON (macOS and Linux; Windows follows) |
+| Logs | Search the system log (journald, the macOS unified log or syslog) and SimpleAdmin's own record of who did what: text, whole word or regular expression, levels, a time range, source, PID, user and terms to leave out; matches and up to five highlight terms marked; every field of an entry and the minutes around it; an overview timeline with counts by level and the busiest sources; ready-made searches for logins, sudo, account changes, crashes and the firewall; export as CSV or JSON (macOS and Linux; Windows follows) |
 | Updates | See pending OS and package updates and apply all or some of them |
 | Power | Restart or shut down the machine |
 | Security | Read-only checks of the firewall, disk encryption, automatic updates and other basic protections, and of SimpleAdmin's own settings, each with what to change (macOS and Linux; Windows follows) |
@@ -156,6 +158,18 @@ terminals, log file) once it is merged.
   far back it got and offers **Search further back**. **CSV** and **JSON** export the loaded
   entries; **UTC** switches the times. Choose the **SimpleAdmin** source for who logged in, failed
   to, and what was changed from where. Run as administrator / root to see every entry.
+- **See when things happened:** above the entries, the overview counts every match in the whole
+  range (not only the loaded page): a timeline of columns by level, the count per level and the
+  ten busiest sources. Hover or tab to a column for its counts, click it (or press Enter) to zoom
+  in to that stretch, click a source to search only that one; **Show as a table** lists the same
+  numbers. Very busy logs (Info on macOS can be millions of entries an hour) are counted from
+  the newest back for at most 20 seconds or 200 000 entries; the rest of the range is marked
+  **Not counted**.
+- **Use a ready-made search:** pick one from **Ready-made…** next to Time: logins, sudo, account
+  changes, service failures or crashes, out of memory and the firewall (Linux and macOS each have
+  their own), or logins, file changes, actions and refused connections in SimpleAdmin's record. It
+  fills in a regular expression, the levels and the last 24 hours, and searches; edit any of it
+  and search again.
 - **Use the terminal:** open **Terminal** for your login shell (or `SHELL` from the settings), in
   your home folder, as the account SimpleAdmin runs as. Colours, `top`, `vim` and `less` work, and
   it follows the size of the window. The shell keeps running while you look at other sections; it

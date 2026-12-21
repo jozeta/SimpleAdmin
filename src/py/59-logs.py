@@ -454,6 +454,62 @@ def _page(out, more, nxt, partial, q, reached):
             "reached": reached if partial else None}
 
 
+LOG_SUMMARY_CAP = 200_000  # entries counted at most for one summary
+_BUCKETS = (1, 5, 15, 60, 300, 900, 1800, 3600, 3 * 3600, 6 * 3600, 86400, 7 * 86400)
+LOG_SUMMARY_TOP = 10
+
+
+def summary_bucket(span):
+    """The smallest round bucket size (seconds) that splits `span` into at most 60 buckets."""
+    for size in _BUCKETS:
+        if span / size <= 60:
+            return size
+    return _BUCKETS[-1]
+
+
+def log_summary(entries, q, deadline=None, cap=LOG_SUMMARY_CAP):
+    """Every entry that passes q in its range, counted: by time bucket and level, by level and
+    by source (the top LOG_SUMMARY_TOP). Stops at the deadline or after `cap` entries, saying
+    so (partial, reached)."""
+    since, until = q["since"], q["until"]
+    size = summary_bucket(until - since)
+    first = math.floor(since / size) * size
+    buckets = [{"t": first + i * size, "counts": {}}
+               for i in range(int((until - first) // size) + 1)]
+    levels, sources = collections.Counter(), collections.Counter()
+    total, partial, reached, last = 0, None, None, None
+    helper = matches = None
+    try:
+        if q["mode"] == "regex" and q["pattern"] is not None:
+            helper = RegexHelper(q["pattern"])
+        matches = _matches(entries, q, helper, deadline)
+        for e in matches:
+            if total >= cap:
+                partial, reached = "count", last
+                break
+            total += 1
+            last = e["time"]
+            counts = buckets[min(int((e["time"] - first) // size), len(buckets) - 1)]["counts"]
+            counts[e["level"]] = counts.get(e["level"], 0) + 1
+            levels[e["level"]] += 1
+            sources[e.get("source") or ""] += 1
+    except LogsTimeUp as exc:
+        if exc.reached is None or exc.reached > since:
+            partial, reached = "time", exc.reached
+    finally:
+        if matches is not None:
+            matches.close()
+        if helper is not None:
+            helper.close()
+        close = getattr(entries, "close", None)
+        if close:
+            close()
+    return {"since": since, "until": until, "bucket_s": size, "buckets": buckets,
+            "levels": dict(levels), "total": total,
+            "sources": [{"name": n, "n": c} for n, c in sources.most_common(LOG_SUMMARY_TOP)],
+            "partial": partial is not None, "partial_reason": partial, "reached": reached}
+
+
 def _cut(text, size=LOG_MAX_MESSAGE):
     return text if len(text) <= size else text[:size] + " [cut]"
 
@@ -738,11 +794,21 @@ class Logs:
         return None, None
 
     def search(self, q):
+        return self._run(q, lambda entries, deadline: log_page(entries, q, deadline=deadline),
+                         lambda: _page([], False, None, None, q, None))
+
+    def summary(self, q):
+        """Counts over the whole range (log_summary), read from the newest entry down."""
+        q = dict(q, skip=0, before=None)
+        return self._run(q, lambda entries, deadline: log_summary(entries, q, deadline),
+                         lambda: log_summary(iter(()), q))
+
+    def _run(self, q, use, empty):
         kind, path = self._kind()
         elevated = self._elevated() if callable(self._elevated) else self._elevated
         notes = [] if elevated else [LOG_NOT_ELEVATED_TEXT]
         if kind is None:
-            page = _page([], False, None, None, q, None)
+            page = empty()
             notes.append(LOG_NONE_TEXT)
         else:
             # Every search ends by its deadline, so waiting here is bounded; only a few wait.
@@ -764,8 +830,7 @@ class Logs:
                 deadline = self._clock() + LOG_READ_LIMIT_S
                 source = {"journald": self._journald_entries, "unified": self._unified_entries,
                           "file": self._file_entries}[kind]
-                page = log_page(source(q, deadline, path), q,
-                                deadline=time.monotonic() + LOG_READ_LIMIT_S)
+                page = use(source(q, deadline, path), time.monotonic() + LOG_READ_LIMIT_S)
             finally:
                 self._slots.release()
         page.update(source="system", kind=kind, elevated=bool(elevated), notes=notes)
@@ -904,14 +969,21 @@ class ActivityRecord:
                                 "pid": os.getpid(), "user": None, "uid": None, "unit": None,
                                 "message": _cut(line), "fields": {}})
 
-    def search(self, q):
+    def _newest_first(self):
         with self._lock:
             snapshot = list(self._lines) + list(self._outside)
         snapshot.sort(key=lambda e: e["seq"], reverse=True)
-        snapshot = [{k: v for k, v in e.items() if k != "seq"} for e in snapshot]
-        page = log_page(iter(snapshot), q, deadline=time.monotonic() + LOG_READ_LIMIT_S)
+        return iter([{k: v for k, v in e.items() if k != "seq"} for e in snapshot])
+
+    def search(self, q):
+        page = log_page(self._newest_first(), q, deadline=time.monotonic() + LOG_READ_LIMIT_S)
         page.update(source="simpleadmin", kind="simpleadmin", elevated=True, notes=[])
         return page
+
+    def summary(self, q):
+        out = log_summary(self._newest_first(), q, time.monotonic() + LOG_READ_LIMIT_S)
+        out.update(source="simpleadmin", kind="simpleadmin", elevated=True, notes=[])
+        return out
 
 
 activity_record = ActivityRecord()

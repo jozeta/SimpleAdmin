@@ -3,6 +3,8 @@ import calendar
 import itertools
 import json
 import os
+import pathlib
+import re
 import tempfile
 import threading
 import time
@@ -725,3 +727,100 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(cm.exception.status, 503)
         logs._slots.release()
         logs.search(query())
+
+
+class SummaryTests(unittest.TestCase):
+    def test_bucket_sizes_are_round_and_at_most_60(self):
+        self.assertEqual(sa.summary_bucket(15 * 60), 15)
+        self.assertEqual(sa.summary_bucket(3600), 60)
+        self.assertEqual(sa.summary_bucket(24 * 3600), 1800)
+        self.assertEqual(sa.summary_bucket(7 * 86400), 3 * 3600)
+        self.assertEqual(sa.summary_bucket(30), 1)
+        self.assertEqual(sa.summary_bucket(400 * 86400), 86400 * 7)
+
+    def test_counts_by_time_level_and_source(self):
+        q = query(since=NOW - 600, until=NOW, levels="error,warning,info")
+        entries = ([entry(NOW - 5, source="sshd")] * 3 + [entry(NOW - 70, level="warning")]
+                   + [entry(NOW - 590, level="info", source="cron")] + [entry(NOW - 700)])
+        s = sa.log_summary(iter(entries), q)
+        self.assertEqual(s["bucket_s"], 15)
+        self.assertEqual(s["total"], 5)  # the one before since isn't counted
+        self.assertEqual(s["levels"], {"error": 3, "warning": 1, "info": 1})
+        self.assertEqual(s["sources"], [{"name": "sshd", "n": 4}, {"name": "cron", "n": 1}])
+        self.assertFalse(s["partial"])
+        first = s["buckets"][0]
+        self.assertLessEqual(first["t"], NOW - 600)
+        self.assertTrue(all(b["t"] % 15 == 0 for b in s["buckets"]))
+        busy = next(b for b in s["buckets"] if b["t"] <= NOW - 5 < b["t"] + 15)
+        self.assertEqual(busy["counts"], {"error": 3})
+        self.assertEqual(sum(sum(b["counts"].values()) for b in s["buckets"]), 5)
+        self.assertLessEqual(len(s["buckets"]), 61)
+
+    def test_search_text_and_filters_apply(self):
+        q = query(since=NOW - 600, until=NOW, q="fail")
+        s = sa.log_summary(iter([entry(NOW - 1, "failed"), entry(NOW - 2, "ok")]), q)
+        self.assertEqual(s["total"], 1)
+        q = query(since=NOW - 600, until=NOW, q="fai+l", mode="regex")
+        s = sa.log_summary(iter([entry(NOW - 1, "faiiil"), entry(NOW - 2, "ok")]), q)
+        self.assertEqual(s["total"], 1)
+
+    def test_a_time_up_is_partial_and_says_how_far(self):
+        q = query(since=NOW - 600, until=NOW)
+        s = sa.log_summary(iter([entry(NOW - 1), entry(NOW - 2)]), q, deadline=-1)
+        self.assertTrue(s["partial"])
+        self.assertEqual((s["partial_reason"], s["reached"]), ("time", NOW - 1))
+
+    def test_at_most_so_many_are_counted(self):
+        q = query(since=NOW - 600, until=NOW)
+        s = sa.log_summary(iter([entry(NOW - i / 100) for i in range(50)]), q, cap=10)
+        self.assertEqual((s["total"], s["partial"], s["partial_reason"]), (10, True, "count"))
+        self.assertEqual(s["reached"], NOW - 9 / 100)
+
+    def test_logs_and_record_summaries(self):
+        logs = sa.Logs(platform="linux", elevated=False, lines=FakeLines(lambda a: [
+            json.dumps({"__REALTIME_TIMESTAMP": str(int((NOW - 3) * 1e6)), "PRIORITY": "3",
+                        "MESSAGE": "boom", "SYSLOG_IDENTIFIER": "app"})]), has_journald=True)
+        s = logs.summary(query(since=NOW - 600, until=NOW))
+        self.assertEqual((s["total"], s["kind"], s["source"]), (1, "journald", "system"))
+        self.assertIn(sa.LOG_NOT_ELEVATED_TEXT, s["notes"])
+        rec = sa.ActivityRecord(now=lambda: NOW - 1)
+        rec.add("Error: disk full")
+        s = rec.summary(query(since=NOW - 600, until=NOW))
+        self.assertEqual((s["total"], s["levels"]), (1, {"error": 1}))
+
+
+class PresetTests(unittest.TestCase):
+    """The page's ready-made searches (src/ui/js/logs-presets.js) are accepted by the server."""
+
+    def presets(self):
+        path = pathlib.Path(__file__).resolve().parents[2] / "src/ui/js/logs-presets.js"
+        text = path.read_text(encoding="utf-8")
+        found = re.findall(r'label: "([^"]+)", q: String\.raw`([^`]+)`', text)
+        self.assertGreaterEqual(len(found), 17)
+        return found
+
+    def test_every_preset_is_a_regex_the_server_takes(self):
+        for label, pattern in self.presets():
+            with self.subTest(label):
+                q = sa.parse_log_query({"q": pattern, "mode": "regex",
+                                        "levels": "critical,error,warning,info", "last": "86400"})
+                self.assertEqual(q["mode"], "regex")
+
+    def test_record_presets_match_the_record_wording(self):
+        record = {label: re.compile(p) for label, p in self.presets()
+                  if p.startswith("^")}
+        lines = {
+            "Logins and failed logins": ["Logged in (from 192.168.0.2)",
+                                         "Login failed: wrong password (from 192.168.0.2)"],
+            "File changes": ["Saved /etc/hosts", "Created folder /tmp/x", "Uploaded /tmp/a.txt"],
+            "Process, service and terminal actions": [
+                "Process 812 ended (from 192.168.0.2)", "Started /bin/ls as process 9 (from x)",
+                "Service ssh restarted (from x)", "Terminal opened (from x)"],
+            "Refused connections": ["Refused connection from 8.8.8.8 (not in ALLOWED_NETWORKS)"],
+            "Account changes": ["User bob created (from 192.168.0.2)"],
+        }
+        for label, examples in lines.items():
+            for line in examples:
+                with self.subTest(label=label, line=line):
+                    self.assertTrue(record[label].search(line))
+        self.assertFalse(record["File changes"].search("Logged in (from x)"))

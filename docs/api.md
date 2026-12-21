@@ -489,6 +489,15 @@ fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
   anything, with what it said); `403 feature_off` with `FEATURES["logs"]` off. journalctl runs
   with `--all`, so long messages arrive whole (up to the 16 KB cut).
 
+`GET /api/logs/summary?` with the same query (`limit`, `skip` and `before` are ignored) →
+`{source, kind, since, until, bucket_s, buckets:[{t, counts:{level: n}}], levels:{level: n},
+sources:[{name, n}], total, partial, partial_reason, reached, elevated, notes}`: every matching
+entry in the range counted, by time (`buckets` from the first bucket boundary at or before
+`since`, each `bucket_s` long: 1 s, 5 s, 15 s, 1 min, 5 min, 15 min, 30 min, 1 h, 3 h, 6 h,
+1 day or 7 days, the smallest giving at most 60 buckets), by level, and by source (the top 10).
+Counting stops after 20 s (`partial_reason: "time"`) or 200 000 entries (`"count"`), with
+`reached` how far back it got. Same errors and limits as `/api/logs`.
+
 ## Terminal
 
 Implemented by the Python server (macOS and Linux); the Windows server gets it with ConPTY (contract

@@ -1,6 +1,6 @@
 # Logs: design
 
-Status: step 1 built and merged (2026-12-21); step 2a being built. Replaces the "Logs" part of
+Status: step 1 built and merged (2026-12-21); step 2a (overview, ready-made searches) built. Replaces the "Logs" part of
 `2026-12-21-services-and-logs-design.md`, which was the first draft.
 
 ## Why
@@ -156,9 +156,12 @@ Built in two parts: 2a (overview and ready-made searches), then 2b (files in `/v
   the same 20 s cap and at most 200 000 entries counted. It answers
   `{since, until, bucket_s, buckets:[{t, counts:{level: n}}], levels:{level: n}, sources:[{name, n}],
   total, partial, reached}`. `buckets` cover the range in at most 60 equal steps of a round size
-  (1 s, 5 s, 15 s, 1 min, 5 min, 15 min, 1 h, 3 h, 6 h, 1 day); `sources` is the top 10.
+  (1 s, 5 s, 15 s, 1 min, 5 min, 15 min, 30 min, 1 h, 3 h, 6 h, 1 day, 7 days); `sources` is
+  the top 10.
   `partial` says counting stopped early (time or entry cap) and `reached` how far back it got:
-  the page says so, never a silently short chart (anti-goal).
+  the page says so, never a silently short chart (anti-goal). The stretch older than `reached`
+  is drawn as **Not counted** (45° lines), because on macOS Info alone can be millions of entries
+  an hour and the count often covers only the newest minutes (my call, seen on a real Mac).
   (My call: counting on the server, because counts from the loaded 500 would mislead in exactly
   the cases that matter.)
 - **Timeline** above the results: stacked bars per bucket by level (critical, error, warning,

@@ -7,6 +7,8 @@
 // nodes and <mark> elements.
 import { ApiError, logsApi } from "./api.js";
 import { h, icon, state } from "./dom.js";
+import { mountOverview } from "./logs-overview.js";
+import { PRESET_LEVELS, PRESET_RANGE, presetsFor } from "./logs-presets.js";
 
 const toast = (title, opts) => LadaGlass.toast(title, opts);
 let counter = 0;
@@ -153,6 +155,19 @@ export function mountLogs(page) {
   ]);
   const go = h("button", { class: "lg-btn lg-btn-primary", attrs: { type: "submit" } }, [icon("search"), h("span", { text: "Search" })]);
 
+  // Ready-made searches: the set follows the log the server reads (its answer's kind).
+  const presetId = uid("sa-lpreset");
+  const presetSel = h("select", { class: "lg-select", attrs: { id: presetId, disabled: true } }, [h("option", { text: "Ready-made…", attrs: { value: "" } })]);
+  let systemKind = null;
+  let presetKind;
+  function fillPresets() {
+    const kind = sourceSel.value === "simpleadmin" ? "simpleadmin" : systemKind;
+    if (kind === presetKind) return;
+    presetKind = kind;
+    const list = presetsFor(kind);
+    presetSel.replaceChildren(h("option", { text: "Ready-made…", attrs: { value: "" } }), ...list.map((p, i) => h("option", { text: p.label, attrs: { value: String(i) } })));
+    presetSel.disabled = !list.length;
+  }
   const levelBoxes = new Map();
   const levelChips = h("fieldset", { class: "sa-log-levels" }, [
     h("legend", { class: "lg-sr-only", text: "Levels" }),
@@ -191,6 +206,7 @@ export function mountLogs(page) {
     h("div", { class: "sa-log-row" }, [
       h("div", { class: "sa-log-pick" }, [h("label", { text: "Source", attrs: { for: sourceId } }), sourceSel]),
       h("div", { class: "sa-log-pick" }, [h("label", { text: "Time", attrs: { for: rangeId } }), rangeSel]),
+      h("div", { class: "sa-log-pick" }, [h("label", { class: "lg-sr-only", text: "Ready-made search", attrs: { for: presetId } }), presetSel]),
       custom,
       go,
     ]),
@@ -209,12 +225,57 @@ export function mountLogs(page) {
   const listHost = h("div", { class: "sa-log-host" });
   const olderBtn = h("button", { class: "lg-btn sa-log-older", attrs: { type: "button", hidden: true } }, [h("span", { text: "Load older" })]);
 
+  // Counts over the whole range: a column zooms in, a source filters (logs-overview.js).
+  const overview = mountOverview({
+    fmt: (t, withDate) => stamp(t, utc, withDate),
+    onZoom: (since, until) => {
+      const { q, problem } = fromControls();
+      if (problem) {
+        toast(problem, { type: "bad" });
+        return;
+      }
+      rangeSel.value = "custom";
+      custom.hidden = false;
+      fromBox.value = stamp(Math.floor(since / 60) * 60, utc).slice(0, 16);
+      toBox.value = stamp(Math.ceil(until / 60) * 60, utc).slice(0, 16);
+      delete q.last;
+      newSearch({ ...q, since: String(since), until: String(until) });
+    },
+    onSource: (name) => {
+      unitBox.value = name;
+      more.open = true;
+      submit();
+    },
+  });
+  let summarySeq = 0;
+
+  async function count(q) {
+    const mine = ++summarySeq;
+    overview.loading();
+    try {
+      const answer = await logsApi.summary(q);
+      if (!destroyed && mine === summarySeq) overview.show(answer);
+    } catch (err) {
+      if (!destroyed && mine === summarySeq) overview.fail(describe(err));
+    }
+  }
+
+  // A new search (not Load older, not the entries around one): the list and the counts.
+  function newSearch(q) {
+    around = null;
+    aroundBar.hidden = true;
+    showKey();
+    search(q);
+    count(q);
+  }
+
   page.classList.add("sa-log-page");
   page.append(
     h("header", { class: "sa-page-head" }, [h("h1", { class: "sa-page-title", text: "Logs" })]),
     h("section", { class: "lg-card sa-log-card" }, [form]),
     notes,
     aroundBar,
+    overview.el,
     h("div", { class: "sa-log-bar" }, [summary, h("div", { class: "sa-log-bar-tools" }, [utcField, csvBtn, jsonBtn])]),
     key,
     listHost,
@@ -303,6 +364,10 @@ export function mountLogs(page) {
     } else {
       result = answer;
       asked = q;
+      if (answer.source === "system") {
+        systemKind = answer.kind || null;
+        fillPresets();
+      }
       // A "last …" search continues (Load older) in the range the server used.
       if (q.last !== undefined && typeof answer.since === "number") {
         asked = { ...q, since: String(answer.since), until: String(answer.until) };
@@ -318,10 +383,7 @@ export function mountLogs(page) {
       toast(problem, { type: "bad" });
       return;
     }
-    around = null;
-    aroundBar.hidden = true;
-    showKey();
-    search(q);
+    newSearch(q);
   }
   form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -337,6 +399,21 @@ export function mountLogs(page) {
   sourceSel.addEventListener("change", () => {
     // SimpleAdmin's record is mostly info lines: show every level there by default.
     if (sourceSel.value === "simpleadmin") for (const box of levelBoxes.values()) box.checked = box.value !== "debug";
+    fillPresets();
+    submit();
+  });
+  presetSel.addEventListener("change", () => {
+    const preset = presetsFor(presetKind)[Number(presetSel.value)];
+    presetSel.value = "";
+    if (!preset) return;
+    searchBox.value = preset.q;
+    const regex = form.querySelector(`input[name="${modeId}"][value="regex"]`);
+    if (regex) regex.checked = true;
+    caseBox.checked = false;
+    const wanted = PRESET_LEVELS.split(",");
+    for (const [id, box] of levelBoxes) box.checked = wanted.includes(id);
+    rangeSel.value = PRESET_RANGE;
+    custom.hidden = true;
     submit();
   });
   olderBtn.addEventListener("click", () => {
@@ -347,6 +424,7 @@ export function mountLogs(page) {
   });
   utcBox.addEventListener("change", () => {
     utc = utcBox.checked;
+    overview.redraw();
     render();
   });
   highlightBox.addEventListener("change", () => {
@@ -495,6 +573,7 @@ export function mountLogs(page) {
   function showAround(e) {
     const saved = around ? around.saved : { result, asked };
     around = { entry: e, saved };
+    overview.hide();  // its counts are for the search, not these minutes
     const back = h("button", { class: "lg-btn", attrs: { type: "button" } }, [h("span", { text: "Back to results" })]);
     back.addEventListener("click", () => {
       const s = around.saved;
@@ -504,6 +583,7 @@ export function mountLogs(page) {
       go.removeAttribute("aria-busy");
       result = s.result;
       asked = s.asked;
+      overview.reveal();
       render();
     });
     aroundBar.replaceChildren(
@@ -548,6 +628,7 @@ export function mountLogs(page) {
   return {
     destroy() {
       destroyed = true;
+      overview.destroy();
       for (const d of overlays) d.remove();
       overlays.clear();
     },

@@ -12,7 +12,32 @@ const ENTRIES = [
 ];
 const answer = (over) => ({ source: "system", kind: "journald", entries: ENTRIES, more: false, next: null, partial: false, partial_reason: null, elevated: true, notes: [], ...over });
 
-async function fake(page, reply = () => answer()) {
+// A summary of the last 15 minutes in 15-second buckets: three errors in the last bucket,
+// one warning in the one before, a critical at the start.
+const FIRST = Math.floor((T0 - 900) / 15) * 15;
+const summaryAnswer = (over) => {
+  const buckets = [];
+  for (let t = FIRST; t <= T0; t += 15) buckets.push({ t, counts: {} });
+  buckets[buckets.length - 1].counts = { error: 3 };
+  buckets[buckets.length - 2].counts = { warning: 1 };
+  buckets[0].counts = { critical: 1 };
+  return { source: "system", kind: "journald", since: T0 - 900, until: T0, bucket_s: 15, buckets, levels: { critical: 1, error: 3, warning: 1 },
+    sources: [{ name: "sshd", n: 3 }, { name: "kernel", n: 2 }], total: 5, partial: false, partial_reason: null, reached: null, elevated: true, notes: [], ...over };
+};
+
+async function fakeSummary(page, reply = () => summaryAnswer()) {
+  const calls = [];
+  await page.route("**/api/logs/summary?*", (route) => {
+    const params = Object.fromEntries(new URL(route.request().url()).searchParams);
+    calls.push(params);
+    const body = reply(params, calls.length);
+    return route.fulfill({ status: body.status || 200, contentType: "application/json", body: JSON.stringify(body.json || body) });
+  });
+  return calls;
+}
+
+async function fake(page, reply = () => answer(), summaryReply = undefined) {
+  await fakeSummary(page, summaryReply);
   const calls = [];
   await page.route("**/api/logs?*", (route) => {
     const params = Object.fromEntries(new URL(route.request().url()).searchParams);
@@ -152,12 +177,12 @@ test("local time or UTC, and a custom range in 24-hour time", async ({ page, ser
   await openLogs(page, server);
   await page.locator(".sa-log-bar-tools").getByText("UTC").click();
   await expect(rows(page).nth(0).locator(".sa-log-time")).toHaveText("09:30:15");
-  await page.getByLabel("Time").selectOption("custom");
-  await page.getByLabel("From").fill("2026-12-21 9:00");
-  await page.getByLabel("To").fill("2026-12-21 25:00");
+  await page.getByLabel("Time", { exact: true }).selectOption("custom");
+  await page.getByLabel("From", { exact: true }).fill("2026-12-21 9:00");
+  await page.getByLabel("To", { exact: true }).fill("2026-12-21 25:00");
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(page.getByText("Type To as YYYY-MM-DD HH:MM")).toBeVisible();
-  await page.getByLabel("To").fill("2026-12-21 10:00");
+  await page.getByLabel("To", { exact: true }).fill("2026-12-21 10:00");
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect.poll(() => calls.length).toBe(2);
   expect(Number(calls[1].since)).toBe(Date.UTC(2026, 11, 21, 9, 0) / 1000);
@@ -242,4 +267,111 @@ test("a search that couldn't get further back says so", async ({ page, server })
   await openLogs(page, server);
   await expect(page.locator(".sa-log-summary")).toContainText("couldn't get further back in about 20 seconds");
   await expect(page.getByRole("button", { name: "Search further back" })).toBeHidden();
+});
+
+test.describe("overview", () => {
+  test("counts over the whole range: total, levels, top sources and a timeline", async ({ page, server, cspErrors }) => {
+    await fake(page);
+    await openLogs(page, server);
+    const overview = page.locator(".sa-log-overview");
+    await expect(overview).toContainText("5 entries match");
+    await expect(overview.locator(".sa-log-ov-level")).toHaveText(["Critical1", "Error3", "Warning1"]);
+    await expect(overview.getByRole("button", { name: /^sshd/ })).toContainText("3");
+    // one column per bucket with entries, stacked by level
+    await expect(overview.locator(".sa-log-col")).toHaveCount(3);
+    await expect(overview.locator(".sa-log-col").last().locator(".sa-log-seg")).toHaveCount(1);
+    expect(cspErrors).toEqual([]);
+  });
+
+  test("clicking a column zooms in to that stretch of time", async ({ page, server }) => {
+    const calls = await fake(page);
+    await openLogs(page, server);
+    await expect(page.locator(".sa-log-col")).toHaveCount(3);
+    await page.locator(".sa-log-col").last().click();
+    await expect.poll(() => calls.length).toBe(2);
+    const last = summaryAnswer().buckets.at(-1).t;
+    expect(Number(calls[1].since)).toBe(last);
+    expect(Number(calls[1].until)).toBe(last + 15);
+    expect(calls[1].last).toBeUndefined();
+    await expect(page.getByLabel("Time", { exact: true })).toHaveValue("custom");
+  });
+
+  test("the timeline works from the keyboard and as a table", async ({ page, server }) => {
+    const calls = await fake(page);
+    await openLogs(page, server);
+    const chart = page.getByRole("group", { name: /Entries over time/ });
+    await chart.focus();
+    await page.keyboard.press("End");
+    const tip = page.locator(".sa-log-tip");
+    await expect(tip).toBeVisible();
+    await expect(tip).toContainText("3 Error");
+    await page.keyboard.press("ArrowLeft");
+    await expect(tip).toContainText("1 Warning");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => calls.length).toBe(2);
+    await page.getByText("Show as a table").click();
+    await expect(page.locator(".sa-log-ov-table tbody tr")).toHaveCount(3);
+  });
+
+  test("a top source filters the search", async ({ page, server }) => {
+    const calls = await fake(page);
+    await openLogs(page, server);
+    await page.locator(".sa-log-overview").getByRole("button", { name: /^kernel/ }).click();
+    await expect.poll(() => calls.length).toBe(2);
+    expect(calls[1].unit).toBe("kernel");
+    await expect(page.getByLabel("Source name")).toHaveValue("kernel");
+  });
+
+  test("a count cut short says how far it got", async ({ page, server }) => {
+    await fake(page, undefined, () => summaryAnswer({ partial: true, partial_reason: "time", reached: T0 - 300 }));
+    await openLogs(page, server);
+    await page.locator(".sa-log-bar-tools").getByText("UTC").click();
+    await expect(page.locator(".sa-log-overview")).toContainText("Counted back to 09:25:15 in about 20 seconds");
+    // the stretch that wasn't counted is marked, so it doesn't read as quiet
+    const gap = page.locator(".sa-log-uncounted");
+    await expect(gap).toHaveCount(1);
+    const box = await gap.boundingBox();
+    const plot = await page.locator(".sa-log-svg").boundingBox();
+    expect(box.x).toBeCloseTo(plot.x, 0);
+    expect(box.width / plot.width).toBeGreaterThan(0.6);
+    expect(box.width / plot.width).toBeLessThan(0.75);
+    await expect(page.locator(".sa-log-svg")).toContainText("Not counted");
+  });
+
+  test("a count that reached the cap suggests leaving out levels", async ({ page, server }) => {
+    await fake(page, undefined, () => summaryAnswer({ partial: true, partial_reason: "count", reached: T0 - 60, total: 200000 }));
+    await openLogs(page, server);
+    await expect(page.locator(".sa-log-overview")).toContainText("Leave out Info and Debug, or narrow the search, to count the whole range.");
+    await expect(page.locator(".sa-log-uncounted")).toHaveCount(1);
+  });
+});
+
+test.describe("ready-made searches", () => {
+  const pick = (page) => page.getByLabel("Ready-made search", { exact: true });
+
+  test("the set follows the log the server reads, and a choice fills the controls and searches", async ({ page, server }) => {
+    const calls = await fake(page, (params) => answer({ kind: params.source === "simpleadmin" ? "simpleadmin" : "unified" }));
+    await openLogs(page, server);
+    await expect(pick(page).locator("option")).toContainText(["Ready-made…", "Logins and screen unlocks", "sudo", "Account changes", "Crashes", "Memory pressure", "Firewall"]);
+    await pick(page).selectOption({ label: "Crashes" });
+    await expect.poll(() => calls.length).toBe(2);
+    expect(calls[1].mode).toBe("regex");
+    expect(calls[1].levels).toBe("critical,error,warning,info");
+    expect(calls[1].last).toBe("86400");
+    expect(calls[1].q).toContain("ReportCrash");
+    // what was searched is in the page, editable
+    await expect(page.getByPlaceholder("Search messages and sources")).toHaveValue(calls[1].q);
+    await expect(page.getByLabel("Time", { exact: true })).toHaveValue("86400");
+    await expect(page.locator(".sa-log-levels input:checked")).toHaveCount(4);
+    await expect(pick(page)).toHaveValue("");
+    // SimpleAdmin's own record has its own set
+    await page.getByLabel("Source", { exact: true }).selectOption("simpleadmin");
+    await expect(pick(page).locator("option")).toContainText(["Ready-made…", "Logins and failed logins", "File changes", "Process, service and terminal actions", "Refused connections", "Account changes"]);
+  });
+
+  test("Linux has its own set", async ({ page, server }) => {
+    await fake(page, () => answer({ kind: "journald" }));
+    await openLogs(page, server);
+    await expect(pick(page).locator("option")).toContainText(["Ready-made…", "Logins", "sudo and su", "Account changes", "Service failures", "Kernel and out of memory", "Firewall"]);
+  });
 });

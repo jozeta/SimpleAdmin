@@ -714,3 +714,63 @@ body { min-height: 100dvh; }
 .sa-log-more summary::before { content: "▸"; display: inline-block; transition: transform 0.15s; }
 .sa-log-more[open] summary::before { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) { .sa-log-more summary::before { transition: none; } }
+
+/* ---- Logs overview: counts and the timeline ---------------------------------------------- */
+/* Level colours, checked for colour-blind separation (critical, error and warning a step apart
+   in lightness as well as hue); info and debug are greys, context. */
+.sa-log-page { --sa-lv-critical: #8f1d21; --sa-lv-error: #e0603a; --sa-lv-warning: #f5c23c;
+               --sa-lv-info: #6b7280; --sa-lv-debug: #b8bcc4; }
+:root:not([data-theme="light"]) .sa-log-page { --sa-lv-critical: #f0484e; --sa-lv-error: #f7964a;
+               --sa-lv-warning: #fbe08a; --sa-lv-info: #9aa0a8; --sa-lv-debug: #5c626b; }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .sa-log-page { --sa-lv-critical: #8f1d21; --sa-lv-error: #e0603a; --sa-lv-warning: #f5c23c;
+               --sa-lv-info: #6b7280; --sa-lv-debug: #b8bcc4; }
+}
+.sa-lv-critical { --sa-lv: var(--sa-lv-critical); }
+.sa-lv-error { --sa-lv: var(--sa-lv-error); }
+.sa-lv-warning { --sa-lv: var(--sa-lv-warning); }
+.sa-lv-info { --sa-lv: var(--sa-lv-info); }
+.sa-lv-debug { --sa-lv: var(--sa-lv-debug); }
+.sa-log-overview { margin-top: var(--lg-space-m); padding: var(--lg-space-m); display: grid; gap: var(--lg-space-s); }
+.sa-log-overview[hidden], .sa-log-ov-body[hidden], .sa-log-ov-tablebox[hidden] { display: none; }
+.sa-log-overview[aria-busy="true"] .sa-log-ov-body { opacity: 0.5; }
+.sa-log-ov-head, .sa-log-ov-note { margin: 0; }
+.sa-log-ov-head { font-variant-numeric: tabular-nums; }
+.sa-log-ov-body { display: grid; gap: var(--lg-space-m); }
+.sa-log-ov-side { display: grid; grid-template-columns: minmax(160px, 220px) minmax(0, 1fr); gap: var(--lg-space-s) var(--lg-space-l, 24px); align-items: start; }
+.sa-log-ov-sources { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); column-gap: var(--lg-space-s); }
+.sa-log-chart { position: relative; border-radius: 8px; }
+.sa-log-chart:focus-visible { outline: 2px solid var(--lg-accent); outline-offset: 4px; }
+.sa-log-plot { width: 100%; overflow: hidden; }
+.sa-log-svg { display: block; }
+.sa-log-grid { stroke: var(--lg-line); stroke-width: 1; }
+.sa-log-base { stroke: color-mix(in srgb, var(--lg-text) 30%, transparent); stroke-width: 1; }
+.sa-log-axis { fill: var(--lg-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.sa-log-seg { fill: var(--sa-lv); }
+.sa-log-hit { fill: transparent; cursor: zoom-in; }
+.sa-log-uncounted { stroke: none; }
+.sa-log-hatch { stroke: color-mix(in srgb, var(--lg-text) 14%, transparent); stroke-width: 1.5; }
+.sa-log-uncounted-text { fill: var(--lg-muted); font-size: 12px; }
+.sa-log-col:hover .sa-log-hit, .sa-log-col-on .sa-log-hit { fill: color-mix(in srgb, var(--lg-text) 6%, transparent); }
+.sa-log-tip { position: absolute; top: -8px; transform: translateY(-100%); z-index: 2; pointer-events: none;
+              padding: 8px 10px; border-radius: 8px; background: var(--lg-surface); color: var(--lg-text);
+              box-shadow: 0 4px 16px rgb(0 0 0 / 0.25), inset 0 0 0 1px var(--lg-line); font-size: 0.85rem; white-space: nowrap; }
+.sa-log-tip[hidden] { display: none; }
+.sa-log-tip p { margin: 0; display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+.sa-log-tip-when { color: var(--lg-muted); margin-bottom: 4px !important; }
+.sa-log-key-line { display: inline-block; width: 14px; height: 3px; border-radius: 2px; background: var(--sa-lv); flex: none; }
+.sa-log-ov-levels, .sa-log-ov-sources { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.sa-log-ov-level { display: flex; align-items: center; gap: 8px; min-height: 28px; font-variant-numeric: tabular-nums; }
+.sa-log-ov-level .sa-log-ov-n { margin-left: auto; }
+.sa-log-ov-sub { margin: 0 0 4px; }
+.sa-log-ov-source { width: 100%; justify-content: space-between; min-height: var(--lg-touch); font-variant-numeric: tabular-nums; }
+.sa-log-ov-source .sa-log-ov-word { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sa-log-ov-tablebox summary { cursor: pointer; color: var(--lg-muted); min-height: var(--lg-touch); display: flex; align-items: center; }
+.sa-log-ov-table { font-variant-numeric: tabular-nums; }
+@media (max-width: 700px) {
+  .sa-log-ov-side { grid-template-columns: minmax(0, 1fr); }
+}
+@media (forced-colors: active) {
+  .sa-log-seg { fill: CanvasText; }
+  .sa-log-key-line { background: CanvasText; }
+}

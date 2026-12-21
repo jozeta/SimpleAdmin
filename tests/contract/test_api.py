@@ -1384,3 +1384,22 @@ class LogsTests(ContractCase):
         _, client = self.logged_in(FEATURES={"logs": False})
         resp = client.get("/api/logs")
         self.assertEqual((resp.status, resp.json()["error"]), (403, "feature_off"))
+        resp = client.get("/api/logs/summary")
+        self.assertEqual((resp.status, resp.json()["error"]), (403, "feature_off"))
+
+    def test_summary(self):
+        _, client = self.logged_in()
+        body = client.get("/api/logs/summary?source=simpleadmin&last=600"
+                          "&levels=critical,error,warning,info,debug").json()
+        self.assertEqual(set(body), {"source", "kind", "since", "until", "bucket_s", "buckets",
+                                     "levels", "sources", "total", "partial", "partial_reason",
+                                     "reached", "elevated", "notes"})
+        self.assertEqual(body["bucket_s"], 15)
+        self.assertGreaterEqual(body["total"], 1)  # at least the login
+        self.assertEqual(sum(sum(b["counts"].values()) for b in body["buckets"]), body["total"])
+        self.assertEqual(body["sources"][0]["name"], "simpleadmin")
+        resp = client.get("/api/logs/summary?mode=regex&q=(a%2B)%2B")
+        self.assertEqual(resp.status, 400)
+        body = client.get("/api/logs/summary?last=60").json()
+        self.assertEqual(body["source"], "system")
+        self.assertIn("buckets", body)

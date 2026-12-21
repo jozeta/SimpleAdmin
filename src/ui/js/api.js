@@ -195,6 +195,14 @@ export const logsApi = {
     for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== null && v !== "") params.set(k, String(v));
     return request("GET", `/api/logs?${params}`);
   },
+  // The same query, counted over its whole range (by time, level and source).
+  summary: (q) => {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(q)) {
+      if (v !== undefined && v !== null && v !== "" && !["limit", "skip", "before"].includes(k)) params.set(k, String(v));
+    }
+    return request("GET", `/api/logs/summary?${params}`);
+  },
 };
 
 export const securityApi = {
