@@ -17,7 +17,8 @@ will be in version 1.0. The [milestones](#roadmap) show what exists so far.
 
 - **Files and the editor** (macOS and Linux): browse the folder SimpleAdmin may use, upload
   (several at once, or drag and drop), download, new folder, rename and delete; open text files up
-  to 1 MB in an editor with line numbers that won't overwrite changes made elsewhere. Icons by
+  to 1 MB in an editor with line numbers, syntax colours and the cursor's line and column, that
+  won't overwrite changes made elsewhere. Icons by
   file type, hidden files only when you ask for them, and a right-click menu with new file, cut,
   copy, paste, move to, copy to and properties. See [How to](#how-to).
 - **Security section** (macOS and Linux): a read-only list of this computer's basic protections
@@ -53,7 +54,7 @@ Linux, and runs only while you need it.
 |---|---|
 | Dashboard | Live CPU, memory and GPU graphs, the fullest disk, plus uptime, hostname, OS and IP addresses, and two lines saying whether SimpleAdmin is reachable from your local network and from the internet. GPU usage shows where the system reports it without administrator rights (macOS, AMD and NVIDIA on Linux, Windows) |
 | Files | Browse, upload (drag and drop), download, new file and folder, rename, cut, copy, paste, move, delete and properties from a right-click menu, inside `FILE_ROOT` (macOS and Linux; Windows follows) |
-| Editor | Open and save text files (UTF-8, up to 1 MB) in the browser, with line numbers and a check for changes made elsewhere |
+| Editor | Open and save text files (UTF-8, up to 1 MB) in the browser, with line numbers, syntax colours, "Line X of N, column C" and a check for changes made elsewhere |
 | Processes | Sortable, searchable list; end a process; start a command |
 | Terminal | A real terminal (bash/zsh, or PowerShell on Windows) with colours and full-screen programs |
 | Services | List services and start, stop or restart them (systemd, launchd, Windows services) |
@@ -144,7 +145,11 @@ All settings are at the top of the file, in a clearly marked block. Edit them in
   folder's items and total size), times, permissions and owner. Deleting a folder deletes
   everything in it, after a confirmation that says so. Moving to another disk isn't possible:
   copy, then delete. Times use a 24-hour clock.
-  - *Edit a text file:* click it (files up to 1 MB). **Save** or Ctrl/Cmd+S saves; closing with
+  - *Edit a text file:* click it (files up to 1 MB). Python, JavaScript and TypeScript, JSON,
+    shell scripts, PowerShell, YAML, TOML, INI and other config files (`.conf`, `.cfg`, `.env`,
+    systemd units), Markdown, HTML and XML, CSS and SQL are shown in colour; a script without an
+    extension is recognised by its `#!` line. Files over 200 KB are shown without colours. The
+    line under the text says where the cursor is ("Line 12 of 340, column 4"). **Save** or Ctrl/Cmd+S saves; closing with
     unsaved changes, also with Esc, asks first. If the file changed on disk since you opened it,
     you choose **Overwrite**, **Reload** (losing your changes) or **Cancel**. A file that isn't
     UTF-8 text offers a download instead. Windows line endings (CRLF) are kept. A file that is

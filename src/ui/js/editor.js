@@ -4,11 +4,15 @@
 //   openEditor({path, name, trigger, onSaved}) -> {destroy()}   destroy removes it at once
 // A file whose every line break is CRLF is shown with LF (as a textarea does anyway) and saved with
 // CRLF; a file that mixes them says so and is saved with LF.
-// Closing with unsaved changes asks first, also for Esc. The text only ever goes into a textarea.
+// Closing with unsaved changes asks first, also for Esc. The text only ever goes into a textarea,
+// and, for colours, into text nodes of a layer under it whose text is transparent on top
+// (highlight.js; off over COLOUR_LIMIT). The footer says where the cursor is.
 import { ApiError, filesApi } from "./api.js";
 import { h, icon, state } from "./dom.js";
+import { languageFor, tokens } from "./highlight.js";
 
 export const MAX_TEXT_BYTES = 1024 * 1024;
+export const COLOUR_LIMIT = 200 * 1024;  // characters; above it the text is shown plain
 const toast = (title, opts) => LadaGlass.toast(title, opts);
 let counter = 0;
 
@@ -30,6 +34,11 @@ export function openEditor({ path, name, trigger, onSaved }) {
   const save = h("button", { class: "lg-btn lg-btn-primary", attrs: { type: "button", disabled: true } }, [h("span", { text: "Save" })]);
   const closeBtn = h("button", { class: "lg-btn", attrs: { type: "button", "aria-label": `Close ${name}` } }, [icon("x"), h("span", { text: "Close" })]);
   const gutter = h("div", { class: "sa-ed-gutter", attrs: { "aria-hidden": "true" } });
+  const layer = h("pre", { class: "sa-ed-hl", attrs: { "aria-hidden": "true" } });
+  const where = h("span", { class: "sa-ed-where" });
+  const plainNote = h("span", { class: "sa-ed-plain" });
+  let lang = null;
+  let painting = 0;
   const area = h("textarea", { class: "sa-ed-text", attrs: { spellcheck: "false", autocapitalize: "off", autocomplete: "off", wrap: "off", "aria-label": `Contents of ${name}` } });
   const body = h("div", { class: "sa-ed-body" }, [state({ kind: "loading", title: "Opening…" })]);
   const dialog = h("dialog", { class: "lg-modal sa-editor", attrs: { "aria-labelledby": titleId, "data-lg-static": true } }, [
@@ -49,18 +58,63 @@ export function openEditor({ path, name, trigger, onSaved }) {
     save.disabled = !dirty() || saving;
     status.textContent = saving ? "Saving…" : dirty() ? "Unsaved changes" : expect ? "Saved" : "";
   }
+  let lineCount = 1;
   function numbers() {
     const lines = area.value.split("\n").length;
+    lineCount = lines;
     if (gutter.dataset.lines === String(lines)) return;
     gutter.dataset.lines = String(lines);
     gutter.textContent = Array.from({ length: lines }, (_, i) => i + 1).join("\n");
   }
+  // "Line 12 of 340, column 4" for where the cursor (or the selection's end) is.
+  function position() {
+    const text = area.value;
+    const at = area.selectionDirection === "backward" ? area.selectionStart : area.selectionEnd;
+    let line = 1;
+    for (let i = text.indexOf("\n"); i !== -1 && i < at; i = text.indexOf("\n", i + 1)) line += 1;
+    const column = at - (at === 0 ? 0 : text.lastIndexOf("\n", at - 1) + 1) + 1;
+    where.textContent = `Line ${line} of ${lineCount}, column ${column}`;
+  }
+  // The colour layer, rebuilt at most once a frame; its scroll follows the textarea's.
+  const coloured = () => lang !== null && area.value.length <= COLOUR_LIMIT;
+  function paint() {
+    painting = 0;
+    if (gone) return;
+    let on = coloured();
+    plainNote.textContent = lang !== null && !on ? "Colours are off for files over 200 KB" : "";
+    if (on) {
+      // Into a fragment, not spread as arguments: a file can have far more pieces than a call
+      // takes. Should colouring ever fail, the text is shown plain rather than invisible.
+      try {
+        const frag = document.createDocumentFragment();
+        for (const [kind, text] of tokens(area.value, lang)) frag.append(kind ? h("span", { class: `sa-hl-${kind}`, text }) : text);
+        frag.append(" ");  // keeps a last empty line's height
+        layer.replaceChildren(frag);
+      } catch {
+        on = false;
+      }
+    }
+    if (!on) layer.replaceChildren();
+    body.classList.toggle("sa-ed-coloured", on);
+    follow();
+  }
+  function schedule() {
+    if (!painting) painting = requestAnimationFrame(paint);
+  }
+  function follow() {
+    layer.scrollTop = area.scrollTop;
+    layer.scrollLeft = area.scrollLeft;
+  }
   area.addEventListener("input", () => {
     numbers();
     refresh();
+    position();
+    schedule();
   });
+  for (const type of ["keyup", "click", "select", "focus"]) area.addEventListener(type, position);
   area.addEventListener("scroll", () => {
     gutter.scrollTop = area.scrollTop;
+    follow();
   });
   area.addEventListener("keydown", (event) => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
@@ -115,12 +169,18 @@ export function openEditor({ path, name, trigger, onSaved }) {
       ? "This file mixes line endings; saving uses LF (\\n) throughout." : "";
     area.value = file.text;
     saved = area.value;  // as the textarea holds it (line breaks as \n)
-    body.replaceChildren(h("div", { class: "sa-ed-frame" }, [gutter, area]));
+    lang = languageFor(name, file.text.slice(0, file.text.indexOf("\n") >>> 0));
+    body.replaceChildren(
+      h("div", { class: "sa-ed-frame" }, [gutter, h("div", { class: "sa-ed-stack" }, [layer, area])]),
+      h("footer", { class: "sa-ed-foot lg-muted lg-small" }, [where, plainNote]),
+    );
     numbers();
     refresh();
     area.focus();
     area.setSelectionRange(0, 0);
     area.scrollTop = 0;
+    position();
+    paint();
   }
 
   async function doSave(expected) {
@@ -214,6 +274,7 @@ export function openEditor({ path, name, trigger, onSaved }) {
     destroy() {
       if (gone) return;
       gone = true;
+      if (painting) cancelAnimationFrame(painting);
       for (const box of boxes) box.remove();
       boxes.clear();
       dialog.remove();
