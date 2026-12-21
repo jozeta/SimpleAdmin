@@ -1166,3 +1166,75 @@ class LogFileTests(unittest.TestCase):
         got = [(e["id"], e["message"][:5]) for e in page["entries"]]
         self.assertEqual(got, [(f"f:{13 + 24 * 1024 * 1024 + 1}", "last "),
                                ("f:13", "bbbbb"), ("f:0", "first")])
+
+    def test_out_of_range_time_stamps_are_lines_without_a_time(self):
+        for line in ("0000-01-01 00:00:00 x failed", "2026-13-01T00:00:00Z host prog: failed",
+                     "9999-12-31T23:59:59+99:99 h p: x", "Feb 30 10:00:00 host prog: x"):
+            with self.subTest(line=line):
+                e = sa.file_line_entry(line, 0, NOW)
+                self.assertTrue(e["time"] is None or isinstance(e["time"], float))
+        self.assertIsNone(sa.syslog_entry("2026-13-01T00:00:00Z host prog: failed", 0, NOW))
+
+    def test_the_first_word_after_a_time_is_kept_when_no_program_tag_follows(self):
+        e = sa.file_line_entry("2026-10-30T13:31:34Z ERROR db connection lost", 0, NOW)
+        self.assertEqual((e["message"], e["level"], e["source"]),
+                         ("ERROR db connection lost", "error", ""))
+        self.assertEqual(e["time"], calendar.timegm((2026, 10, 30, 13, 31, 34, 0, 0, 0)))
+        e = sa.file_line_entry("2026-10-30T13:31:34Z box sshd[9]: Failed password", 0, NOW)
+        self.assertEqual((e["source"], e["message"]), ("sshd", "Failed password"))
+
+    def test_a_damaged_gz_file_says_so(self):
+        good = gzip.compress("".join(f"line {i} failed\n" for i in range(20000)).encode())
+        path = os.path.join(self.root, "cut.log.gz")
+        with open(path, "wb") as f:
+            f.write(good[: len(good) // 2])  # still being written
+        page = self.logs().search(query(source="file", file="cut.log.gz", limit=5))
+        self.assertIn(sa.LOG_GZ_DAMAGED_TEXT, page["notes"])
+        self.assertTrue(page["entries"])
+        with open(path, "wb") as f:
+            f.write(good[:20] + b"\xff" * 200 + good[220:])  # corrupt data
+        try:
+            page = self.logs().search(query(source="file", file="cut.log.gz", limit=5))
+            self.assertIn(sa.LOG_GZ_DAMAGED_TEXT, page["notes"])
+        except sa.LogsError as exc:
+            self.assertEqual(exc.status, 415)
+
+    def test_a_linked_root_folder_still_opens(self):
+        self.write("a.log", "x failed\n")
+        link = self.root + "-link"
+        os.symlink(self.root, link)
+        self.addCleanup(os.remove, link)
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True,
+                       lines=FakeLines(lambda a: []), log_root=link)
+        self.assertEqual(len(logs.search(query(source="file", file="a.log"))["entries"]), 1)
+
+    def test_top_level_files_come_first_and_journal_is_skipped(self):
+        for i in range(5):
+            self.write(f"apt/history.log.{i}.gz", "x\n", gz=True)
+        self.write("journal/abc/system.journal", "x\n")
+        self.write("syslog", "x\n")
+        self.write("zz.log", "x\n")
+        files = [f["path"] for f in sa.list_log_files(self.root, limit=3)]
+        self.assertEqual(files, ["syslog", "zz.log", "apt/history.log.0.gz"])
+        self.assertNotIn("journal/abc/system.journal",
+                         [f["path"] for f in sa.list_log_files(self.root)])
+
+    def test_leading_nul_bytes_after_copytruncate_are_skipped(self):
+        with open(os.path.join(self.root, "app.log"), "wb") as f:
+            f.write(b"\x00" * 100_000 + b"line one failed\nline two failed\n")
+        page = self.logs().search(query(source="file", file="app.log"))
+        self.assertEqual([e["message"] for e in page["entries"]],
+                         ["line two failed", "line one failed"])
+
+    def test_a_small_gz_still_being_written_is_read_up_to_its_end(self):
+        good = gzip.compress(b"one failed\ntwo failed\n" * 50)
+        with open(os.path.join(self.root, "w.log.gz"), "wb") as f:
+            f.write(good[:-12])  # no end yet
+        page = self.logs().search(query(source="file", file="w.log.gz", limit=3))
+        self.assertTrue(page["entries"])
+        self.assertIn(sa.LOG_GZ_DAMAGED_TEXT, page["notes"])
+        with open(os.path.join(self.root, "n.log.gz"), "wb") as f:
+            f.write(b"not gzip at all")
+        with self.assertRaises(sa.LogsError) as cm:
+            self.logs().search(query(source="file", file="n.log.gz"))
+        self.assertEqual(cm.exception.status, 415)

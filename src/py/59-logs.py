@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import zlib
 
 LOG_LEVELS = ("critical", "error", "warning", "info", "debug")
 LOG_DEFAULT_LEVELS = ("critical", "error", "warning")
@@ -57,6 +58,8 @@ LOG_LINE_MAX = 64 * 1024  # bytes of one line kept when reading files (the rest 
 _GZ_WINDOW_BYTES = 32 * 1024 * 1024  # lines of a .gz pass kept at most
 LOG_UNTIMED_TEXT = ("Lines without a time are shown in file order and the time range doesn't "
                     "apply to them.")
+LOG_GZ_DAMAGED_TEXT = ("This compressed file ends early or is damaged (it may still be being "
+                       "written): lines after that point aren't searched.")
 LOG_GZ_CUT_TEXT = ("Only the first 256 MB of this compressed file were read: newer lines in it "
                    "aren't searched.")
 LOG_MAX_SEARCHES = 2  # system-log searches at once
@@ -676,7 +679,25 @@ def unified_argv(q, start, end):
 
 
 def syslog_entry(line, offset, now):
-    """One /var/log/syslog or messages line as a log entry, or None when it doesn't parse."""
+    """One /var/log/syslog or messages line as a log entry, or None when it doesn't parse (a
+    time stamp out of range included)."""
+    try:
+        stamped = _syslog_time(line, now)
+    except (ValueError, OverflowError, OSError):
+        return None
+    if stamped is None:
+        return None
+    t, host, rest = stamped
+    tag = _SYSLOG_TAG.match(rest)
+    source, pid, message = (tag.group(1), _int_or_none(tag.group(2)), tag.group(3)) if tag \
+        else ("", None, rest)
+    return {"id": "f:%d" % offset, "time": t, "level": "info", "source": source, "pid": pid,
+            "user": None, "uid": None, "unit": None, "message": _cut(message),
+            "fields": {"host": host}}
+
+
+def _syslog_time(line, now):
+    """(time, host, rest) of a syslog line, else None."""
     m = _SYSLOG_ISO.match(line)
     if m:
         y, mo, d, hh, mm, ss, frac, zone, host, rest = m.groups()
@@ -700,12 +721,7 @@ def syslog_entry(line, offset, now):
         t = time.mktime(fields)
         if t > now + 86400:  # December lines read in January
             t = time.mktime((year - 1,) + fields[1:])
-    tag = _SYSLOG_TAG.match(rest)
-    source, pid, message = (tag.group(1), _int_or_none(tag.group(2)), tag.group(3)) if tag \
-        else ("", None, rest)
-    return {"id": "f:%d" % offset, "time": t, "level": "info", "source": source, "pid": pid,
-            "user": None, "uid": None, "unit": None, "message": _cut(message),
-            "fields": {"host": host}}
+    return t, host, rest
 
 
 def _line_end(f, at, block=65536):
@@ -740,7 +756,7 @@ def _lines_backwards(path, block=65536, below=None):
             chunk = f.read(step) + tail
             lines = chunk.split(b"\n")
             tail_len = len(lines[0]) if len(lines) > 1 else step + tail_len
-            tail = lines[0][:LOG_LINE_MAX]
+            tail = lines[0].lstrip(b"\x00")[:LOG_LINE_MAX]  # NULs: copytruncate's hole
             at = pos + tail_len + 1
             starts = []
             for part in lines[1:]:
@@ -826,10 +842,15 @@ def file_line_entry(line, offset, now):
     with another time stamp their time (and source when a [pid] shows it), other lines no time
     (None). The level is guessed from the words."""
     e = syslog_entry(line, offset, now)
+    if e is not None and not e["source"]:
+        e = None  # no "program:" after the word taken for a host: an app log, read as plain
     if e is None:
         e = {"id": "f:%d" % offset, "time": None, "level": "info", "source": "", "pid": None,
              "user": None, "uid": None, "unit": None, "message": _cut(line), "fields": {}}
-        stamped = _plain_time(line, now)
+        try:
+            stamped = _plain_time(line, now)
+        except (ValueError, OverflowError, OSError):
+            stamped = None  # a time stamp out of range: a line without a time
         if stamped is not None:
             e["time"], rest = stamped
             tag = _HOST_TAG.match(rest)
@@ -841,9 +862,21 @@ def file_line_entry(line, offset, now):
     return e
 
 
+def _gz_readline(text, notes):
+    """At most LOG_LINE_MAX bytes of the next line of a .gz file; b"" at its end, and also
+    where it is cut short or damaged (with a note): what came before is still searched."""
+    try:
+        return text.readline(LOG_LINE_MAX)
+    except (OSError, EOFError, zlib.error):
+        if LOG_GZ_DAMAGED_TEXT not in notes:
+            notes.append(LOG_GZ_DAMAGED_TEXT)
+        return b""
+
+
 def _refuse_binary(head):
-    """LogsError 415 when the first bytes of a file hold NUL bytes: it isn't text."""
-    if b"\x00" in head:
+    """LogsError 415 when the first bytes of a file hold NUL bytes (after any leading ones,
+    which logrotate's copytruncate leaves): it isn't text."""
+    if b"\x00" in head.lstrip(b"\x00")[:4096]:
         raise LogsError(415, "not_text", "This file isn't text (it holds binary data), so it "
                                          "can't be searched.")
 
@@ -852,35 +885,49 @@ def list_log_files(root=LOG_FILES_ROOT, depth=LOG_FILES_DEPTH, limit=LOG_FILES_M
     """The readable regular files in `root` and its folders `depth` deep, no links followed, in
     path order, at most `limit`: [{path (relative), size, mtime, gz}]."""
     out = []
-
-    def walk(folder, rel, level):
-        try:
-            with os.scandir(folder) as it:
-                items = sorted(it, key=lambda d: d.name)
-        except OSError:
-            return
-        for d in items:
+    # Breadth first (the folder's own files before those in its folders), so when the cap is
+    # reached it is deep rotated files that are left out, not the main logs. journald's folder
+    # holds only binary files.
+    level_folders = [(root, "")]
+    for level in range(depth + 1):
+        deeper = []
+        for folder, rel in level_folders:
+            deeper += _list_folder(folder, rel, level < depth, out, limit)
             if len(out) >= limit:
-                return
-            name = d.name if not rel else rel + "/" + d.name
-            try:
-                if d.is_symlink():
-                    continue
-                if d.is_dir(follow_symlinks=False):
-                    if level < depth:
-                        walk(d.path, name, level + 1)
-                    continue
-                if not d.is_file(follow_symlinks=False) or not os.access(d.path, os.R_OK):
-                    continue
-                st = d.stat(follow_symlinks=False)
-            except OSError:
-                continue
-            if _CONTROL.search(name):
-                continue
-            out.append({"path": name, "size": st.st_size, "mtime": st.st_mtime,
-                        "gz": name.endswith(".gz")})
-    walk(root, "", 0)
+                return out
+        level_folders = deeper
     return out
+
+
+def _list_folder(folder, rel, into, out, limit):
+    """Appends the readable files of one folder to `out`; returns its folders to list next."""
+    folders = []
+    try:
+        with os.scandir(folder) as it:
+            items = sorted(it, key=lambda d: d.name)
+    except OSError:
+        return folders
+    for d in items:
+        if len(out) >= limit:
+            return folders
+        name = d.name if not rel else rel + "/" + d.name
+        try:
+            if d.is_symlink():
+                continue
+            if d.is_dir(follow_symlinks=False):
+                if into and not (not rel and d.name == "journal") and not _CONTROL.search(name):
+                    folders.append((d.path, name))
+                continue
+            if not d.is_file(follow_symlinks=False) or not os.access(d.path, os.R_OK):
+                continue
+            st = d.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        if _CONTROL.search(name):
+            continue
+        out.append({"path": name, "size": st.st_size, "mtime": st.st_mtime,
+                    "gz": name.endswith(".gz")})
+    return folders
 
 
 def open_log_file(root, rel):
@@ -890,7 +937,9 @@ def open_log_file(root, rel):
     gone = LogsError(404, "not_found", "That file isn't in %s (any more)." % root)
     parts = rel.split("/")
     try:
-        fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | flags)
+        # the root itself may be a link (log2ram and the like); nothing under it may
+        fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                     | getattr(os, "O_CLOEXEC", 0))
     except OSError:
         raise gone from None
     try:
@@ -1056,14 +1105,27 @@ class Logs:
         f = open_log_file(self._log_root, q["file"])
         try:
             if q["file"].endswith(".gz"):
-                try:
-                    with gzip.GzipFile(fileobj=f, mode="rb") as peek:
-                        _refuse_binary(peek.read(4096))
-                except (OSError, EOFError):
-                    raise LogsError(415, "not_text", "This file isn't a readable gzip file.") \
-                        from None
+                head = b""
+                with gzip.GzipFile(fileobj=f, mode="rb") as peek:
+                    try:
+                        while len(head) < 65536:
+                            piece = peek.read(4096)
+                            if not piece:
+                                break
+                            head += piece
+                    except EOFError:
+                        pass  # cut short (still being written): the rest says so later
+                    except (OSError, zlib.error):
+                        if not head:
+                            raise LogsError(415, "not_text",
+                                            "This file isn't a readable gzip file.") from None
+                _refuse_binary(head)
             else:
-                _refuse_binary(f.read(4096))
+                head = f.read(65536)
+                if not head.strip(b"\x00"):  # all NUL so far (after copytruncate): its end
+                    f.seek(max(0, os.fstat(f.fileno()).st_size - 4096))
+                    head = f.read(4096)
+                _refuse_binary(head)
             got = self._wait(pool, stop)
             if got is None:
                 page = stopped()
@@ -1115,6 +1177,9 @@ class Logs:
         for offset, line in _lines_backwards(f, below=q["before"]):
             if self._clock() > deadline or (stop is not None and stop.is_set()):
                 raise LogsTimeUp(reached=reached, before=offset + 1)  # this line not read
+            line = line.lstrip("\x00")
+            if not line:
+                continue
             e = file_line_entry(line, offset, now)
             if e["time"] is not None:
                 reached = min(reached, e["time"])
@@ -1143,14 +1208,14 @@ class Logs:
                 while True:
                     # At most LOG_LINE_MAX bytes of a line are kept; the rest is read in pieces
                     # of that size and skipped, counted against the cap and the deadline.
-                    raw = text.readline(LOG_LINE_MAX)
+                    raw = _gz_readline(text, notes)
                     if not raw:
                         break
                     number += 1
                     read += len(raw)
                     rest = raw
                     while not rest.endswith(b"\n") and read <= LOG_GZ_MAX_BYTES:
-                        rest = text.readline(LOG_LINE_MAX)
+                        rest = _gz_readline(text, notes)
                         if not rest:
                             break
                         read += len(rest)
