@@ -132,6 +132,15 @@ class LinuxParserTests(unittest.TestCase):
         got, complete = sa.sshd_settings("/c", read, lambda p: ["/d/50-cloud-init.conf"])
         self.assertFalse(complete)
 
+    def test_sshd_include_folder_that_cant_be_listed_is_incomplete(self):
+        files = {"/c": "Include /d/*.conf\nPasswordAuthentication no\n"}
+        _, complete = sa.sshd_settings("/c", files.__getitem__, lambda p: [],
+                                       listable=lambda folder: folder != "/d")
+        self.assertFalse(complete)
+        _, complete = sa.sshd_settings("/c", files.__getitem__, lambda p: [],
+                                       listable=lambda folder: True)
+        self.assertTrue(complete)
+
     def test_sshd_self_include_reads_each_file_once(self):
         reads = []
 
@@ -486,6 +495,18 @@ class LinuxCheckTests(unittest.TestCase):
         self.assertEqual(check["state"], "attention")
         self.assertIn("password", check["detail"].lower())
 
+    def test_ssh_config_that_cant_be_read_cannot_tell(self):
+        system = FakeSystem(unreadable=["/etc/ssh/sshd_config"])
+        self.assertEqual(self.run_checks(system)["ssh"]["state"], "unknown")
+
+    def test_ssh_drop_in_folder_that_cant_be_listed_cannot_tell(self):
+        system = FakeSystem(files={"/etc/ssh/sshd_config":
+                                   "Include /etc/ssh/sshd_config.d/*.conf\n"
+                                   "PasswordAuthentication no\nKbdInteractiveAuthentication no\n"
+                                   "PermitRootLogin no\n"},
+                            unreadable=["/etc/ssh/sshd_config.d"])
+        self.assertEqual(self.run_checks(system)["ssh"]["state"], "unknown")
+
     def test_ssh_unreadable_drop_in_cannot_tell(self):
         class Locked(FakeSystem):
             def read(self, path, whole=False):
@@ -709,6 +730,8 @@ class LocalReadTests(unittest.TestCase):
         os.mkdir(drop_ins)
         os.symlink(secret, os.path.join(drop_ins, "autologin.conf"))
         os.mkdir(os.path.join(drop_ins, "a-folder.conf"))
+        os.symlink(d, os.path.join(drop_ins, "themes.conf"))  # a link to a folder: ignored
+        os.mkfifo(os.path.join(drop_ins, "pipe.conf"))  # not a settings file: ignored
         os.chmod(secret, 0)
         os.chmod(locked, 0)
 

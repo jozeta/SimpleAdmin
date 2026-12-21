@@ -20324,12 +20324,14 @@ def parse_apt_periodic(text):
 _SSHD_MAX_FILES = 64
 
 
-def sshd_settings(path, read, glob):
+def sshd_settings(path, read, glob, listable=None):
     """(settings, complete): the global sshd keywords (lower case) as sshd reads them, the first
     value winning, Include expanded in place, stopping at the first Match block (what follows is
     conditional). complete is False when a file couldn't be read (often: only root may) or there
-    were more than _SSHD_MAX_FILES files, so the settings may not be what sshd uses."""
-    state = {"out": {}, "seen": set(), "complete": True}
+    were more than _SSHD_MAX_FILES files, or an Include folder couldn't be listed, so the
+    settings may not be what sshd uses."""
+    state = {"out": {}, "seen": set(), "complete": True,
+             "listable": listable or (lambda folder: True)}
     _sshd_into(state, path, read, glob, top=True)
     return state["out"], state["complete"]
 
@@ -20362,6 +20364,8 @@ def _sshd_into(state, path, read, glob, top=False):
             for pattern in value.split():
                 if not pattern.startswith("/"):
                     pattern = "/etc/ssh/" + pattern
+                if not state["listable"](os.path.dirname(pattern)):
+                    state["complete"] = False
                 for name in glob(pattern):
                     if not _sshd_into(state, name, read, glob):
                         return False
@@ -20416,10 +20420,10 @@ class LocalSystem:
         return not stat.S_ISDIR(st.st_mode) or os.access(folder, os.R_OK | os.X_OK)
 
     def glob(self, pattern):
-        """Matching paths, sorted, without real folders. A link whose target can't be read
-        stays, so reading it fails and says so."""
+        """Matching regular files, sorted. A link whose target can't be looked at (no
+        permission, or gone) stays, so reading it says which."""
         return sorted(p for p in _glob.glob(pattern)
-                      if os.path.islink(p) or not os.path.isdir(p))
+                      if os.path.isfile(p) or (os.path.islink(p) and not os.path.exists(p)))
 
 
 def _short(text):
@@ -20796,9 +20800,10 @@ def _linux_updates(system):
 
 def _linux_ssh(system):
     path = "/etc/ssh/sshd_config"
-    if not system.exists(path):
+    text, unread = _read_judged(system, path)
+    if text is None and not unread:  # sshd isn't installed
         return None
-    conf, complete = sshd_settings(path, system.read, system.glob)
+    conf, complete = sshd_settings(path, system.read, system.glob, system.listable)
     # Passwords also work through keyboard-interactive sign-in when PAM is on.
     kbd = conf.get("kbdinteractiveauthentication", conf.get("challengeresponseauthentication",
                                                             "yes"))
