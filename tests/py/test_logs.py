@@ -3,6 +3,8 @@ import calendar
 import itertools
 import json
 import os
+import pathlib
+import re
 import tempfile
 import threading
 import time
@@ -233,7 +235,7 @@ class FakeLines:
         self.fn = fn
         self.calls = []
 
-    def __call__(self, argv, deadline):
+    def __call__(self, argv, deadline, stop=None):
         self.calls.append(argv)
         return iter(self.fn(argv))
 
@@ -712,16 +714,260 @@ class ReviewFixTests(unittest.TestCase):
     def test_a_search_waits_for_a_free_slot(self):
         logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: []),
                        has_journald=True, max_searches=1, slot_wait=0.2)
-        self.assertTrue(logs._slots.acquire(blocking=False))
-        threading.Timer(0.05, logs._slots.release).start()
+        self.assertTrue(logs._slots["slots"].acquire(blocking=False))
+        threading.Timer(0.05, logs._slots["slots"].release).start()
         logs.search(query())  # got the slot once the other search ended
 
     def test_only_a_few_searches_at_once(self):
         logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: []),
                        has_journald=True, max_searches=1, slot_wait=0.1)
-        self.assertTrue(logs._slots.acquire(blocking=False))
+        self.assertTrue(logs._slots["slots"].acquire(blocking=False))
         with self.assertRaises(sa.LogsError) as cm:
             logs.search(query())
         self.assertEqual(cm.exception.status, 503)
-        logs._slots.release()
+        logs._slots["slots"].release()
         logs.search(query())
+
+
+class SummaryTests(unittest.TestCase):
+    def test_bucket_sizes_are_round_and_at_most_60(self):
+        self.assertEqual(sa.summary_bucket(15 * 60), 15)
+        self.assertEqual(sa.summary_bucket(3600), 60)
+        self.assertEqual(sa.summary_bucket(24 * 3600), 1800)
+        self.assertEqual(sa.summary_bucket(7 * 86400), 3 * 3600)
+        self.assertEqual(sa.summary_bucket(30), 1)
+        self.assertEqual(sa.summary_bucket(400 * 86400), 86400 * 7)
+
+    def test_counts_by_time_level_and_source(self):
+        q = query(since=NOW - 600, until=NOW, levels="error,warning,info")
+        entries = ([entry(NOW - 5, source="sshd")] * 3 + [entry(NOW - 70, level="warning")]
+                   + [entry(NOW - 590, level="info", source="cron")] + [entry(NOW - 700)])
+        s = sa.log_summary(iter(entries), q)
+        self.assertEqual(s["bucket_s"], 15)
+        self.assertEqual(s["total"], 5)  # the one before since isn't counted
+        self.assertEqual(s["levels"], {"error": 3, "warning": 1, "info": 1})
+        self.assertEqual(s["sources"], [{"name": "sshd", "n": 4}, {"name": "cron", "n": 1}])
+        self.assertFalse(s["partial"])
+        first = s["buckets"][0]
+        self.assertLessEqual(first["t"], NOW - 600)
+        self.assertTrue(all(b["t"] % 15 == 0 for b in s["buckets"]))
+        busy = next(b for b in s["buckets"] if b["t"] <= NOW - 5 < b["t"] + 15)
+        self.assertEqual(busy["counts"], {"error": 3})
+        self.assertEqual(sum(sum(b["counts"].values()) for b in s["buckets"]), 5)
+        self.assertLessEqual(len(s["buckets"]), 61)
+
+    def test_search_text_and_filters_apply(self):
+        q = query(since=NOW - 600, until=NOW, q="fail")
+        s = sa.log_summary(iter([entry(NOW - 1, "failed"), entry(NOW - 2, "ok")]), q)
+        self.assertEqual(s["total"], 1)
+        q = query(since=NOW - 600, until=NOW, q="fai+l", mode="regex")
+        s = sa.log_summary(iter([entry(NOW - 1, "faiiil"), entry(NOW - 2, "ok")]), q)
+        self.assertEqual(s["total"], 1)
+
+    def test_a_time_up_is_partial_and_says_how_far(self):
+        q = query(since=NOW - 600, until=NOW)
+        s = sa.log_summary(iter([entry(NOW - 1), entry(NOW - 2)]), q, deadline=-1)
+        self.assertTrue(s["partial"])
+        self.assertEqual((s["partial_reason"], s["reached"]), ("time", NOW - 1))
+
+    def test_at_most_so_many_are_counted(self):
+        q = query(since=NOW - 600, until=NOW)
+        s = sa.log_summary(iter([entry(NOW - i / 100) for i in range(50)]), q, cap=10)
+        self.assertEqual((s["total"], s["partial"], s["partial_reason"]), (10, True, "count"))
+        self.assertEqual(s["reached"], NOW - 9 / 100)
+
+    def test_logs_and_record_summaries(self):
+        logs = sa.Logs(platform="linux", elevated=False, lines=FakeLines(lambda a: [
+            json.dumps({"__REALTIME_TIMESTAMP": str(int((NOW - 3) * 1e6)), "PRIORITY": "3",
+                        "MESSAGE": "boom", "SYSLOG_IDENTIFIER": "app"})]), has_journald=True)
+        s = logs.summary(query(since=NOW - 600, until=NOW))
+        self.assertEqual((s["total"], s["kind"], s["source"]), (1, "journald", "system"))
+        self.assertIn(sa.LOG_NOT_ELEVATED_TEXT, s["notes"])
+        rec = sa.ActivityRecord(now=lambda: NOW - 1)
+        rec.add("Error: disk full")
+        s = rec.summary(query(since=NOW - 600, until=NOW))
+        self.assertEqual((s["total"], s["levels"]), (1, {"error": 1}))
+
+
+class PresetTests(unittest.TestCase):
+    """The page's ready-made searches (src/ui/js/logs-presets.js) are accepted by the server."""
+
+    def presets(self):
+        path = pathlib.Path(__file__).resolve().parents[2] / "src/ui/js/logs-presets.js"
+        text = path.read_text(encoding="utf-8")
+        found = re.findall(r'label: "([^"]+)", q: String\.raw`([^`]+)`', text)
+        self.assertGreaterEqual(len(found), 17)
+        return found
+
+    def test_every_preset_is_a_regex_the_server_takes(self):
+        for label, pattern in self.presets():
+            with self.subTest(label):
+                q = sa.parse_log_query({"q": pattern, "mode": "regex",
+                                        "levels": "critical,error,warning,info", "last": "86400"})
+                self.assertEqual(q["mode"], "regex")
+
+    def test_record_presets_match_the_record_wording(self):
+        record = {label: re.compile(p) for label, p in self.presets()
+                  if p.startswith("^")}
+        lines = {
+            "Logins and failed logins": ["Logged in (from 192.168.0.2)",
+                                         "Login failed: wrong password (from 192.168.0.2)"],
+            "File changes": ["Saved /etc/hosts", "Created folder /tmp/x", "Uploaded /tmp/a.txt"],
+            "Process, service and terminal actions": [
+                "Process 812 ended (from 192.168.0.2)", "Started /bin/ls as process 9 (from x)",
+                "Service ssh restarted (from x)", "Terminal opened (from x)"],
+            "Refused connections": ["Refused connection from 8.8.8.8 (not in ALLOWED_NETWORKS)"],
+            "Account changes": ["User bob created (from 192.168.0.2)"],
+        }
+        for label, examples in lines.items():
+            for line in examples:
+                with self.subTest(label=label, line=line):
+                    self.assertTrue(record[label].search(line))
+        self.assertFalse(record["File changes"].search("Logged in (from x)"))
+
+
+class SummaryReviewTests(unittest.TestCase):
+    def test_any_span_gives_at_most_60_buckets(self):
+        for span in (400 * 86400, 10 ** 9, 10 ** 13, 10 ** 15):
+            with self.subTest(span=span):
+                self.assertLessEqual(span / sa.summary_bucket(span), 60)
+        q = query(since=-1e13, until=0.0)
+        s = sa.log_summary(iter(()), q)
+        self.assertLessEqual(len(s["buckets"]), 61)
+
+    def slow_journal(self, gate):
+        line = json.dumps({"__REALTIME_TIMESTAMP": str(int((NOW - 1) * 1e6)), "PRIORITY": "3",
+                           "MESSAGE": "x", "SYSLOG_IDENTIFIER": "app"})
+
+        def lines(argv):
+            def endless():
+                while True:
+                    gate.wait()
+                    time.sleep(0.001)
+                    yield line
+            return endless()
+        return FakeLines(lines)
+
+    def test_summaries_dont_take_the_search_slots(self):
+        gate = threading.Event()
+        gate.set()
+        logs = sa.Logs(platform="linux", elevated=True, lines=self.slow_journal(gate),
+                       has_journald=True, max_searches=1, slot_wait=0.2)
+        t = threading.Thread(target=logs.summary, args=(query(since=NOW - 600, until=NOW),),
+                             kwargs={"owner": "a"}, daemon=True)
+        t.start()
+        time.sleep(0.2)
+        page = logs.search(query(since=NOW - 600, until=NOW, limit=5))  # not 503 busy
+        self.assertEqual(len(page["entries"]), 5)
+        logs.summary(query(since=NOW - 600, until=NOW), owner="a", cap=10)  # stops the first
+        t.join(5)
+        self.assertFalse(t.is_alive())
+
+    def test_a_newer_summary_stops_the_older_one_from_the_same_login(self):
+        gate = threading.Event()
+        gate.set()
+        logs = sa.Logs(platform="linux", elevated=True, lines=self.slow_journal(gate),
+                       has_journald=True)
+        out = {}
+        t = threading.Thread(target=lambda: out.update(
+            first=logs.summary(query(since=NOW - 600, until=NOW), owner="a")), daemon=True)
+        t.start()
+        time.sleep(0.3)
+        started = time.monotonic()
+        second = logs.summary(query(since=NOW - 600, until=NOW), owner="a", cap=10)
+        t.join(5)
+        self.assertFalse(t.is_alive())
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertTrue(out["first"]["partial"])
+        self.assertEqual(second["total"], 10)
+        self.assertEqual(out["first"]["partial_reason"], "stopped")
+
+    def test_a_stop_ends_a_tool_that_prints_nothing(self):
+        stop = threading.Event()
+        threading.Timer(0.3, stop.set).start()
+        started = time.monotonic()
+        with self.assertRaises(sa.LogsTimeUp):
+            list(sa.run_lines(["/bin/sleep", "30"], time.monotonic() + 20, stop))
+        self.assertLess(time.monotonic() - started, 3)
+
+    def test_a_quiet_reader_is_stopped_by_a_newer_summary(self):
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True,
+                       lines=lambda argv, deadline, stop=None: sa.run_lines(
+                           ["/bin/sleep", "30"], deadline, stop))
+        out = {}
+        t = threading.Thread(target=lambda: out.update(
+            first=logs.summary(query(since=NOW - 600, until=NOW), owner="a")), daemon=True)
+        t.start()
+        time.sleep(0.3)
+        started = time.monotonic()
+        threading.Thread(target=logs.summary, args=(query(since=NOW - 600, until=NOW),),
+                         kwargs={"owner": "a"}, daemon=True).start()
+        t.join(5)
+        self.assertFalse(t.is_alive())
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual(out["first"]["partial_reason"], "stopped")
+
+    def test_waiting_counts_dont_crowd_out_searches(self):
+        gate = threading.Event()
+        gate.set()
+        logs = sa.Logs(platform="linux", elevated=True, lines=self.slow_journal(gate),
+                       has_journald=True, max_searches=1, slot_wait=3)
+        stops = []
+        for i in range(sa.LOG_MAX_WAITING + 1):  # one counting, the rest waiting
+            t = threading.Thread(target=logs.summary, args=(query(since=NOW - 600, until=NOW),),
+                                 kwargs={"owner": f"o{i}", "cap": 10 ** 9}, daemon=True)
+            t.start()
+            stops.append(t)
+        time.sleep(0.3)
+        page = logs.search(query(since=NOW - 600, until=NOW, limit=5))  # not 503 busy
+        self.assertEqual(len(page["entries"]), 5)
+
+    def test_stopped_counts_leave_their_waiting_places_at_once(self):
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True, max_searches=1,
+                       slot_wait=10, lines=FakeLines(lambda a: [json.dumps({
+                           "__REALTIME_TIMESTAMP": str(int((NOW - 1) * 1e6)), "PRIORITY": "3",
+                           "MESSAGE": "x", "SYSLOG_IDENTIFIER": "app"})]))
+        self.assertTrue(logs._summary_slots["slots"].acquire(blocking=False))  # a count running
+        out = {}
+
+        def count(i):
+            out[i] = logs.summary(query(since=NOW - 600, until=NOW), owner="a")
+        threads = []
+        for i in range(sa.LOG_MAX_WAITING + 2):  # more than there are waiting places
+            t = threading.Thread(target=count, args=(i,), daemon=True)
+            t.start()
+            threads.append(t)
+            time.sleep(0.1)
+        for t in threads[:-1]:
+            t.join(2)
+            self.assertFalse(t.is_alive())  # stopped by the next one, didn't wait 10 s
+        self.assertTrue(all(out[i]["partial_reason"] == "stopped" for i in range(len(threads) - 1)))
+        logs._summary_slots["slots"].release()
+        threads[-1].join(5)
+        self.assertEqual(out[len(threads) - 1]["total"], 1)  # the newest got its counts
+
+    def test_the_newest_count_gets_the_place_of_the_one_it_stopped(self):
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True, max_searches=1,
+                       slot_wait=10, lines=FakeLines(lambda a: [json.dumps({
+                           "__REALTIME_TIMESTAMP": str(int((NOW - 1) * 1e6)), "PRIORITY": "3",
+                           "MESSAGE": "x", "SYSLOG_IDENTIFIER": "app"})]))
+        self.assertTrue(logs._summary_slots["slots"].acquire(blocking=False))
+        out = {}
+
+        def count(owner, key):
+            try:
+                out[key] = logs.summary(query(since=NOW - 600, until=NOW), owner=owner)
+            except sa.LogsError as exc:
+                out[key] = exc.status
+        waiters = [threading.Thread(target=count, args=(f"o{i}", i), daemon=True)
+                   for i in range(sa.LOG_MAX_WAITING)]  # o0 is this page's older count
+        for t in waiters:
+            t.start()
+        time.sleep(0.3)  # every waiting place taken
+        newest = threading.Thread(target=count, args=("o0", "new"), daemon=True)
+        newest.start()
+        time.sleep(0.6)
+        logs._summary_slots["slots"].release()
+        newest.join(10)
+        self.assertEqual(out[0]["partial_reason"], "stopped")
+        self.assertEqual(out["new"]["total"], 1)  # not 503 busy

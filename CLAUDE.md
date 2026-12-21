@@ -17,7 +17,8 @@ power. The full design, with goals, non-goals and every decision, is in
 
 Status: on the Python server (macOS and Linux), the dashboard (0.2), Files with the editor and
 Processes (0.3), the Terminal (0.4), Services and Logs step 1 (search) (0.5) are built, and Users
-and Security ahead of schedule (0.7); Logs steps 2 (investigate) and 3 (follow, share) are next,
+and Security ahead of schedule (0.7), and Logs step 2a (overview, ready-made searches); Logs steps 2b
+(files in /var/log) and 3 (follow, share) are next,
 per `docs/superpowers/specs/2026-12-21-logs-design.md`. The Windows server is built separately (unmerged branch) and
 gets each section's Windows backend in turn. Milestones: 0.2 foundation and
 dashboard → 0.3 files and processes → 0.4 terminal → 0.5 services and logs → 0.6 updates and power →
@@ -65,7 +66,7 @@ src/py/NN-*.py     macOS/Linux backend, in numbered parts joined in order by bui
                    shell in a pseudo-terminal for WS /ws/terminal; 58-services: systemd units
                    and launchd jobs, ids checked against the listing before any tool runs;
                    59-logs: journald, the macOS unified log, syslog files and SimpleAdmin's own
-                   record, searched newest first with a 20 s cap)
+                   record, searched newest first with a 20 s cap, and counted for the overview)
 src/ps/NN-*.ps1    Windows backend: system actions in PowerShell
 src/cs/NN-*.cs     Windows network core (TLS, HTTP, WebSockets, ConPTY), compiled at start via Add-Type
 vendor/            lada-glass/2.6.0/, xterm-6.0.0/ (patched for the CSP: see its PATCHES.md)

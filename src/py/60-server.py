@@ -143,7 +143,7 @@ def feature_for(path):
         return "processes"
     if path == "/api/services" or path.startswith("/api/services/"):
         return "services"
-    if path == "/api/logs":
+    if path == "/api/logs" or path.startswith("/api/logs/"):
         return "logs"
     return FEATURE_PATHS.get(path)
 
@@ -753,6 +753,7 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", "/api/services/info"): self._api_services_info,
             ("POST", "/api/services/action"): self._api_services_action,
             ("GET", "/api/logs"): self._api_logs,
+            ("GET", "/api/logs/summary"): self._api_logs_summary,
             ("POST", "/api/keepalive"): self._api_keepalive,
             ("POST", "/api/stop"): self._api_stop,
             ("GET", "/ws/stats"): self._ws_stats,
@@ -1002,12 +1003,21 @@ class Handler(BaseHTTPRequestHandler):
             + " (from %s)" % _printable(self._client_ip()))
 
     def _api_logs(self, token):
+        self._logs_call(lambda q: (activity_record if q["source"] == "simpleadmin"
+                                   else self.server.logs).search(q))
+
+    def _api_logs_summary(self, token):
+        # A page's newer count stops its older one: it only wants the newest. The owner is the
+        # login and the page's own id, so two tabs don't stop each other's counts.
+        view = self._query().get("view", "")
+        owner = (token, view if re.fullmatch(r"[A-Za-z0-9]{1,32}", view) else "")
+        self._logs_call(lambda q: activity_record.summary(q) if q["source"] == "simpleadmin"
+                        else self.server.logs.summary(q, owner=owner))
+
+    def _logs_call(self, run):
         try:
             q = parse_log_query(self._query())
-            if q["source"] == "simpleadmin":
-                result = activity_record.search(q)
-            else:
-                result = self.server.logs.search(q)
+            result = run(q)
         except LogsError as exc:
             self._error(exc.status, exc.code, exc.message)
             return

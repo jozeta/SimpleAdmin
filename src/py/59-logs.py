@@ -349,7 +349,7 @@ def _file_start(e):
     return int(entry_id[2:]) if entry_id.startswith("f:") else None
 
 
-def _matches(entries, q, helper, deadline):
+def _matches(entries, q, helper, deadline, stop=None):
     """The entries that pass q, in order. With a helper, the regular expression is run on
     batches, each finished even past the deadline (it has its own limit). At the deadline,
     LogsTimeUp names the newest entry not yet checked: the next page starts there, so nothing
@@ -363,7 +363,8 @@ def _matches(entries, q, helper, deadline):
         return [e for e, ok in zip(pending, found) if ok]
     try:
         for e in entries:
-            if deadline is not None and time.monotonic() > deadline:
+            if (deadline is not None and time.monotonic() > deadline) \
+                    or (stop is not None and stop.is_set()):
                 if batch:
                     yield from verdicts()
                 start = _file_start(e)
@@ -452,6 +453,64 @@ def _page(out, more, nxt, partial, q, reached):
     return {"entries": out, "more": bool(more), "next": nxt, "partial": partial is not None,
             "partial_reason": partial, "since": q["since"], "until": q["until"],
             "reached": reached if partial else None}
+
+
+LOG_SUMMARY_CAP = 200_000  # entries counted at most for one summary
+_BUCKETS = (1, 5, 15, 60, 300, 900, 1800, 3600, 3 * 3600, 6 * 3600, 86400, 7 * 86400)
+LOG_SUMMARY_TOP = 10
+
+
+def summary_bucket(span):
+    """The smallest round bucket size (seconds) that splits `span` into at most 60 buckets."""
+    for size in _BUCKETS:
+        if span / size <= 60:
+            return size
+    return math.ceil(span / 60 / 86400) * 86400  # whole days, however long the range
+
+
+def log_summary(entries, q, deadline=None, cap=LOG_SUMMARY_CAP, stop=None):
+    """Every entry that passes q in its range, counted: by time bucket and level, by level and
+    by source (the top LOG_SUMMARY_TOP). Stops at the deadline, after `cap` entries or once the
+    `stop` event is set, saying so (partial, reached)."""
+    since, until = q["since"], q["until"]
+    size = summary_bucket(until - since)
+    first = math.floor(since / size) * size
+    buckets = [{"t": first + i * size, "counts": {}}
+               for i in range(int((until - first) // size) + 1)]
+    levels, sources = collections.Counter(), collections.Counter()
+    total, partial, reached, last = 0, None, None, None
+    helper = matches = None
+    try:
+        if q["mode"] == "regex" and q["pattern"] is not None:
+            helper = RegexHelper(q["pattern"])
+        matches = _matches(entries, q, helper, deadline, stop)
+        for e in matches:
+            if total >= cap:
+                partial, reached = "count", last
+                break
+            total += 1
+            last = e["time"]
+            counts = buckets[min(int((e["time"] - first) // size), len(buckets) - 1)]["counts"]
+            counts[e["level"]] = counts.get(e["level"], 0) + 1
+            levels[e["level"]] += 1
+            sources[e.get("source") or ""] += 1
+    except LogsTimeUp as exc:
+        if stop is not None and stop.is_set():
+            partial, reached = "stopped", exc.reached  # a newer count took over
+        elif exc.reached is None or exc.reached > since:
+            partial, reached = "time", exc.reached
+    finally:
+        if matches is not None:
+            matches.close()
+        if helper is not None:
+            helper.close()
+        close = getattr(entries, "close", None)
+        if close:
+            close()
+    return {"since": since, "until": until, "bucket_s": size, "buckets": buckets,
+            "levels": dict(levels), "total": total,
+            "sources": [{"name": n, "n": c} for n, c in sources.most_common(LOG_SUMMARY_TOP)],
+            "partial": partial is not None, "partial_reason": partial, "reached": reached}
 
 
 def _cut(text, size=LOG_MAX_MESSAGE):
@@ -664,8 +723,9 @@ def _lines_backwards(path, block=65536, below=None):
             yield 0, tail.decode("utf-8", "replace")
 
 
-def run_lines(argv, deadline):
-    """The lines a tool prints, read as they come; LogsTimeUp at the deadline. Closing the
+def run_lines(argv, deadline, stop=None):
+    """The lines a tool prints, read as they come; LogsTimeUp at the deadline, or within about a
+    second of the `stop` event being set (even while the tool prints nothing). Closing the
     generator (enough found) ends the tool. A tool that prints nothing and fails is a LogsError
     (502) with what it said, not an empty log."""
     errors = tempfile.TemporaryFile()
@@ -677,7 +737,7 @@ def run_lines(argv, deadline):
         fd = proc.stdout.fileno()
         while True:
             left = deadline - time.monotonic()
-            if left <= 0:
+            if left <= 0 or (stop is not None and stop.is_set()):
                 raise LogsTimeUp()
             ready, _, _ = select.select([fd], [], [], min(left, 1.0))
             if not ready:
@@ -712,11 +772,14 @@ class Logs:
                  files=LOG_SYSLOG_FILES, clock=time.monotonic, window_lines=_WINDOW_LINES,
                  max_searches=LOG_MAX_SEARCHES, slot_wait=LOG_SLOT_WAIT_S):
         self._slot_wait = slot_wait
-        self._waiting = 0
         self._waiting_lock = threading.Lock()
         self._platform = platform or sys.platform
         self._window_lines = window_lines
-        self._slots = threading.BoundedSemaphore(max_searches)
+        self._slots = {"slots": threading.BoundedSemaphore(max_searches), "waiting": 0}
+        # Counting for the overview has slots (and waiting places) of its own, so it never holds
+        # up a search, and a newer count from the same page stops the older one.
+        self._summary_slots = {"slots": threading.BoundedSemaphore(max_searches), "waiting": 0}
+        self._summary_stops = {}
         self._elevated = elevated
         self._lines = lines
         self._files = files
@@ -738,25 +801,64 @@ class Logs:
         return None, None
 
     def search(self, q):
+        return self._run(q, lambda entries, deadline: log_page(entries, q, deadline=deadline),
+                         lambda: _page([], False, None, None, q, None), self._slots)
+
+    def summary(self, q, owner=None, cap=LOG_SUMMARY_CAP):
+        """Counts over the whole range (log_summary), read from the newest entry down. A newer
+        summary for the same `owner` (a login) stops this one."""
+        q = dict(q, skip=0, before=None)
+        stop = threading.Event()
+        with self._waiting_lock:
+            older = self._summary_stops.pop(owner, None)
+            if older is not None:
+                older.set()
+            if len(self._summary_stops) >= 256:
+                self._summary_stops.clear()
+            self._summary_stops[owner] = stop
+        try:
+            return self._run(q, lambda entries, deadline: log_summary(entries, q, deadline, cap,
+                                                                      stop),
+                             lambda: log_summary(iter(()), q), self._summary_slots, stop,
+                             lambda: dict(log_summary(iter(()), q), partial=True,
+                                          partial_reason="stopped"))
+        finally:
+            with self._waiting_lock:
+                if self._summary_stops.get(owner) is stop:
+                    del self._summary_stops[owner]
+
+    def _run(self, q, use, empty, pool, stop=None, stopped=None):
         kind, path = self._kind()
         elevated = self._elevated() if callable(self._elevated) else self._elevated
         notes = [] if elevated else [LOG_NOT_ELEVATED_TEXT]
         if kind is None:
-            page = _page([], False, None, None, q, None)
+            page = empty()
             notes.append(LOG_NONE_TEXT)
         else:
             # Every search ends by its deadline, so waiting here is bounded; only a few wait.
-            with self._waiting_lock:
-                crowded = self._waiting >= LOG_MAX_WAITING
-                self._waiting += not crowded
+            slots = pool["slots"]
+            # A count that just stopped an older one may find that one still holding a waiting
+            # place: stopped waits leave within 0.1 s, so a count looks again for a moment.
+            ends = time.monotonic() + (0.5 if stop is not None else 0)
+            while True:
+                with self._waiting_lock:
+                    crowded = pool["waiting"] >= LOG_MAX_WAITING
+                    pool["waiting"] += not crowded
+                if not crowded or time.monotonic() >= ends:
+                    break
+                time.sleep(0.05)
             if crowded:
                 got = False
             else:
                 try:
-                    got = self._slots.acquire(timeout=self._slot_wait)
+                    got = self._acquire(slots, stop)
                 finally:
                     with self._waiting_lock:
-                        self._waiting -= 1
+                        pool["waiting"] -= 1
+            if got is None:  # stopped while waiting: no slot taken, nothing read
+                page = stopped()
+                page.update(source="system", kind=kind, elevated=bool(elevated), notes=notes)
+                return page
             if not got:
                 raise LogsError(503, "busy", "Other searches of the system log are still running. "
                                              "Try again in a moment.")
@@ -764,15 +866,31 @@ class Logs:
                 deadline = self._clock() + LOG_READ_LIMIT_S
                 source = {"journald": self._journald_entries, "unified": self._unified_entries,
                           "file": self._file_entries}[kind]
-                page = log_page(source(q, deadline, path), q,
-                                deadline=time.monotonic() + LOG_READ_LIMIT_S)
+                page = use(source(q, deadline, path, stop), time.monotonic() + LOG_READ_LIMIT_S)
             finally:
-                self._slots.release()
+                slots.release()
         page.update(source="system", kind=kind, elevated=bool(elevated), notes=notes)
         return page
 
-    def _journald_entries(self, q, deadline, _path):
-        lines = self._lines(journalctl_argv(q), deadline)
+    def _acquire(self, slots, stop):
+        """A slot within slot_wait: True, False (none came free) or None (stopped first). A
+        stopped wait gives its place up at once, so stale counts can't crowd out the newest."""
+        if stop is None:
+            return slots.acquire(timeout=self._slot_wait)
+        ends = time.monotonic() + self._slot_wait
+        while not stop.is_set():
+            left = ends - time.monotonic()
+            if left <= 0:
+                return False
+            if slots.acquire(timeout=min(left, 0.1)):
+                if stop.is_set():
+                    slots.release()
+                    return None
+                return True
+        return None
+
+    def _journald_entries(self, q, deadline, _path, stop=None):
+        lines = self._lines(journalctl_argv(q), deadline, stop)
         reached = q["until"]
         try:
             for line in lines:
@@ -791,7 +909,7 @@ class Logs:
             if close:
                 close()
 
-    def _unified_entries(self, q, deadline, _path):
+    def _unified_entries(self, q, deadline, _path, stop=None):
         end = math.ceil(q["until"])
         floor = math.floor(q["since"])
         if not unified_types(q):
@@ -804,7 +922,7 @@ class Logs:
             began = self._clock()
             found = []
             try:
-                window = self._window(unified_argv(q, start, end), deadline, span > 1)
+                window = self._window(unified_argv(q, start, end), deadline, span > 1, stop)
             except LogsTimeUp:
                 raise LogsTimeUp(reached=min(end, q["until"])) from None  # this window unread
             if window is None:  # too much in this window: read it again in smaller pieces
@@ -827,7 +945,7 @@ class Logs:
                 found.append(e)
             found.sort(key=lambda e: e["time"], reverse=True)  # stable: same-time order kept
             yield from found
-            if self._clock() > deadline:
+            if self._clock() > deadline or (stop is not None and stop.is_set()):
                 raise LogsTimeUp(reached=start)
             # Each run of log show costs about 0.7 s however short its window, so windows grow
             # while they read quickly; a window that took long keeps its size.
@@ -838,10 +956,10 @@ class Logs:
             if start == floor:
                 break
 
-    def _window(self, argv, deadline, capped):
+    def _window(self, argv, deadline, capped, stop=None):
         """The lines of one log show run, or None when it printed more than window_lines (only
         when capped: a window of one second is read whole)."""
-        lines = self._lines(argv, deadline)
+        lines = self._lines(argv, deadline, stop)
         out = []
         try:
             for line in lines:
@@ -854,11 +972,11 @@ class Logs:
                 close()
         return out
 
-    def _file_entries(self, q, deadline, path):
+    def _file_entries(self, q, deadline, path, stop=None):
         now = time.time()
         reached = q["until"]
         for offset, line in _lines_backwards(path, below=q["before"]):
-            if self._clock() > deadline:
+            if self._clock() > deadline or (stop is not None and stop.is_set()):
                 raise LogsTimeUp(reached=reached, before=offset + 1)  # this line not read
             e = syslog_entry(line, offset, now)
             if e is None:
@@ -904,14 +1022,21 @@ class ActivityRecord:
                                 "pid": os.getpid(), "user": None, "uid": None, "unit": None,
                                 "message": _cut(line), "fields": {}})
 
-    def search(self, q):
+    def _newest_first(self):
         with self._lock:
             snapshot = list(self._lines) + list(self._outside)
         snapshot.sort(key=lambda e: e["seq"], reverse=True)
-        snapshot = [{k: v for k, v in e.items() if k != "seq"} for e in snapshot]
-        page = log_page(iter(snapshot), q, deadline=time.monotonic() + LOG_READ_LIMIT_S)
+        return iter([{k: v for k, v in e.items() if k != "seq"} for e in snapshot])
+
+    def search(self, q):
+        page = log_page(self._newest_first(), q, deadline=time.monotonic() + LOG_READ_LIMIT_S)
         page.update(source="simpleadmin", kind="simpleadmin", elevated=True, notes=[])
         return page
+
+    def summary(self, q):
+        out = log_summary(self._newest_first(), q, time.monotonic() + LOG_READ_LIMIT_S)
+        out.update(source="simpleadmin", kind="simpleadmin", elevated=True, notes=[])
+        return out
 
 
 activity_record = ActivityRecord()
