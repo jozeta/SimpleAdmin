@@ -20863,6 +20863,37 @@ def ini_value(text, section, key):
     return value
 
 
+def ini_sections(text):
+    """{section: {key (lowercase): last value}} of an INI-style file."""
+    out, current = {}, ""
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1].strip()
+            continue
+        if "=" in line:
+            k, v = line.split("=", 1)
+            out.setdefault(current, {})[k.strip().lower()] = v.strip()
+    return out
+
+
+def lightdm_autologin(text):
+    """True if any seat logs in by itself. [Seat:*] (or the old [SeatDefaults]) is the default
+    each [Seat:name] inherits unless it sets the key itself."""
+    sections = ini_sections(text)
+    default = {}
+    for name in ("SeatDefaults", "Seat:*"):
+        default.update(sections.get(name, {}))
+
+    def auto(values):
+        return bool(values.get("autologin-user")) or _truthy(values.get("autologin-guest"))
+    seats = [dict(default, **values) for name, values in sections.items()
+             if name.startswith("Seat:") and name != "Seat:*"]
+    return auto(default) or any(auto(seat) for seat in seats)
+
+
 def _truthy(value):
     return (value or "").strip().lower() in ("true", "1", "yes")
 
@@ -20889,13 +20920,15 @@ def _autologin_files(system):
         if text is not None:
             out.append((path, _truthy(ini_value(text, "daemon", "AutomaticLoginEnable"))
                         or _truthy(ini_value(text, "daemon", "TimedLoginEnable"))))
-    text, found = _read_in_order(system, system.glob("/usr/share/lightdm/lightdm.conf.d/*.conf")
-                                 + system.glob("/etc/lightdm/lightdm.conf.d/*.conf")
-                                 + ["/etc/lightdm/lightdm.conf"])
+    # LightDM's own order: system drop-ins, local, xdg, /etc drop-ins, then lightdm.conf
+    text, found = _read_in_order(system, [
+        *system.glob("/usr/share/lightdm/lightdm.conf.d/*.conf"),
+        *system.glob("/usr/local/share/lightdm/lightdm.conf.d/*.conf"),
+        *system.glob("/etc/xdg/lightdm/lightdm.conf.d/*.conf"),
+        *system.glob("/etc/lightdm/lightdm.conf.d/*.conf"),
+        "/etc/lightdm/lightdm.conf"])
     if found:
-        out.append(("LightDM (%s)" % ", ".join(found),
-                    bool(ini_value(text, "*", "autologin-user"))
-                    or _truthy(ini_value(text, "*", "autologin-guest"))))
+        out.append(("LightDM (%s)" % ", ".join(found), lightdm_autologin(text)))
     text, found = _read_in_order(system, system.glob("/usr/lib/sddm/sddm.conf.d/*.conf")
                                  + system.glob("/etc/sddm.conf.d/*.conf") + ["/etc/sddm.conf"])
     if found:
@@ -20921,7 +20954,10 @@ def _linux_more(system):
             out.append(_check("uid0", title, "ok", "Only root has user ID 0."))
     if system.elevated:  # /etc/shadow is readable by root only
         shadow = _read(system, "/etc/shadow", whole=True)
-        if shadow is not None:
+        if shadow is None and system.exists("/etc/shadow"):
+            out.append(_check("empty_passwords", "Empty passwords", "unknown",
+                              "/etc/shadow couldn't be read whole."))
+        elif shadow is not None:
             empty = parse_shadow_empty(shadow)
             if empty:
                 out.append(_check("empty_passwords", "Empty passwords", "attention",

@@ -575,6 +575,32 @@ class LinuxCheckTests(unittest.TestCase):
                              "/etc/gdm3/daemon.conf": "[daemon]\nAutomaticLoginEnable=true\n"})
         self.assertEqual(checks["auto_login"]["state"], "attention")
 
+    def test_lightdm_every_folder_and_each_seat(self):
+        for folder in ("/etc/xdg/lightdm/lightdm.conf.d",
+                       "/usr/local/share/lightdm/lightdm.conf.d"):
+            checks = self.bad(**{"/etc/gdm3/custom.conf": None,
+                                 f"{folder}/50-auto.conf": "[Seat:*]\nautologin-user=kiosk\n"})
+            self.assertEqual(checks["auto_login"]["state"], "attention", folder)
+        # one seat logs in by itself; an empty default later doesn't hide it
+        checks = self.bad(**{"/etc/gdm3/custom.conf": None,
+                             "/etc/lightdm/lightdm.conf.d/10-seat0.conf":
+                                 "[Seat:seat0]\nautologin-user=me\n",
+                             "/etc/lightdm/lightdm.conf": "[Seat:*]\nautologin-user=\n"})
+        self.assertEqual(checks["auto_login"]["state"], "attention")
+        # a seat that clears what the default sets
+        checks = self.bad(**{"/etc/gdm3/custom.conf": None,
+                             "/etc/lightdm/lightdm.conf":
+                                 "[Seat:*]\nautologin-user=me\n[Seat:seat0]\nautologin-user=\n"})
+        self.assertEqual(checks["auto_login"]["state"], "attention")  # other seats still do
+        checks = self.bad(**{"/etc/gdm3/custom.conf": None,
+                             "/etc/lightdm/lightdm.conf":
+                                 "[SeatDefaults]\nautologin-user=me\n"})
+        self.assertEqual(checks["auto_login"]["state"], "attention")
+
+    def test_a_shadow_too_big_to_read_cannot_tell(self):
+        checks = self.bad(**{"/etc/shadow": "x" * 2_000_000})
+        self.assertEqual(checks["empty_passwords"]["state"], "unknown")
+
     def test_other_display_managers(self):
         for path, text in (("/etc/lightdm/lightdm.conf", "[Seat:*]\nautologin-user=me\n"),
                            ("/etc/sddm.conf", "[Autologin]\nUser=me\nSession=plasma\n"),

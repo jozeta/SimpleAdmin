@@ -629,8 +629,8 @@ The list, in this order (a check that doesn't apply is left out):
 | `stealth` | `socketfilterfw --getstealthmode`; `attention` while the firewall is off (stealth mode works only with it on) | — |
 | `sharing` | `launchctl print system` (no root needed): `com.openssh.sshd`, `com.apple.screensharing`, `com.apple.smbd` in its services are on | — |
 | `uid0` | — | `/etc/passwd`, read whole (over 1 MiB: `unknown`): accounts other than root with user ID 0 |
-| `empty_passwords` | — | `/etc/shadow`, read whole, as root only (left out otherwise) |
-| `auto_login` | (see above) | GDM (`custom.conf`, Debian's `daemon.conf`) `[daemon] AutomaticLoginEnable` or `TimedLoginEnable`; LightDM `autologin-user` or `autologin-guest`, SDDM `[Autologin] User`, each with its `conf.d` drop-ins read first and the main file last (last wins); left out with no display manager |
+| `empty_passwords` | — | `/etc/shadow`, read whole (over 1 MiB: `unknown`), as root only (left out otherwise) |
+| `auto_login` | (see above) | GDM (`custom.conf`, Debian's `daemon.conf`) `[daemon] AutomaticLoginEnable` or `TimedLoginEnable`; LightDM `autologin-user` or `autologin-guest` per seat (`[Seat:*]`/`[SeatDefaults]` is the default each `[Seat:name]` inherits), from `/usr/share`, `/usr/local/share`, `/etc/xdg` and `/etc/lightdm` drop-ins then `lightdm.conf`; SDDM `[Autologin] User`, drop-ins then `sddm.conf` (last wins); left out with no display manager |
 | `kernel` | — | `/proc/sys/kernel/randomize_va_space` (2), `kptr_restrict` (not 0), `dmesg_restrict` (not 0) |
 | `time_sync` | — | `timedatectl show -p NTPSynchronized` (left out without timedatectl) |
 | `updates` | the last updates check (see "Updates"), fresh on every look; only while `updates` is on | same |
