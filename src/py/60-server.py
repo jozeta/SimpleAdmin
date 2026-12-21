@@ -371,10 +371,15 @@ def origin_ok(origin, host_header, allowed, port, scheme):
                                    == _with_port(split_host(host_header), scheme))
 
 
-class RefusalLog:
-    """At most one "Refused connection" line per address per WINDOW seconds.
+REFUSED_TEXT = "Refused connection from %s (not in ALLOWED_NETWORKS)"
 
-    The next line for that address says how many refusals were not printed.
+
+class RefusalLog:
+    """At most one line of each wording per address per WINDOW seconds: refused connections,
+    failed and refused logins. Those come from people who aren't logged in, so a burst of them
+    must not flood the console, LOG_FILE or push real actions out of SimpleAdmin's record.
+
+    The next line for that address says how many were not printed.
     """
 
     WINDOW = 60.0
@@ -385,10 +390,12 @@ class RefusalLog:
         self._lock = threading.Lock()
         self._seen = {}  # ip -> [time of the last printed line, refusals since]
 
-    def note(self, ip):
+    def note(self, ip, text=REFUSED_TEXT):
+        """The line to print for this address (text with %s for it), or None to stay quiet."""
+        key = (text, ip)
         with self._lock:
             now = self._now()
-            entry = self._seen.get(ip)
+            entry = self._seen.get(key)
             if entry and now - entry[0] < self.WINDOW:
                 entry[1] += 1
                 return None
@@ -398,8 +405,8 @@ class RefusalLog:
                     del self._seen[key]
                 while len(self._seen) >= self.MAX_IPS:
                     del self._seen[min(self._seen, key=lambda k: self._seen[k][0])]
-            self._seen[ip] = [now, 0]
-        line = "Refused connection from %s (not in ALLOWED_NETWORKS)" % ip
+            self._seen[key] = [now, 0]
+        line = text % ip
         return line + (" (%d more)" % more if more else "")
 
 
@@ -774,13 +781,13 @@ class Handler(BaseHTTPRequestHandler):
         wait = self.server.limiter.attempt(ip)
         if wait > 0:
             retry = max(1, int(math.ceil(wait)))
-            say("Login refused: too many attempts (from %s)" % _printable(self._client_ip()))
+            self._say_once("Login refused: too many attempts (from %s)")
             self._json(429, {"error": "too_many_attempts", "retry_after": retry,
                              "message": "Too many attempts. Try again in %d seconds." % retry},
                        headers=[("Retry-After", str(retry))])
             return
         if not passwords_match(password, self.server.settings.password):
-            say("Login failed: wrong password (from %s)" % _printable(self._client_ip()))
+            self._say_once("Login failed: wrong password (from %s)")
             self._error(401, "wrong_password", "Wrong password.")
             return
         self.server.limiter.succeeded(ip)
@@ -788,6 +795,12 @@ class Handler(BaseHTTPRequestHandler):
         token = self.server.sessions.create()
         say("Logged in (from %s)" % _printable(self._client_ip()))
         self._json(200, {"ok": True}, headers=[self._cookie(token)])
+
+    def _say_once(self, text):
+        """A line about someone not logged in, at most once a minute per address (RefusalLog)."""
+        line = self.server.refusals.note(_printable(self._client_ip()), text)
+        if line:
+            say(line)
 
     def _api_logout(self, token):
         self.server.sessions.drop(token)

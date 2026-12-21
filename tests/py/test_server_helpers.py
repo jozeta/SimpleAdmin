@@ -91,6 +91,18 @@ class RefusalLogTests(unittest.TestCase):
         clock.t += 61
         self.assertEqual(log.note("10.1.1.1"), line)
 
+    def test_other_wording_is_counted_on_its_own(self):
+        clock = Clock()
+        log = sa.RefusalLog(now=clock)
+        failed = "Login failed: wrong password (from %s)"
+        self.assertEqual(log.note("10.1.1.1", failed),
+                         "Login failed: wrong password (from 10.1.1.1)")
+        self.assertIsNone(log.note("10.1.1.1", failed))
+        self.assertIsNotNone(log.note("10.1.1.1"))  # a different kind of line
+        clock.t += 61
+        self.assertEqual(log.note("10.1.1.1", failed),
+                         "Login failed: wrong password (from 10.1.1.1) (1 more)")
+
     def test_memory_is_bounded(self):
         clock = Clock()
         log = sa.RefusalLog(now=clock)

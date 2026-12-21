@@ -1321,7 +1321,8 @@ class LogsTests(ContractCase):
         self.addCleanup(shutil.rmtree, root, True)
         running, client = self.logged_in(FILE_ROOT=str(root))
         stranger = running.client()
-        self.assertEqual(stranger.login(password="not it").status, 401)
+        for _ in range(3):  # a burst from one address is one line (then counted), not three
+            self.assertIn(stranger.login(password="not it").status, (401, 429))
         self.assertEqual(client.post("/api/files/new", {"path": "", "name": "a.txt"}).status,
                          201)
         resp = client.get("/api/logs?source=simpleadmin&levels=critical,error,warning,info,debug"
@@ -1333,6 +1334,7 @@ class LogsTests(ContractCase):
         self.assertTrue(any(m.startswith("Logged in (from ") for m in lines), lines)
         self.assertTrue(any(m.startswith("Login failed: wrong password (from ") for m in lines))
         self.assertTrue(any(m.startswith("Created file ") and "a.txt" in m for m in lines), lines)
+        self.assertEqual(sum(1 for m in lines if m.startswith("Login")), 1, lines)  # one burst
         failed = next(e for e in body["entries"] if e["message"].startswith("Login failed"))
         self.assertEqual(failed["level"], "warning")
         # newest first
