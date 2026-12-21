@@ -195,6 +195,8 @@ export const logsApi = {
     for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== null && v !== "") params.set(k, String(v));
     return request("GET", `/api/logs?${params}`);
   },
+  // The files in /var/log that can be searched with source=file.
+  files: () => request("GET", "/api/logs/files"),
   // The same query, counted over its whole range (by time, level and source).
   summary: (q) => {
     const params = new URLSearchParams();

@@ -67,7 +67,7 @@ Linux, and runs only while you need it.
 | Processes | Every process with name, PID, user, CPU and memory, sortable and searchable and refreshed every 3 s; end or force-end a process after a confirmation; start a command (macOS and Linux; Windows follows) |
 | Terminal | A real terminal (bash/zsh, or PowerShell on Windows) with colours and full-screen programs |
 | Services | Every service with its state; start, stop or restart one (systemd and launchd built; Windows services follow) |
-| Logs | Search the system log (journald, the macOS unified log or syslog) and SimpleAdmin's own record of who did what: text, whole word or regular expression, levels, a time range, source, PID, user and terms to leave out; matches and up to five highlight terms marked; every field of an entry and the minutes around it; an overview timeline with counts by level and the busiest sources; ready-made searches for logins, sudo, account changes, crashes and the firewall; export as CSV or JSON (macOS and Linux; Windows follows) |
+| Logs | Search the system log (journald, the macOS unified log or syslog) and SimpleAdmin's own record of who did what: text, whole word or regular expression, levels, a time range, source, PID, user and terms to leave out; matches and up to five highlight terms marked; every field of an entry and the minutes around it; an overview timeline with counts by level and the busiest sources; ready-made searches for logins, sudo, account changes, crashes and the firewall; any file in /var/log, rotated `.gz` files too; export as CSV or JSON (macOS and Linux; Windows follows) |
 | Updates | See pending OS and package updates and apply all or some of them |
 | Power | Restart or shut down the machine |
 | Security | Read-only checks of the firewall, disk encryption, automatic updates and other basic protections, and of SimpleAdmin's own settings, each with what to change (macOS and Linux; Windows follows) |
@@ -165,6 +165,11 @@ terminals, log file) once it is merged.
   numbers. Very busy logs (Info on macOS can be millions of entries an hour) are counted from
   the newest back for at most 20 seconds or 200 000 entries; the rest of the range is marked
   **Not counted**.
+- **Search a file in /var/log:** choose **File in /var/log…** under Source and pick a file
+  (two folders deep, rotated `.gz` files too). Search, levels and filters work as usual. Plain
+  files have no levels, so each line's is guessed from its words (error, failed, warning, …).
+  Lines without a time stamp are shown in file order, marked with a dash, and kept whatever the
+  time range. Binary files can't be searched.
 - **Use a ready-made search:** pick one from **Ready-made…** next to Time: logins, sudo, account
   changes, service failures or crashes, out of memory and the firewall (Linux and macOS each have
   their own), or logins, file changes, actions and refused connections in SimpleAdmin's record. It

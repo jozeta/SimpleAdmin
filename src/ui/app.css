@@ -732,7 +732,7 @@ body { min-height: 100dvh; }
 .sa-lv-info { --sa-lv: var(--sa-lv-info); }
 .sa-lv-debug { --sa-lv: var(--sa-lv-debug); }
 .sa-log-overview { margin-top: var(--lg-space-m); padding: var(--lg-space-m); display: grid; gap: var(--lg-space-s); }
-.sa-log-overview[hidden], .sa-log-ov-body[hidden], .sa-log-ov-tablebox[hidden] { display: none; }
+.sa-log-pick[hidden], .sa-log-overview[hidden], .sa-log-ov-body[hidden], .sa-log-ov-tablebox[hidden] { display: none; }
 .sa-log-overview[aria-busy="true"] .sa-log-ov-body { opacity: 0.5; }
 .sa-log-ov-head, .sa-log-ov-note { margin: 0; }
 .sa-log-ov-head { font-variant-numeric: tabular-nums; }
@@ -774,3 +774,5 @@ body { min-height: 100dvh; }
   .sa-log-seg { fill: CanvasText; }
   .sa-log-key-line { background: CanvasText; }
 }
+.sa-log-file { max-width: min(100%, 28rem); }
+.sa-log-notime { opacity: 0.6; }

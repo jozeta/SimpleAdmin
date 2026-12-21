@@ -38,7 +38,9 @@ const REGEX_SCAN = 4096;
 const pad = (n, w = 2) => String(n).padStart(w, "0");
 
 // "2026-12-21 14:05:09" in local time or UTC; parts are picked out so the clock is always 24-hour.
+// A line of a plain log file can have no time (null): that gives "".
 export function stamp(t, utc, withDate = true, withMs = false) {
+  if (t === null || t === undefined) return "";
   const d = new Date(t * 1000);
   const get = utc
     ? [d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds()]
@@ -161,7 +163,32 @@ export function mountLogs(page) {
   const sourceSel = h("select", { class: "lg-select", attrs: { id: sourceId } }, [
     h("option", { text: "System log", attrs: { value: "system" } }),
     h("option", { text: "SimpleAdmin", attrs: { value: "simpleadmin" } }),
+    h("option", { text: "File in /var/log…", attrs: { value: "file" } }),
   ]);
+  // A file in /var/log (Source "File in /var/log…"): the list is read when first needed.
+  const fileId = uid("sa-lfile");
+  const fileSel = h("select", { class: "lg-select sa-log-file", attrs: { id: fileId } });
+  const filePick = h("div", { class: "sa-log-pick", attrs: { hidden: true } }, [h("label", { class: "lg-sr-only", text: "File in /var/log", attrs: { for: fileId } }), fileSel]);
+  let filesLoaded = false;
+  const sizeText = (n) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${Math.round(n / (1024 * 1024))} MB`);
+  async function loadFiles() {
+    if (filesLoaded) return;
+    fileSel.replaceChildren(h("option", { text: "Reading the list…", attrs: { value: "" } }));
+    let list;
+    try {
+      list = (await logsApi.files()).files;
+    } catch (err) {
+      fileSel.replaceChildren(h("option", { text: "The list couldn't be read", attrs: { value: "" } }));
+      toast(describe(err), { type: "bad" });
+      return;
+    }
+    filesLoaded = true;
+    if (destroyed) return;
+    fileSel.replaceChildren(...(list.length
+      ? [h("option", { text: "Choose a file…", attrs: { value: "" } }),
+        ...list.map((f) => h("option", { text: `${f.path} (${sizeText(f.size)}${f.gz ? ", compressed" : ""})`, attrs: { value: f.path } }))]
+      : [h("option", { text: "No readable files in /var/log", attrs: { value: "" } })]));
+  }
   const rangeId = uid("sa-lrange");
   const rangeSel = h("select", { class: "lg-select", attrs: { id: rangeId } }, RANGES.map((r) => h("option", { text: r.label, attrs: { value: r.value } })));
   const fromBox = h("input", { class: "lg-input sa-log-when", attrs: { type: "text", placeholder: "YYYY-MM-DD HH:MM", "aria-label": "From", inputmode: "numeric", autocomplete: "off" } });
@@ -221,6 +248,7 @@ export function mountLogs(page) {
     ]),
     h("div", { class: "sa-log-row" }, [
       h("div", { class: "sa-log-pick" }, [h("label", { text: "Source", attrs: { for: sourceId } }), sourceSel]),
+      filePick,
       h("div", { class: "sa-log-pick" }, [h("label", { text: "Time", attrs: { for: rangeId } }), rangeSel]),
       h("div", { class: "sa-log-pick" }, [h("label", { class: "lg-sr-only", text: "Ready-made search", attrs: { for: presetId } }), presetSel]),
       custom,
@@ -314,8 +342,9 @@ export function mountLogs(page) {
     if (pid && !/^[1-9]\d*$/.test(pid)) return { problem: "PID must be a whole number." };
     const excl = lines(excludeBox);
     if (excl.length > 10) return { problem: "Leave out at most 10 terms." };
+    if (sourceSel.value === "file" && !fileSel.value) return { problem: "Choose a file in /var/log." };
     const q = {
-      source: sourceSel.value, levels: lv.join(","), q: searchBox.value.trim(), mode: mode(),
+      source: sourceSel.value, file: sourceSel.value === "file" ? fileSel.value : "", levels: lv.join(","), q: searchBox.value.trim(), mode: mode(),
       case: caseBox.checked ? "1" : "", exclude: excl.join("\n"), unit: unitBox.value.trim(),
       pid, user: userBox.value.trim(),
     };
@@ -419,7 +448,15 @@ export function mountLogs(page) {
     // SimpleAdmin's record is mostly info lines: show every level there by default.
     if (sourceSel.value === "simpleadmin") for (const box of levelBoxes.values()) box.checked = box.value !== "debug";
     fillPresets();
+    filePick.hidden = sourceSel.value !== "file";
+    if (sourceSel.value === "file") {
+      loadFiles();
+      if (!fileSel.value) return;  // searched once a file is chosen
+    }
     submit();
+  });
+  fileSel.addEventListener("change", () => {
+    if (fileSel.value) submit();
   });
   presetSel.addEventListener("change", () => {
     const preset = presetsFor(presetKind)[Number(presetSel.value)];
@@ -486,15 +523,19 @@ export function mountLogs(page) {
   }
 
   function sameDay(entries, inUtc) {
-    const first = stamp(entries[0].time, inUtc).slice(0, 10);
-    return entries.every((e) => stamp(e.time, inUtc).slice(0, 10) === first);
+    const timed = entries.filter((e) => e.time !== null);
+    if (!timed.length) return true;
+    const first = stamp(timed[0].time, inUtc).slice(0, 10);
+    return timed.every((e) => stamp(e.time, inUtc).slice(0, 10) === first);
   }
 
   function row(e, withDate, find) {
     const lv = LEVEL[e.level] || LEVEL.info;
-    const open = h("button", { class: "sa-log-open", attrs: { type: "button", "aria-label": `Details of the ${lv.word.toLowerCase()} entry at ${stamp(e.time, utc)}` } });
+    const open = h("button", { class: "sa-log-open", attrs: { type: "button", "aria-label": e.time === null ? `Details of the ${lv.word.toLowerCase()} line without a time` : `Details of the ${lv.word.toLowerCase()} entry at ${stamp(e.time, utc)}` } });
     const item = h("li", { class: `sa-log-entry sa-log-${lv.id}${around && around.entry.id === e.id && around.entry.time === e.time ? " sa-log-focus" : ""}` }, [
-      h("span", { class: "sa-log-time", text: stamp(e.time, utc, withDate) }),
+      e.time === null
+        ? h("span", { class: "sa-log-time sa-log-notime", text: "—", attrs: { title: "No time in this line" } })
+        : h("span", { class: "sa-log-time", text: stamp(e.time, utc, withDate) }),
       h("span", { class: `lg-badge sa-log-level ${lv.badge}` }, [icon(lv.iconName), h("span", { text: lv.word })]),
       h("span", { class: "sa-log-src", text: e.source || "—" }),
       h("span", { class: "sa-log-msg" }, [marked(e.message.split("\n")[0], find)]),
@@ -533,9 +574,11 @@ export function mountLogs(page) {
     const closeBtn = h("button", { class: "lg-btn lg-btn-icon sa-modal-x", attrs: { type: "button", "aria-label": "Close", title: "Close" } }, [icon("x")]);
     const copyBtn = h("button", { class: "lg-btn", attrs: { type: "button" } }, [icon("copy"), h("span", { text: "Copy" })]);
     const sourceBtn = h("button", { class: "lg-btn", attrs: { type: "button", ...(e.source ? {} : { hidden: true }) } }, [icon("search"), h("span", { text: "Filter to this source" })]);
-    const aroundBtn = h("button", { class: "lg-btn lg-btn-primary", attrs: { type: "button" } }, [icon("clock"), h("span", { text: "Show surrounding entries" })]);
+    // A file in /var/log is already shown in file order: no surrounding entries there.
+    const inFile = (asked && asked.source === "file") || e.time === null;
+    const aroundBtn = h("button", { class: "lg-btn lg-btn-primary", attrs: { type: "button", ...(inFile ? { hidden: true } : {}) } }, [icon("clock"), h("span", { text: "Show surrounding entries" })]);
     const facts = [
-      ["Time", `${stamp(e.time, false, true, true)} local · ${stamp(e.time, true, true, true)} UTC`],
+      ["Time", e.time === null ? "No time in this line" : `${stamp(e.time, false, true, true)} local · ${stamp(e.time, true, true, true)} UTC`],
       ["Level", lv.word],
       ["Source", e.source],
       ["Unit", e.unit],
@@ -546,7 +589,7 @@ export function mountLogs(page) {
     const dialog = h("dialog", { class: "lg-modal sa-proc-modal sa-proc-details sa-log-details", attrs: { "aria-labelledby": id } }, [
       h("header", { class: "sa-modal-head" }, [
         h("div", { class: "sa-modal-heading" }, [
-          h("h2", { class: "lg-modal-title", text: `${e.source || "Entry"} at ${stamp(e.time, utc, false)}`, attrs: { id } }),
+          h("h2", { class: "lg-modal-title", text: e.time === null ? `${e.source || "Line"} without a time` : `${e.source || "Entry"} at ${stamp(e.time, utc, false)}`, attrs: { id } }),
           h("p", { class: "sa-proc-sub" }, [h("span", { class: `lg-badge ${lv.badge}` }, [icon(lv.iconName), h("span", { text: lv.word })])]),
         ]),
         closeBtn,
