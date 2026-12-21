@@ -568,14 +568,18 @@ being installed), else `null`.
 1 s later, after the answer: Linux `systemctl reboot` / `systemctl poweroff` where systemd runs,
 else `shutdown -r now` / `shutdown -h now`, else BusyBox's `reboot` / `poweroff`; macOS
 `shutdown -r now` / `shutdown -h now`. SimpleAdmin waits for the command before it stops (Stop
-or the idle timeout inside that second doesn't lose it). SimpleAdmin's record gets "Restart requested (from <ip>)" or "Shutdown requested (from <ip>)";
-if the command then fails, an `Error:` line with what it said, and the action can be asked
-again; if the computer is still running about 10 minutes after the command said yes or didn't
-answer within 30 s (the job may be queued all the same) (a cancelled or
-blocked job), a `Warning:` line, and it can be asked for again. `400 bad_request` for another
-action; `501 not_supported` when there is no command; `403 not_elevated` when not running as
-administrator / root; `409 busy` while an update is being installed or a request is already
-pending. SimpleAdmin isn't a service, so it doesn't start again after a restart.
+or the idle timeout inside that second doesn't lose it).
+
+SimpleAdmin's record gets "Restart requested (from <ip>)" or "Shutdown requested (from <ip>)".
+If the command fails, an `Error:` line with what it said, and the action can be asked for
+again. If it said yes or didn't answer within 30 s (the job may be queued all the same), the
+request stays pending for about 10 minutes; if the computer is still running then (a cancelled
+or blocked job), the next look at Power writes a `Warning:` line with the time since it was
+asked for, and it can be asked for again.
+
+`400 bad_request` for another action; `501 not_supported` when there is no command; `403
+not_elevated` when not running as administrator / root; `409 busy` while an update is being
+installed or a request is pending. SimpleAdmin isn't a service, so it doesn't start again after a restart.
 
 ## Terminal
 

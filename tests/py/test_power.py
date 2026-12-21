@@ -102,6 +102,9 @@ class PowerTests(unittest.TestCase):
         self.now += sa.POWER_DELAY_S + sa.POWER_TIMEOUT_S + 1
         self.assertIsNone(p.status()["busy"])
         self.assertEqual(sum("didn't go down" in line for line in self.said), 1)
+        self.assertIn(f"{int(sa.POWER_GRACE_S + sa.POWER_DELAY_S + sa.POWER_TIMEOUT_S + 1)} s",
+                      self.said[-1])  # the real time since it was asked for
+        self.now += 3 * 3600
         self.assertIsNone(p.status()["busy"])
         self.assertEqual(sum("didn't go down" in line for line in self.said), 1)  # said once
         p.request("restart")

@@ -54,7 +54,7 @@ class Power:
         self._clock = clock
         self._lock = threading.Lock()
         self._pending = None  # the action asked for, until _until or until its command fails
-        self._until = 0.0
+        self._asked = self._until = 0.0
 
     def _argv(self, action):
         return power_argv(action, self._platform, self._has_systemd(), self._which)
@@ -64,13 +64,14 @@ class Power:
         that fails later (a thread, the log) can keep it pending for ever."""
         expired = None
         with self._lock:
-            if self._pending is not None and self._clock() > self._until:
+            now = self._clock()
+            if self._pending is not None and now > self._until:
                 expired, self._pending = self._pending, None
+                ago = now - self._asked
             pending = self._pending
         if expired is not None:
             self._log_safely("Warning: the %s was asked for %d s ago but this computer didn't go "
-                             "down. It can be asked for again." % (
-                                 expired, POWER_DELAY_S + POWER_TIMEOUT_S + POWER_GRACE_S))
+                             "down. It can be asked for again." % (expired, ago))
         return pending
 
     def _why_busy(self):
@@ -110,7 +111,8 @@ class Power:
                 raise PowerError(409, "busy", "This computer is already going to %s." % (
                     "restart" if self._pending == "restart" else "shut down"))
             self._pending = action
-            self._until = self._clock() + POWER_DELAY_S + POWER_TIMEOUT_S + POWER_GRACE_S
+            self._asked = self._clock()
+            self._until = self._asked + POWER_DELAY_S + POWER_TIMEOUT_S + POWER_GRACE_S
         # Not a daemon: SimpleAdmin stopping in this second (Stop, the idle timeout) waits for
         # it, so an accepted request always runs.
         try:
