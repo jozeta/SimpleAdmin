@@ -624,3 +624,5 @@ body { min-height: 100dvh; }
   .sa-svc-count { margin-left: 0; width: 100%; }
   .sa-svc-tools .sa-proc-search { max-width: none; }
 }
+.sa-proc-tile-note[hidden], .sa-proc-meter[hidden], .sa-proc-ended[hidden] { display: none; }
+.sa-proc-ended { margin: 0 0 var(--lg-space-s); color: var(--lg-warn-text); font-weight: 600; }
