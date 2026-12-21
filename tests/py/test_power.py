@@ -49,10 +49,12 @@ class PowerTests(unittest.TestCase):
         self.timer = FakeTimer()
         self.run = run or Runs()
         self.said = []
+        self.now = 1000.0
         return sa.Power(elevated=lambda: elevated, platform=platform,
                         has_systemd=lambda: systemd, busy=busy or (lambda: None),
                         run=self.run, timer=self.timer, say=self.said.append,
-                        which=lambda name: name if name in tools else None)
+                        which=lambda name: name if name in tools else None,
+                        clock=lambda: self.now)
 
     def test_commands(self):
         every = lambda name: "/sbin/" + name  # noqa: E731
@@ -94,11 +96,14 @@ class PowerTests(unittest.TestCase):
         p = self.power()
         p.request("shutdown")
         self.timer.fire()  # the command ran and said it worked
-        self.assertEqual(len(self.timer.started), 1)  # a check after the grace time
-        self.assertGreaterEqual(self.timer.started[0][0], 60)
-        self.timer.fire()
+        self.assertEqual(self.timer.started, [])  # no more threads: a deadline
+        self.now += sa.POWER_GRACE_S
+        self.assertIsNotNone(p.status()["busy"])  # still within the deadline
+        self.now += sa.POWER_DELAY_S + sa.POWER_TIMEOUT_S + 1
         self.assertIsNone(p.status()["busy"])
-        self.assertTrue(any("didn't" in line for line in self.said))
+        self.assertEqual(sum("didn't go down" in line for line in self.said), 1)
+        self.assertIsNone(p.status()["busy"])
+        self.assertEqual(sum("didn't go down" in line for line in self.said), 1)  # said once
         p.request("restart")
 
     def test_status(self):
@@ -146,24 +151,34 @@ class PowerTests(unittest.TestCase):
         p = self.power(run=slow)
         p.request("shutdown")
         self.timer.fire()
-        self.assertIsNotNone(p.status()["busy"])  # the job may be queued: still pending
-        self.assertEqual(len(self.timer.started), 1)
-        # ...but only briefly: the command was killed, so most likely nothing was queued
-        self.assertLessEqual(self.timer.started[0][0], 120)
         self.assertTrue(any("didn't answer" in line for line in self.said))
-        self.timer.fire()
+        # The job may be queued and a shutdown can take minutes: pending for the whole grace
+        # time, so a second action can't overtake it.
+        self.now += sa.POWER_GRACE_S
+        self.assertIsNotNone(p.status()["busy"])
+        self.now += sa.POWER_DELAY_S + sa.POWER_TIMEOUT_S + 1
         self.assertIsNone(p.status()["busy"])
 
-    def test_a_failure_after_the_command_said_yes_keeps_the_request(self):
-        def no_threads(delay, fn):
-            raise RuntimeError("can't start new thread")
-        p = self.power()
-        self.timer = FakeTimer()
-        p._timer = lambda d, fn: (self.timer if d < 60 else no_threads)(d, fn)
+    def test_a_log_that_fails_doesnt_keep_the_request_for_ever(self):
+        def slow(argv, **kw):
+            raise sa.subprocess.TimeoutExpired(argv, 30)
+
+        def full_disk(line):
+            raise OSError("No space left on device")
+        p = self.power(run=slow)
+        p._say = full_disk
         p.request("restart")
-        self.timer.fire()  # systemctl said yes; the grace timer can't start
-        self.assertIsNotNone(p.status()["busy"])
-        self.assertFalse(any("couldn't be started" in line for line in self.said))
+        self.timer.fire()
+        self.now += sa.POWER_GRACE_S + sa.POWER_DELAY_S + sa.POWER_TIMEOUT_S + 1
+        self.assertIsNone(p.status()["busy"])
+
+    def test_an_odd_answer_from_the_command_clears_the_request(self):
+        def odd(argv, **kw):
+            return type("Done", (), {"returncode": 1, "stderr": b"bytes", "stdout": None})()
+        p = self.power(run=odd)
+        p.request("restart")
+        self.timer.fire()
+        self.assertIsNone(p.status()["busy"])
 
     def test_an_unexpected_error_clears_the_request(self):
         def broken(argv, **kw):
@@ -173,6 +188,15 @@ class PowerTests(unittest.TestCase):
         self.timer.fire()
         self.assertIsNone(p.status()["busy"])
         self.assertTrue(any(line.startswith("Error") for line in self.said))
+
+    def test_a_request_that_cant_be_scheduled_isnt_left_pending(self):
+        def no_threads(delay, fn):
+            raise RuntimeError("can't start new thread")
+        p = self.power()
+        p._timer = no_threads
+        with self.assertRaises(RuntimeError):
+            p.request("restart")
+        self.assertIsNone(p.status()["busy"])
 
     def test_the_grace_time_outlasts_a_slow_shutdown(self):
         self.assertGreaterEqual(sa.POWER_GRACE_S, 600)  # systemd: 90 s per stuck service

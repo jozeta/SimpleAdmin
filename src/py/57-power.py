@@ -3,11 +3,11 @@
 POWER_ACTIONS = ("restart", "shutdown")
 POWER_DELAY_S = 1.0  # the command runs this long after the answer, so the page gets it
 POWER_TIMEOUT_S = 30
-# Still running this long after the command said yes: it didn't go down. Long, since a
+# A request stays pending until the command fails, or this long after it ran (said yes or
+# didn't answer): then this computer didn't go down and it can be asked again. Long, since a
 # shutdown can take minutes (systemd gives each stuck service 90 s) and a second action
 # mustn't be accepted while the first is still under way.
 POWER_GRACE_S = 600
-POWER_TIMEOUT_GRACE_S = 90  # after a command that didn't answer (and was killed)
 
 
 class PowerError(Exception):
@@ -41,7 +41,8 @@ class Power:
     run, timer, platform, has_systemd, which and say can be replaced in tests."""
 
     def __init__(self, elevated, busy=lambda: None, run=subprocess.run, timer=threading.Timer,
-                 platform=None, has_systemd=None, say=None, which=_tool_which):
+                 platform=None, has_systemd=None, say=None, which=_tool_which,
+                 clock=time.monotonic):
         self._elevated = elevated
         self._busy = busy
         self._run = run
@@ -50,15 +51,30 @@ class Power:
         self._has_systemd = has_systemd or (lambda: os.path.isdir("/run/systemd/system"))
         self._which = which
         self._say = say
+        self._clock = clock
         self._lock = threading.Lock()
-        self._pending = None
+        self._pending = None  # the action asked for, until _until or until its command fails
+        self._until = 0.0
 
     def _argv(self, action):
         return power_argv(action, self._platform, self._has_systemd(), self._which)
 
-    def _why_busy(self):
+    def _current(self):
+        """The pending action, or None. A deadline, checked here, rather than a timer: nothing
+        that fails later (a thread, the log) can keep it pending for ever."""
+        expired = None
         with self._lock:
+            if self._pending is not None and self._clock() > self._until:
+                expired, self._pending = self._pending, None
             pending = self._pending
+        if expired is not None:
+            self._log_safely("Warning: the %s was asked for %d s ago but this computer didn't go "
+                             "down. It can be asked for again." % (
+                                 expired, POWER_DELAY_S + POWER_TIMEOUT_S + POWER_GRACE_S))
+        return pending
+
+    def _why_busy(self):
+        pending = self._current()
         if pending is not None:
             return "This computer is already going to %s." % (
                 "restart" if pending == "restart" else "shut down")
@@ -88,14 +104,20 @@ class Power:
         busy = self._busy()
         if busy:
             raise PowerError(409, "busy", busy)
+        self._current()  # an expired request is cleared (and said) first
         with self._lock:
             if self._pending is not None:
                 raise PowerError(409, "busy", "This computer is already going to %s." % (
                     "restart" if self._pending == "restart" else "shut down"))
             self._pending = action
+            self._until = self._clock() + POWER_DELAY_S + POWER_TIMEOUT_S + POWER_GRACE_S
         # Not a daemon: SimpleAdmin stopping in this second (Stop, the idle timeout) waits for
         # it, so an accepted request always runs.
-        self._after(POWER_DELAY_S, lambda: self._go(action, argv), daemon=False)
+        try:
+            self._after(POWER_DELAY_S, lambda: self._go(action, argv), daemon=False)
+        except BaseException:
+            self._clear(action)  # it won't run: not pending
+            raise
         return {"action": action}
 
     def _after(self, delay, fn, daemon):
@@ -103,8 +125,11 @@ class Power:
         timer.daemon = daemon
         timer.start()
 
-    def _log(self, line):
-        (self._say or say)(line)
+    def _log_safely(self, line):
+        try:
+            (self._say or say)(line)
+        except Exception:  # noqa: BLE001 (a log that fails must not change what happens)
+            pass
 
     def _clear(self, action):
         with self._lock:
@@ -112,42 +137,30 @@ class Power:
                 self._pending = None
 
     def _go(self, action, argv):
+        """Runs the command. It failed: the request is cleared. It said yes or didn't answer
+        (killed, but the job may be queued): the request stays until its deadline."""
+        done = False
+        why = "it didn't run"
         try:
-            done = self._run(argv, capture_output=True, text=True, timeout=POWER_TIMEOUT_S,
-                             env=_TOOL_ENV, errors="replace")
-        except subprocess.TimeoutExpired:
-            # Killed after POWER_TIMEOUT_S, so most likely nothing was queued, but it may have
-            # been: pending for a short while, then it can be asked again.
-            self._under_way(action, POWER_TIMEOUT_GRACE_S, "Warning: the %s command (%s) "
-                            "didn't answer within %d s; this computer may still go down."
-                            % (action, " ".join(argv), POWER_TIMEOUT_S))
-            return
-        except Exception as exc:  # OSError and anything else: it didn't run
-            done, why = None, "%s: %s" % (type(exc).__name__, exc)
-        if done is not None:
-            if done.returncode == 0:
-                # Said yes. Still running after the grace time (a cancelled or blocked job):
-                # it can be asked again.
-                self._under_way(action, POWER_GRACE_S, None)
+            result = self._run(argv, capture_output=True, text=True, timeout=POWER_TIMEOUT_S,
+                               env=_TOOL_ENV, errors="replace")
+            if result.returncode == 0:
+                done = True
                 return
-            why = (done.stderr or done.stdout or "").strip().splitlines()[:1]
-            why = why[0] if why else "it ended with code %d" % done.returncode
-        self._clear(action)  # it didn't happen: it may be asked again
-        self._log("Error: the %s couldn't be started (%s): %s" % (
-            action, " ".join(argv), _printable(why, 200)))
-
-    def _under_way(self, action, grace, warning):
-        """The command may have worked: the request stays pending for grace seconds. Nothing
-        here may clear it early (a second action mustn't overtake the first)."""
-        try:
-            if warning:
-                self._log(warning)
-            # A daemon: it must not keep SimpleAdmin from stopping.
-            self._after(grace, lambda: self._not_down(action, grace), daemon=True)
-        except Exception:  # noqa: BLE001 (no thread or no log: it stays pending)
-            pass
-
-    def _not_down(self, action, grace):
-        self._clear(action)
-        self._log("Warning: the %s was started %d s ago but this computer didn't go down. "
-                  "It can be asked for again." % (action, grace))
+            why = "it ended with code %s" % result.returncode
+            for text in (result.stderr, result.stdout):
+                if isinstance(text, str) and text.strip():
+                    why = text.strip().splitlines()[0]
+                    break
+        except subprocess.TimeoutExpired:
+            done = True
+            self._log_safely("Warning: the %s command (%s) didn't answer within %d s; this "
+                             "computer may still go down." % (action, " ".join(argv),
+                                                               POWER_TIMEOUT_S))
+        except Exception as exc:  # noqa: BLE001 (OSError and anything else: it didn't run)
+            why = "%s: %s" % (type(exc).__name__, exc)
+        finally:
+            if not done:
+                self._clear(action)  # it didn't happen: it may be asked again
+                self._log_safely("Error: the %s couldn't be started (%s): %s" % (
+                    action, " ".join(argv), _printable(why, 200)))
