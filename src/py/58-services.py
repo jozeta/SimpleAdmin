@@ -14,10 +14,16 @@ _NOT_STARTABLE = ("masked", "masked-runtime", "alias")
 # An unloaded static unit has no [Install] section: others pull it in (reboot, power off, ...), so
 # it isn't listed. Generated (SysV scripts) and indirect (socket-activated) units are services.
 _PULLED_IN = ("static", "transient")
-# Per-device instances that systemd generates for disks and hardware: plumbing, not services.
-_DEVICE_TEMPLATES = tuple("systemd-%s@" % n for n in (
-    "cryptsetup", "veritysetup", "integritysetup", "fsck", "hibernate-resume", "backlight",
-    "growfs", "makefs", "quotacheck"))
+# systemd's own instances (systemd-cryptsetup@, fsck@, zram-setup@, coredump@, ...) are plumbing
+# per device, crash or connection, not services: left out, apart from the ones that are.
+_SYSTEMD_INSTANCE_SERVICES = ("systemd-nspawn@", "systemd-journald@")
+
+
+def _plumbing(name):
+    return (name.startswith("systemd-") and "@" in name
+            and not name.startswith(_SYSTEMD_INSTANCE_SERVICES))
+
+
 # Starting these powers off, reboots, sleeps or drops to a rescue shell: never listed, loaded or
 # not (power is the Power section's, with its own confirmation). Best effort by name: a vendor
 # unit can do the same under another name, which is why the page asks before every start.
@@ -52,7 +58,7 @@ def parse_systemd_units(text):
         parts = line.lstrip("\u25cf* ").split(None, 4)
         if len(parts) < 4 or not parts[0].endswith(".service"):
             continue
-        if parts[0] in _POWER_UNITS or parts[0].startswith(_DEVICE_TEMPLATES):
+        if parts[0] in _POWER_UNITS or _plumbing(parts[0]):
             continue
         if parts[1] == "not-found" and parts[2] == "inactive":
             continue

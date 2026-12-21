@@ -381,7 +381,8 @@ empty.
 - systemd: every loaded `.service` unit (`systemctl list-units --type=service --all`), and every
   installed one systemd has unloaded (from `list-unit-files`, `stopped` with `detail` `not loaded`;
   masked units, aliases, templates, instances (`name@x`) and units others pull in (`static` and the
-  like) left out, and so are systemd's per-device instances (`systemd-cryptsetup@…`, `fsck@…`, …) even when loaded; a
+  like) left out, and so are systemd's own instances (`systemd-cryptsetup@…`, `systemd-fsck@…`, `systemd-coredump@…`,
+  …) even when loaded, apart from containers (`systemd-nspawn@…`) and journal namespaces; a
   masked unit stays listed only while it runs, with `detail` `masked`, so it can be stopped: it
   can't be started or restarted, and the page offers Stop only).
   Units that power off, reboot, suspend, switch to rescue or emergency mode or open the debug

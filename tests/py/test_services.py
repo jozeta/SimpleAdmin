@@ -23,6 +23,8 @@ masked-running.service               masked    active   running Masked while run
 masked-failed.service                masked    failed   failed  Masked after it failed
 systemd-cryptsetup@home.service      loaded    active   exited  Cryptography Setup for home
 systemd-nspawn@web.service           loaded    active   running Container web
+systemd-zram-setup@zram0.service     loaded    active   exited  Create swap on /dev/zram0
+systemd-coredump@0-1234-0.service    loaded    inactive dead    Process Core Dump
 debug-shell.service                  loaded    inactive dead    Early root shell
 """
 UNIT_FILES = """\
@@ -190,6 +192,7 @@ class SystemdTests(unittest.TestCase):
                      "systemd-hibernate-resume@dev-sda2.service",
                      "systemd-cryptsetup@root.service",
                      "systemd-cryptsetup@home.service",  # loaded: still system plumbing
+                     "systemd-zram-setup@zram0.service", "systemd-coredump@0-1234-0.service",
                      "masked-failed.service"):  # masked with nothing running: nothing to do
 
             self.assertNotIn(gone, by)
