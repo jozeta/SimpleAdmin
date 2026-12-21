@@ -1212,7 +1212,15 @@ class Logs:
                     if not raw:
                         break
                     number += 1
+                    if number >= below:  # given by the last pass: don't read it again
+                        break
                     read += len(raw)
+                    # NULs at the start (copytruncate's hole) are skipped, piece by piece
+                    while raw and not raw.lstrip(b"\x00") and not raw.endswith(b"\n") \
+                            and read <= LOG_GZ_MAX_BYTES:
+                        raw = _gz_readline(text, notes)
+                        read += len(raw)
+                    raw = raw.lstrip(b"\x00")
                     rest = raw
                     while not rest.endswith(b"\n") and read <= LOG_GZ_MAX_BYTES:
                         rest = _gz_readline(text, notes)
@@ -1221,8 +1229,6 @@ class Logs:
                         read += len(rest)
                         if self._late(deadline, stop):
                             raise late
-                    if number >= below:
-                        break
                     if read > LOG_GZ_MAX_BYTES:
                         if LOG_GZ_CUT_TEXT not in notes:
                             notes.append(LOG_GZ_CUT_TEXT)

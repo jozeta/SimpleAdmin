@@ -1238,3 +1238,28 @@ class LogFileTests(unittest.TestCase):
         with self.assertRaises(sa.LogsError) as cm:
             self.logs().search(query(source="file", file="n.log.gz"))
         self.assertEqual(cm.exception.status, 415)
+
+    def test_a_copytruncate_hole_in_a_gz_file_is_skipped(self):
+        path = os.path.join(self.root, "syslog.2.gz")
+        with gzip.open(path, "wb") as f:
+            f.write(b"\x00" * 100_000
+                    + f"{iso(NOW - 30)} host sshd[1]: Failed password\n".encode()
+                    + b"later failed\n")
+        page = self.logs().search(query(source="file", file="syslog.2.gz", last=10 ** 7))
+        self.assertEqual([(e["source"], e["message"]) for e in page["entries"]],
+                         [("", "later failed"), ("sshd", "Failed password")])
+
+    def test_a_pass_stops_before_rereading_a_huge_line_it_already_gave(self):
+        path = os.path.join(self.root, "h.log.gz")
+        with gzip.open(path, "wb") as f:
+            f.write(b"old failed\n" + b"c" * (30 * 1024 * 1024) + b"\nnew failed\n")
+        logs = self.logs(window_lines=2)
+        reads = []
+        real = sa._gz_readline
+        with mock.patch.object(sa, "_gz_readline",
+                               lambda text, notes: reads.append(1) or real(text, notes)):
+            page = logs.search(query(source="file", file="h.log.gz", limit=5,
+                                     levels="critical,error,warning,info"))
+        self.assertEqual([e["message"][:3] for e in page["entries"]], ["new", "ccc", "old"])
+        # pass 1 reads all (~480 pieces of the long line), pass 2 only up to line 1
+        self.assertLess(len(reads), 480 + 20)
