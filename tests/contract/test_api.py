@@ -1014,3 +1014,113 @@ class StartupTests(ContractCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(KIND == "ps", "Windows terminal (ConPTY) follows the Windows server (CLAUDE.md)")
+class TerminalTests(ContractCase):
+    def open(self, running, client, query="?cols=90&rows=20"):
+        ws = running.ws("/ws/terminal" + query, client=client)
+        self.addCleanup(ws.close)
+        return ws
+
+    def output_until(self, ws, marker, timeout=10.0):
+        out = b""
+        deadline = time.monotonic() + timeout
+        while marker not in out:
+            kind, data = ws.recv_message(max(0.1, deadline - time.monotonic()))
+            if kind == "binary":
+                out += data
+        return out
+
+    def test_a_shell_that_resizes_and_exits(self):
+        running, client = self.logged_in()
+        ws = self.open(running, client)
+        self.assertEqual(ws.status, 101)
+        ws.send_binary(b"stty size; echo T$((2+3))\n")
+        self.assertIn(b"20 90", self.output_until(ws, b"T5"))
+        ws.send_text(json.dumps({"type": "resize", "cols": 77, "rows": 33}))
+        ws.send_text(json.dumps({"type": "a-later-message"}))  # unknown types are ignored
+        ws.send_binary(b"stty size; echo U$((2+4))\n")
+        self.assertIn(b"33 77", self.output_until(ws, b"U6"))
+        ws.send_binary(b"exit 4\n")
+        deadline = time.monotonic() + 10
+        while True:
+            kind, data = ws.recv_message(max(0.1, deadline - time.monotonic()))
+            if kind == "text":
+                break
+        self.assertEqual(json.loads(data), {"type": "exit", "code": 4})
+        with self.assertRaises(ConnectionError):
+            ws.recv_message(5)
+        self.assertEqual(ws.close_code, 1000)
+
+    def test_closed_after_logout(self):
+        running, client = self.logged_in()
+        ws = self.open(running, client)
+        ws.send_binary(b"echo READY\n")
+        self.output_until(ws, b"READY")
+        self.assertEqual(client.post("/api/logout").status, 204)
+        with self.assertRaises(ConnectionError):
+            while True:
+                ws.recv_message(3.0)
+        self.assertEqual(ws.close_code, 1008)
+
+    def test_a_malformed_control_message_closes(self):
+        running, client = self.logged_in()
+        ws = self.open(running, client)
+        ws.send_text("{not json")
+        with self.assertRaises(ConnectionError):
+            while True:
+                ws.recv_message(5.0)
+        self.assertEqual(ws.close_code, 1003)
+
+    def test_refusals(self):
+        running, client = self.logged_in()
+        self.assertEqual(self.open(running, client, "?cols=0&rows=20").status, 400)
+        self.assertEqual(self.open(running, client, "?cols=80&rows=abc").status, 400)
+        ws = running.ws("/ws/terminal", client=client, origin="https://evil.example")
+        self.addCleanup(ws.close)
+        self.assertEqual(ws.status, 403)
+        ws = running.ws("/ws/terminal")
+        self.addCleanup(ws.close)
+        self.assertEqual(ws.status, 401)
+        running, client = self.logged_in(FEATURES={"terminal": False})
+        self.assertEqual(self.open(running, client).status, 403)
+
+    def test_at_most_eight_at_once(self):
+        running, client = self.logged_in()
+        socks = [self.open(running, client) for _ in range(8)]
+        self.assertEqual([w.status for w in socks], [101] * 8)
+        self.assertEqual(self.open(running, client).status, 503)
+        socks[0].close()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            ws = self.open(running, client)
+            if ws.status == 101:
+                break
+            time.sleep(0.2)
+        self.assertEqual(ws.status, 101)  # a closed terminal frees its place
+
+    def test_typing_is_activity_and_output_is_not(self):
+        running, client = self.logged_in(IDLE_TIMEOUT_MINUTES=1)
+        stats = running.ws("/ws/stats", client=client)
+        self.addCleanup(stats.close)
+        ws = self.open(running, client)
+        ws.send_binary(b"while :; do echo tick; sleep 0.2; done\n")
+        self.output_until(ws, b"tick")
+
+        def fresh():
+            """The idle time left in the next stats push, not one queued earlier."""
+            try:
+                while True:
+                    stats.recv_text(0.05)
+            except TimeoutError:
+                pass
+            return json.loads(stats.recv_text(3.0))["idle_remaining_s"]
+
+        first = fresh()
+        time.sleep(4.5)  # output keeps coming meanwhile
+        later = fresh()
+        self.assertLess(later, first - 2)
+        ws.send_binary(b"x")
+        after = fresh()
+        self.assertGreater(after, later + 2)

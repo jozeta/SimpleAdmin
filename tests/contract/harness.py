@@ -289,6 +289,40 @@ class WebSocket:
     def send_text(self, text: str):
         self._send_frame(0x1, text.encode("utf-8"))
 
+    def send_binary(self, data: bytes):
+        self._send_frame(0x2, data)
+
+    def recv_message(self, timeout=5.0):
+        """Next data message as ("text", str) or ("binary", bytes); errors as recv_text."""
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"no websocket message within {timeout:.1f} s")
+            self.sock.settimeout(remaining)
+            try:
+                b1, b2 = self._read(2)
+                length = b2 & 0x7F
+                if length == 126:
+                    length = struct.unpack(">H", self._read(2))[0]
+                elif length == 127:
+                    length = struct.unpack(">Q", self._read(8))[0]
+                payload = self._read(length)
+            except socket.timeout:
+                raise TimeoutError(f"no websocket message within {timeout:.1f} s") from None
+            opcode = b1 & 0x0F
+            if opcode == 0x1:
+                return "text", payload.decode("utf-8")
+            if opcode == 0x2:
+                return "binary", payload
+            if opcode == 0x8:
+                self.closed = True
+                if len(payload) >= 2:
+                    self.close_code = struct.unpack(">H", payload[:2])[0]
+                raise ConnectionError("websocket closed by server")
+            if opcode == 0x9:
+                self._send_frame(0xA, payload)
+
     def recv_text(self, timeout=5.0):
         """Next text message; raises TimeoutError if none arrives, ConnectionError on close."""
         deadline = time.monotonic() + timeout

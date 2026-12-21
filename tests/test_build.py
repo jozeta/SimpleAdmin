@@ -57,6 +57,18 @@ class BuildTests(unittest.TestCase):
         self.assertIn("/assets/vendor/lada-glass/2.6.0/lada-glass.css", assets)
         self.assertIsInstance(assets["/"][1], bytes)
 
+    def test_vendored_xterm_has_no_inline_styles(self) -> None:
+        # The CSP is style-src 'self': the vendored xterm is patched (see its PATCHES.md).
+        js = (ROOT / "vendor" / "xterm-6.0.0" / "xterm.js").read_text(encoding="utf-8")
+        self.assertNotIn('createElement("style")', js)
+        self.assertNotIn('setAttribute("style"', js)
+        self.assertEqual(js.count("__saStyle("), 4)  # the helper and its three uses
+        assets = build.collect_assets(ROOT)
+        self.assertIn("/assets/vendor/xterm-6.0.0/xterm.js", assets)
+        self.assertIn("/assets/vendor/xterm-6.0.0/addon-fit.js", assets)
+        self.assertIn("/assets/vendor/xterm-6.0.0/xterm.css", assets)
+        self.assertFalse(any(u.endswith(("/LICENSE", "/PATCHES.md")) for u in assets))
+
     def test_powershell_here_string_guard(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
