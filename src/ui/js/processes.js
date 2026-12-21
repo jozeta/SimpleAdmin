@@ -56,6 +56,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
   let destroyed = false;
   let timer = 0;
   let loading = false;
+  let again = false;  // another load was asked for while one ran
   let liveDetails = null;  // the open details dialog's update, run after each refresh
   let view = viewFromHash();
   let tree = false;
@@ -134,8 +135,10 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     history.replaceState(null, "", view === "ports" ? "#/processes?view=ports" : "#/processes");
     showTools();
     count.textContent = "";
-    if (view === "ports" && !ports) {
-      listHost.replaceChildren(state({ kind: "loading", title: "Loading ports…" }));
+    // render only a view whose data has arrived; otherwise show its loading state and load it
+    // (a load already running is followed by another, see load())
+    if (!(view === "ports" ? ports && data : data)) {
+      listHost.replaceChildren(state({ kind: "loading", title: view === "ports" ? "Loading ports…" : "Loading processes…" }));
       load();
     } else {
       render();
@@ -151,7 +154,11 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
   // ---- loading and the refresh ----------------------------------------------------------------
   async function load({ quiet = false, auto = false } = {}) {
     clearTimeout(timer);
-    if (loading) return;
+    if (loading) {
+      // a load is running, maybe for the other view: run another one as soon as it ends
+      again = true;
+      return;
+    }
     loading = true;
     const forPorts = view === "ports";
     const had = forPorts ? ports : data;
@@ -181,6 +188,11 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     if (view === "ports" ? ports && data : data) {
       render();
       if (liveDetails) liveDetails();
+    }
+    if (again) {
+      again = false;
+      load({ quiet: true });
+      return;
     }
     schedule();
   }

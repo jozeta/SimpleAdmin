@@ -182,3 +182,40 @@ test("Ports fit a phone without sideways scrolling", async ({ page, server }) =>
   const box = await page.locator(".sa-port .sa-proc-end").first().boundingBox();
   expect(box.height).toBeGreaterThanOrEqual(43.9);
 });
+
+test("switching to Ports while the list is still loading loads the ports straight after", async ({ page, server }) => {
+  let first = true;
+  await page.route(/\/api\/processes(\/ports)?(\?.*)?$/, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith("/ports")) return route.fulfill({ json: { ports: PORTS, complete: true } });
+    if (first) {
+      first = false;
+      await new Promise((r) => setTimeout(r, 1200));
+    }
+    return route.fulfill({ json: { me: ME, elevated: false, total_mem: 8e9, processes: PROCS } });
+  });
+  await login(page, server);
+  await page.goto(`${server.base_url}/#/processes`);
+  await page.locator(".sa-proc-views").getByText("Ports", { exact: true }).click();
+  // well before the next refresh (3 s after the slow load ends)
+  await expect(page.locator(".sa-port").first()).toBeVisible({ timeout: 2500 });
+});
+
+test("switching to Programs while the first ports load fails shows the programs, without an error", async ({ page, server }) => {
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.route(/\/api\/processes(\/ports)?(\?.*)?$/, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith("/ports")) {
+      await new Promise((r) => setTimeout(r, 1000));
+      return route.fulfill({ status: 503, json: { error: "timeout", message: "lsof took too long." } });
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+    return route.fulfill({ json: { me: ME, elevated: false, total_mem: 8e9, processes: PROCS } });
+  });
+  await login(page, server);
+  await page.goto(`${server.base_url}/#/processes?view=ports`);
+  await page.locator(".sa-proc-views").getByText("Programs", { exact: true }).click();
+  await expect(page.locator(".sa-proc")).toHaveCount(PROCS.length, { timeout: 2800 });
+  expect(errors).toEqual([]);
+});
