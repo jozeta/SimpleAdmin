@@ -140,6 +140,19 @@ class PowerTests(unittest.TestCase):
         self.assertIn("Failed to talk to init daemon.", self.said[0])
         self.assertTrue(self.said[0].startswith("Error"))
 
+    def test_a_command_that_timed_out_may_still_be_going_down(self):
+        def slow(argv, **kw):
+            raise sa.subprocess.TimeoutExpired(argv, 30)
+        p = self.power(run=slow)
+        p.request("shutdown")
+        self.timer.fire()
+        self.assertIsNotNone(p.status()["busy"])  # the job may be queued: still pending
+        self.assertEqual(len(self.timer.started), 1)
+        self.assertTrue(any("didn't answer" in line for line in self.said))
+
+    def test_the_grace_time_outlasts_a_slow_shutdown(self):
+        self.assertGreaterEqual(sa.POWER_GRACE_S, 600)  # systemd: 90 s per stuck service
+
     def test_a_second_request_while_one_is_pending_is_refused(self):
         p = self.power()
         p.request("restart")

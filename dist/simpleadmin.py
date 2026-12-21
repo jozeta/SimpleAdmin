@@ -22295,7 +22295,10 @@ class PtySession:
 POWER_ACTIONS = ("restart", "shutdown")
 POWER_DELAY_S = 1.0  # the command runs this long after the answer, so the page gets it
 POWER_TIMEOUT_S = 30
-POWER_GRACE_S = 120  # still running this long after the command said yes: it didn't go down
+# Still running this long after the command said yes: it didn't go down. Long, since a
+# shutdown can take minutes (systemd gives each stuck service 90 s) and a second action
+# mustn't be accepted while the first is still under way.
+POWER_GRACE_S = 600
 
 
 class PowerError(Exception):
@@ -22406,7 +22409,13 @@ class Power:
             failed = done.returncode != 0
             why = (done.stderr or done.stdout or "").strip().splitlines()[:1]
             why = why[0] if why else "it ended with code %d" % done.returncode
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except subprocess.TimeoutExpired:
+            # The job may be queued all the same: treated as under way, not as failed.
+            self._log("Warning: the %s command (%s) didn't answer within %d s; this computer "
+                      "may still go down." % (action, " ".join(argv), POWER_TIMEOUT_S))
+            self._after(POWER_GRACE_S, lambda: self._not_down(action), daemon=True)
+            return
+        except OSError as exc:
             failed, why = True, str(exc)
         if failed:
             self._clear(action)  # it didn't happen: it may be asked again
