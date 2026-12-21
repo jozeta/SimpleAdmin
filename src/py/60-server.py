@@ -51,6 +51,9 @@ FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard",
                  "/api/security": "security", "/ws/terminal": "terminal"}
 WS_PATHS = ("/ws/stats", "/ws/terminal")
 TERMINAL_SEND_TIMEOUT_S = 30.0  # a slow phone link may take a while to take a burst of output
+TERMINAL_GRACE_S = 2.0          # SIGHUP, then SIGKILL after this long
+TERMINAL_CUT_S = 1.0            # logout or stop: a terminal socket still open after this is cut
+TERMINAL_FRAMES_PER_TURN = 64   # frames read before the session and stop checks run again
 
 _USERS_ACTION_RE = re.compile(
     r"^/api/users/([a-z_][a-z0-9_-]{0,31})/(groups|password|lock|delete)$")
@@ -717,6 +720,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_logout(self, token):
         self.server.sessions.drop(token)
+        self.server.cut_terminals(token)
         self._respond(204, headers=[self._cookie("", max_age=0)])
 
     def _api_system(self, token):
@@ -1098,13 +1102,19 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._ws_accept()
             say("Terminal opened (from %s)" % client)
-            try:
-                self._ws_run(self._terminal_loop, self.connection, token, session)
-            finally:
-                session.close()
-                say("Terminal closed (from %s)" % client)
+            # The shell is ended inside the counted part, so that stopping waits for it.
+            self._ws_run(self._terminal_session, self.connection, token, session, client)
         finally:
             self.server.terminal_slot(-1)
+
+    def _terminal_session(self, sock, token, session, client):
+        self.server.terminal_register(token, sock)
+        try:
+            self._terminal_loop(sock, token, session)
+        finally:
+            self.server.terminal_unregister(token, sock)
+            session.close(grace=TERMINAL_GRACE_S)
+            say("Terminal closed (from %s)" % client)
 
     def _terminal_loop(self, sock, token, session):
         """Shell output -> binary frames; binary frames -> shell input (activity); text frames
@@ -1138,9 +1148,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if sock not in readable:
                 continue
-            # Every frame that has arrived (TLS may hold several already decrypted).
+            # Every frame that has arrived (TLS may hold several already decrypted), up to a
+            # limit, so a client that never pauses can't keep the checks above from running.
             sock.settimeout(0.02)
-            while True:
+            for _ in range(TERMINAL_FRAMES_PER_TURN):
                 try:
                     opcode, payload = read_frame(reader)
                 except socket.timeout:
@@ -1156,7 +1167,10 @@ class Handler(BaseHTTPRequestHandler):
                     opcode = last_data
                 if opcode == WS_BINARY:
                     last_data = WS_BINARY
-                    self.server.idle.touch()  # typing is activity; output never is
+                    # Typing is activity; output never is, nor the page terminal's own answers
+                    # to queries in the output (they would let printed text keep the server up).
+                    if not is_terminal_report(payload):
+                        self.server.idle.touch()
                     try:
                         session.write(payload)
                     except OverflowError:
@@ -1179,7 +1193,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _terminal_exit(self, sock, session):
         """The shell has ended: say how, then close normally."""
-        code = session.close(grace=1.0)
+        code = session.close(grace=TERMINAL_GRACE_S)
         try:
             self._ws_send(sock, json.dumps({"type": "exit", "code": code}).encode("utf-8"),
                           WS_TEXT)
@@ -1232,6 +1246,7 @@ class Server(ThreadingHTTPServer):
         self.ws_tracker = threading.Condition()
         self.ws_count = 0
         self._terminals = 0
+        self._terminal_socks = {}  # session token -> its open terminal sockets
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self._local = threading.local()
         self._sampler = StatsSampler()
@@ -1366,6 +1381,36 @@ class Server(ThreadingHTTPServer):
             self._terminals += change
             return True
 
+    def terminal_register(self, token, sock):
+        with self.ws_tracker:
+            self._terminal_socks.setdefault(token, set()).add(sock)
+
+    def terminal_unregister(self, token, sock):
+        with self.ws_tracker:
+            socks = self._terminal_socks.get(token, set())
+            socks.discard(sock)
+            if not socks:
+                self._terminal_socks.pop(token, None)
+
+    def cut_terminals(self, token=None, after=TERMINAL_CUT_S):
+        """Logout (one session's) or stop (all): a terminal normally notices within a quarter of
+        a second and closes with its code; one stuck sending to a slow client is cut after
+        `after` seconds, which ends its loop and its shell."""
+        def cut():
+            with self.ws_tracker:
+                if token is None:
+                    socks = [s for group in self._terminal_socks.values() for s in group]
+                else:
+                    socks = list(self._terminal_socks.get(token, ()))
+            for sock in socks:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        timer = threading.Timer(after, cut)
+        timer.daemon = True
+        timer.start()
+
     def wait_for_websockets(self, timeout):
         deadline = time.monotonic() + timeout
         with self.ws_tracker:
@@ -1486,8 +1531,10 @@ def main(argv):
             if idle.expired():
                 break
         server.stopping.set()
+        server.cut_terminals()
         server.shutdown()
-        server.wait_for_websockets(1.0)
+        # Long enough for a terminal's shell to get its SIGKILL if it ignores the hang-up.
+        server.wait_for_websockets(TERMINAL_CUT_S + TERMINAL_GRACE_S + 1.0)
         server.sessions.clear()
         server.server_close()
         say("SimpleAdmin stopped.")

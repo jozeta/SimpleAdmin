@@ -376,7 +376,8 @@ account's login shell (`/bin/sh` if it has none), as a login shell in a new pseu
 `cols` × `rows` (default 80 × 24), in the home folder, with `TERM=xterm-256color`,
 `COLORTERM=truecolor` and a UTF-8 locale.
 
-- Client → server: **binary** frames are input bytes (each one is activity for the idle timeout);
+- Client → server: **binary** frames are input bytes (each one is activity for the idle timeout,
+  except the terminal's own answers to queries in the output, such as a cursor-position report);
   **text** frames are JSON control messages. `{"type": "resize", "cols": C, "rows": R}` (whole
   numbers 1–1000) resizes the terminal; a `type` this version doesn't know is ignored; anything
   malformed closes the socket with 1003. Input the shell doesn't read waits, up to 1 MiB (then
@@ -384,8 +385,11 @@ account's login shell (`/bin/sh` if it has none), as a login shell in a new pseu
 - Server → client: **binary** frames are output bytes (never activity); when the shell exits, a text
   frame `{"type": "exit", "code": N}` (its exit status, or minus the signal that ended it), then
   close 1000.
-- Logout closes the socket with 1008 within a second, stopping the server with 1001. Closing the
-  socket ends the shell: SIGHUP to it and to the program in the foreground, SIGKILL after 2 s.
+- Logout closes the socket with 1008 within a second, stopping the server with 1001; a socket
+  stuck sending to a slow client is cut a second later. Closing the socket ends the shell: SIGHUP
+  to it and to the program in the foreground, SIGKILL after 2 s to either if still there, and
+  stopping waits for that. Programs the user detached (`nohup`, `disown`, a background job) keep
+  running, as after closing an SSH session.
 - At most 8 terminals are open at once (`503 busy` before the upgrade).
 
 ## Security checks

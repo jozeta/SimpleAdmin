@@ -4,11 +4,13 @@ import fcntl
 import json
 import os
 import pwd
+import re
 import signal
 import struct
 import subprocess
 import sys
 import termios
+import time
 
 TERMINAL_MAX = 8                  # terminals open at once
 TERMINAL_MAX_PENDING = 1024 * 1024  # input waiting for a shell that isn't reading
@@ -28,7 +30,8 @@ class TerminalError(Exception):
 def _size_value(text, default):
     if text is None:
         return default
-    if not (isinstance(text, str) and text.isdigit() and 1 <= int(text) <= 1000):
+    if not (isinstance(text, str) and text.isascii() and text.isdigit()
+            and 1 <= int(text) <= 1000):
         raise TerminalError(400, "bad_request", "cols and rows are whole numbers from 1 to 1000.")
     return int(text)
 
@@ -36,6 +39,20 @@ def _size_value(text, default):
 def terminal_size(query):
     """(cols, rows) from the WebSocket URL's query, 80x24 when left out."""
     return _size_value(query.get("cols"), 80), _size_value(query.get("rows"), 24)
+
+
+# What a terminal answers by itself to queries in its output (cursor position, status, device
+# attributes, focus, colours, settings): sent like keystrokes but typed by no one, so not activity.
+_REPORT = re.compile(
+    rb"(?:\x1b\[[?>]?[0-9;]*[Rnc]"           # cursor position, status, device attributes
+    rb"|\x1b\[[IO]"                           # focus in / out
+    rb"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"    # OSC answers (colours)
+    rb"|\x1bP[^\x1b]*\x1b\\)+")               # DCS answers (settings)
+
+
+def is_terminal_report(data):
+    """True if data is nothing but the terminal's own answers to queries."""
+    return bool(data) and _REPORT.fullmatch(data) is not None
 
 
 def _dimension(value):
@@ -163,32 +180,64 @@ class PtySession:
         return self._code
 
     def close(self, grace=2.0):
-        """End the shell (SIGHUP to its session's process group, SIGKILL after grace seconds),
-        collect its exit status and close the pty. Safe to call twice."""
+        """End the shell and the program in its foreground: SIGHUP to both process groups,
+        SIGKILL after grace seconds to whichever is still there. Collects the shell's exit
+        status and closes the pty. Safe to call twice. Programs the user detached (nohup,
+        disown, a background job the shell doesn't hang up) keep running, as after closing an
+        SSH session."""
         if not self._closed:
             self._closed = True
-            running = self.poll() is None
-            if running:
-                self._signal(signal.SIGHUP)
-            # Closing the master hangs the terminal up: the kernel sends SIGHUP to the program in
-            # the foreground (job control gives it its own process group), as when a window closes.
+            groups = {self.pid}  # the shell leads its own session and process group
+            try:
+                foreground = os.tcgetpgrp(self.fd)  # job control: the foreground job's own group
+            except OSError:
+                foreground = 0
+            # 0 (no foreground group yet) would mean "my own group" to killpg: only a real,
+            # foreign group is ever signalled, never SimpleAdmin's.
+            if foreground > 1 and foreground != os.getpgrp():
+                groups.add(foreground)
+            if self.poll() is None or len(groups) > 1:
+                for group in groups:
+                    self._signal(group, signal.SIGHUP)
+            # Closing the master hangs the terminal up as well, as when a window closes.
             try:
                 os.close(self.fd)
             except OSError:
                 pass
-            if running:
+            deadline = time.monotonic() + grace
+            if self.poll() is None:
                 try:
                     self._code = self._proc.wait(grace)
                 except subprocess.TimeoutExpired:
-                    self._signal(signal.SIGKILL)
-                    self._code = self._proc.wait()
+                    pass
+            while any(self._alive(g) for g in groups) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            for group in groups:
+                if self._alive(group):
+                    self._signal(group, signal.SIGKILL)
+            if self._code is None:
+                self._code = self._proc.wait()
         return self._code
 
-    def _signal(self, sig):
+    def _alive(self, group):
+        if group <= 1 or group == os.getpgrp():
+            return False
+        if group == self.pid and self.poll() is not None:
+            return False  # reaped: the number may already belong to someone else
         try:
-            os.killpg(self.pid, sig)  # the shell leads its own session and process group
+            os.killpg(group, 0)
+            return True
         except (ProcessLookupError, PermissionError):
-            try:
-                self._proc.send_signal(sig)
-            except ProcessLookupError:
-                pass
+            return False
+
+    def _signal(self, group, sig):
+        if group <= 1 or group == os.getpgrp():
+            return
+        try:
+            os.killpg(group, sig)
+        except (ProcessLookupError, PermissionError):
+            if group == self.pid and self.poll() is None:
+                try:
+                    self._proc.send_signal(sig)
+                except ProcessLookupError:
+                    pass

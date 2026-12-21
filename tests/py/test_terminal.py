@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from tests.helpers import load_built_python
 
@@ -34,10 +35,20 @@ class PartsTests(unittest.TestCase):
         self.assertEqual(sa.terminal_size({}), (80, 24))
         self.assertEqual(sa.terminal_size({"cols": "1000", "rows": "1"}), (1000, 1))
         for bad in ({"cols": "0"}, {"rows": "1001"}, {"cols": "abc"}, {"cols": "-5"},
-                    {"cols": "12.5"}, {"rows": ""}):
+                    {"cols": "12.5"}, {"rows": ""}, {"cols": "\u00b2"}, {"rows": "\u0661"}):
             with self.assertRaises(sa.TerminalError, msg=bad) as cm:
                 sa.terminal_size(bad)
             self.assertEqual((cm.exception.status, cm.exception.code), (400, "bad_request"))
+
+    def test_terminal_reports_are_not_typing(self):
+        # What the page's terminal answers by itself to queries in the output.
+        for report in (b"\x1b[12;40R", b"\x1b[0n", b"\x1b[?1;2c", b"\x1b[>0;276;0c", b"\x1b[I",
+                       b"\x1b[O", b"\x1b]11;rgb:0d0d/1111/1717\x1b\\", b"\x1b]10;rgb:e6/ed/f3\x07",
+                       b"\x1bP1$r0m\x1b\\", b"\x1b[12;40R\x1b[0n", b"\x1b[?12;40R"):
+            self.assertTrue(sa.is_terminal_report(report), report)
+        for typed in (b"x", b"\x1b", b"\x1b[A", b"ls\r", b"\x1b[12;40Rx", b"", b"\x03",
+                      b"\x1b[<0;10;5M", b"\x1b[200~text\x1b[201~"):
+            self.assertFalse(sa.is_terminal_report(typed), typed)
 
     def test_control_messages(self):
         self.assertEqual(sa.parse_control('{"type": "resize", "cols": 120, "rows": 40}'),
@@ -117,8 +128,8 @@ class PtyTests(unittest.TestCase):
     def test_close_ends_the_program_in_the_foreground(self):
         session, _ = self.start()
         marker = str(7700000 + os.getpid() % 100000)
-        session.write(("echo GO; exec 2>&1; sleep " + marker + "\n").encode())
-        read_until(session, b"GO")
+        session.write(("echo G$((1+1))O; exec 2>&1; sleep " + marker + "\n").encode())
+        read_until(session, b"G2O")
         time.sleep(0.5)
         session.close()
         time.sleep(0.5)
@@ -126,6 +137,29 @@ class PtyTests(unittest.TestCase):
         for pid in left:
             os.kill(int(pid), 9)
         self.assertEqual(left, [])
+
+    def test_a_foreground_program_ignoring_sighup_is_killed_too(self):
+        session, _ = self.start()
+        marker = str(7600000 + os.getpid() % 100000)
+        # trap '' HUP is inherited: the sleep ignores the hang-up as well.
+        session.write(("trap '' HUP; echo G$((1+1))O; sleep " + marker + "\n").encode())
+        read_until(session, b"G2O")
+        time.sleep(0.5)
+        session.close(grace=0.5)
+        time.sleep(0.3)
+        with os.popen(f"pgrep -f 'sleep {marker}'") as found:
+            left = found.read().split()
+        for pid in left:
+            os.kill(int(pid), 9)
+        self.assertEqual(left, [])
+
+    def test_never_signals_its_own_group(self):
+        session, _ = self.start()
+        with mock.patch.object(sa.os, "tcgetpgrp", return_value=0):
+            session.close()  # 0 would be "my own group": this test would die of SIGHUP
+        with mock.patch.object(sa.os, "tcgetpgrp", return_value=os.getpgrp()):
+            session2, _ = self.start()
+            session2.close()
 
     def test_ignoring_sighup_still_ends(self):
         session, _ = self.start()
@@ -147,3 +181,39 @@ class PtyTests(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 2)  # never blocks
         self.assertGreater(left, 0)  # what didn't fit waits in the buffer
         self.assertEqual(session.pending, left)
+
+
+class CutTests(unittest.TestCase):
+    """Logout and stop cut a terminal socket that is still open a moment later (one stuck
+    sending to a slow client), and only those of the session that logged out."""
+
+    def test_cut_after_the_delay_and_only_that_session(self):
+        import socket
+        import threading
+
+        class FakeServer:
+            pass
+
+        server = FakeServer()
+        server.ws_tracker = threading.Condition()
+        server._terminal_socks = {}
+        mine, mine_peer = socket.socketpair()
+        theirs, theirs_peer = socket.socketpair()
+        for s in (mine, mine_peer, theirs, theirs_peer):
+            self.addCleanup(s.close)
+        sa.Server.terminal_register(server, "tok-a", mine)
+        sa.Server.terminal_register(server, "tok-b", theirs)
+        sa.Server.cut_terminals(server, "tok-a", after=0.2)
+        mine_peer.settimeout(0.05)
+        with self.assertRaises(socket.timeout):
+            mine_peer.recv(1)  # not cut yet: a normal close gets its chance first
+        mine_peer.settimeout(2)
+        self.assertEqual(mine_peer.recv(1), b"")  # cut
+        theirs_peer.settimeout(0.3)
+        with self.assertRaises(socket.timeout):
+            theirs_peer.recv(1)  # another session's terminal is untouched
+        sa.Server.terminal_unregister(server, "tok-a", mine)
+        self.assertNotIn("tok-a", server._terminal_socks)
+        sa.Server.cut_terminals(server, None, after=0.05)  # stop: every terminal
+        theirs_peer.settimeout(2)
+        self.assertEqual(theirs_peer.recv(1), b"")

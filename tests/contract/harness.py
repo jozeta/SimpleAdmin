@@ -209,13 +209,20 @@ class Client:
 class WebSocket:
     """Minimal test-only client: masked text frames, close, ping replies."""
 
-    def __init__(self, running: Running, path: str, *, origin="default", cookies=None):
+    def __init__(self, running: Running, path: str, *, origin="default", cookies=None,
+                 rcvbuf=None):
         self.status = None
         self.headers = []
         self.close_code = None
         if origin == "default":
             origin = running.base_url
-        raw = socket.create_connection((running.host, running.port), timeout=10)
+        if rcvbuf:  # a small window, to play a slow client whose server-side sends block
+            raw = socket.socket(socket.AF_INET6 if ":" in running.host else socket.AF_INET)
+            raw.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+            raw.settimeout(10)
+            raw.connect((running.host, running.port))
+        else:
+            raw = socket.create_connection((running.host, running.port), timeout=10)
         sock = raw
         try:
             if running.scheme == "https":
@@ -422,8 +429,10 @@ class Running:
     def client(self) -> Client:
         return Client(self)
 
-    def ws(self, path, *, client: Client | None = None, origin="default") -> WebSocket:
-        return WebSocket(self, path, origin=origin, cookies=client.cookies if client else None)
+    def ws(self, path, *, client: Client | None = None, origin="default",
+           rcvbuf=None) -> WebSocket:
+        return WebSocket(self, path, origin=origin, cookies=client.cookies if client else None,
+                         rcvbuf=rcvbuf)
 
     def wait_exit(self, timeout):
         """Return the exit code, or None if the process is still running after ``timeout`` s."""

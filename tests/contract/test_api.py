@@ -1121,6 +1121,47 @@ class TerminalTests(ContractCase):
         time.sleep(4.5)  # output keeps coming meanwhile
         later = fresh()
         self.assertLess(later, first - 2)
+        # The page terminal's own answers to queries in the output aren't typing.
+        ws.send_binary(b"\x1b[12;40R")
+        ws.send_binary(b"\x1b]11;rgb:0d0d/1111/1717\x1b\\")
+        self.assertLess(fresh(), later)
         ws.send_binary(b"x")
         after = fresh()
         self.assertGreater(after, later + 2)
+
+    def pids(self, pattern):
+        with os.popen(f"pgrep -f '{pattern}'") as found:
+            return found.read().split()
+
+    def gone_within(self, pattern, seconds):
+        deadline = time.monotonic() + seconds
+        while self.pids(pattern) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        left = self.pids(pattern)
+        for pid in left:
+            os.kill(int(pid), signal.SIGKILL)
+        return left == []
+
+    def test_logout_ends_a_terminal_that_floods_output(self):
+        running, client = self.logged_in()
+        ws = running.ws("/ws/terminal?cols=90&rows=20", client=client, rcvbuf=4096)
+        self.addCleanup(ws.close)
+        marker = f"SAFLOOD{os.getpid()}"
+        ws.send_binary(f"echo G$((1+1))O; yes {marker}\n".encode())
+        self.output_until(ws, b"G2O")  # only in the output once the line runs, not in its echo
+        time.sleep(4)  # stop reading: the server's sends block once the buffers are full
+        self.assertTrue(self.pids(f"yes {marker}"))
+        self.assertEqual(client.post("/api/logout").status, 204)
+        self.assertTrue(self.gone_within(f"yes {marker}", 6), "the shell outlived the logout")
+
+    def test_stopping_kills_a_shell_that_ignores_the_hang_up(self):
+        running, client = self.logged_in()
+        ws = self.open(running, client)
+        marker = str(7500000 + os.getpid() % 100000)
+        ws.send_binary(f"trap '' HUP; echo G$((1+1))O; sleep {marker}\n".encode())
+        self.output_until(ws, b"G2O")
+        time.sleep(0.3)
+        self.assertTrue(self.pids(f"sleep {marker}"))
+        self.assertEqual(client.post("/api/stop").status, 202)
+        self.assertIsNotNone(running.wait_exit(8), "server still running after /api/stop")
+        self.assertTrue(self.gone_within(f"sleep {marker}", 1), "the shell outlived SimpleAdmin")

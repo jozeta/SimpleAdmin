@@ -9,6 +9,10 @@ import { h, icon } from "./dom.js";
 
 const MONO = 'ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace';
 const encoder = new TextEncoder();
+// The terminal's own answers to queries in the output (cursor position, status, device
+// attributes, focus, colours, settings): typed by no one, so not activity. The server uses the
+// same rule (is_terminal_report in 56-terminal.py).
+const REPORT = /^(?:\x1b\[[?>]?[0-9;]*[Rnc]|\x1b\[[IO]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/;
 
 // Keys a phone keyboard can't type, sent as the bytes a terminal sends for them.
 const KEYS = [
@@ -40,6 +44,10 @@ function ctrlOf(data) {
   if (c >= 64 && c <= 95) return String.fromCharCode(c - 64);
   if (data === " ") return "\x00";
   return null;
+}
+
+export function isTerminalReport(data) {
+  return REPORT.test(data);
 }
 
 export function createTerminal() {
@@ -105,7 +113,7 @@ export function createTerminal() {
       if (ctrlBtn.node) ctrlBtn.node.setAttribute("aria-pressed", "false");
     }
     ws.send(encoder.encode(out));
-    noteActivity();
+    if (!isTerminalReport(out)) noteActivity();
   }
 
   function sendSize() {
@@ -194,6 +202,13 @@ export function createTerminal() {
       scrollback: 5000,
       minimumContrastRatio: 4.5,   // ANSI colours stay readable on both themes
       screenReaderMode: true,
+      // Links printed in the terminal (OSC 8) open only web addresses, in a new tab.
+      linkHandler: {
+        activate: (_event, uri) => {
+          if (/^https?:\/\//i.test(uri)) window.open(uri, "_blank", "noopener,noreferrer");
+        },
+        allowNonHttpProtocols: false,
+      },
       theme: colours(view),
     });
     fit = new FitAddon();
