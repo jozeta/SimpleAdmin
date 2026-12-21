@@ -1390,7 +1390,7 @@ class LogsTests(ContractCase):
     def test_follow_refusals(self):
         running, client = self.logged_in()
         # The search's own problems come in the stream, so the page can say what they are.
-        for q in ("levels=loud", "mode=regex&q=(", "source=file&file=../x"):
+        for q in ("levels=loud", "mode=regex&q=(", "source=file&file=../x", "q=a&q=b", "q=%FF"):
             ws = self.follow(running, client, q)
             self.assertEqual(ws.status, 101, q)
             msg = json.loads(ws.recv_text(3.0))

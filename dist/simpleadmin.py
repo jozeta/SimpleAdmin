@@ -22591,6 +22591,9 @@ LOG_FOLLOW_BATCH = 200    # entries sent at most every LOG_FOLLOW_EVERY_S
 LOG_FOLLOW_EVERY_S = 0.5
 LOG_FOLLOW_QUEUE = 2000   # matching entries waiting to be sent; past it the oldest are dropped
 _FOLLOW_READ_BYTES = 4 * 1024 * 1024  # of a followed file read at most on one pull
+_STREAM_LINE_MAX = 1024 * 1024  # one JSON line of journalctl -f / log stream read at most
+_FOLLOW_REGEX_S = 0.3  # time a take gives the regular expression for entries waiting
+_FOLLOW_UNCHECKED = 20_000  # entries waiting for the regular expression at most
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _SYSLOG_BSD = re.compile(r"^([A-Z][a-z]{2}) +(\d{1,2}) (\d\d):(\d\d):(\d\d) (\S+) (.*)$")
 _SYSLOG_ISO = re.compile(r"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.\d+)?"
@@ -23394,6 +23397,16 @@ def _gz_readline(text, notes):
         return b""
 
 
+def _refuse_binary_file(f):
+    """LogsError 415 when a plain file isn't text (its start, or its end when the start is all
+    NUL bytes, as copytruncate leaves it)."""
+    head = f.read(65536)
+    if not head.strip(b"\x00"):
+        f.seek(max(0, os.fstat(f.fileno()).st_size - 4096))
+        head = f.read(4096)
+    _refuse_binary(head)
+
+
 def _refuse_binary(head):
     """LogsError 415 when the first bytes of a file hold NUL bytes (after any leading ones,
     which logrotate's copytruncate leaves): it isn't text."""
@@ -23618,6 +23631,8 @@ class Logs:
                 raise LogsError(404, "not_found",
                                 "That file isn't in %s (any more)." % self._log_root)
             root, rel = self._log_root, q["file"]
+            with open_log_file(root, rel) as peek:
+                _refuse_binary_file(peek)  # as a search would
             feed = _FileFeed(lambda: open_log_file(root, rel),
                              lambda line, at: file_line_entry(line, at, time.time()))
             info = {"source": "file", "kind": "logfile", "file": rel, "elevated": True,
@@ -23701,11 +23716,7 @@ class Logs:
                                             "This file isn't a readable gzip file.") from None
                 _refuse_binary(head)
             else:
-                head = f.read(65536)
-                if not head.strip(b"\x00"):  # all NUL so far (after copytruncate): its end
-                    f.seek(max(0, os.fstat(f.fileno()).st_size - 4096))
-                    head = f.read(4096)
-                _refuse_binary(head)
+                _refuse_binary_file(f)
             got = self._wait(pool, stop)
             if got is None:
                 page = stopped()
@@ -24074,11 +24085,11 @@ class _StreamFeed:
     def _read(self, sink):
         proc = self._proc
         try:
-            for raw in iter(lambda: proc.stdout.readline(LOG_LINE_MAX), b""):
-                if not raw.endswith(b"\n") and len(raw) == LOG_LINE_MAX:
-                    # longer than can be read: the rest skipped, and the entry counted as lost
+            for raw in iter(lambda: proc.stdout.readline(_STREAM_LINE_MAX), b""):
+                if not raw.endswith(b"\n") and len(raw) == _STREAM_LINE_MAX:
+                    # longer than can be kept: the rest skipped, and the entry counted as lost
                     while True:
-                        more = proc.stdout.readline(LOG_LINE_MAX)
+                        more = proc.stdout.readline(_STREAM_LINE_MAX)
                         if not more or more.endswith(b"\n"):
                             break
                     self._lost()
@@ -24256,7 +24267,8 @@ class LogFollow:
         self._feed = feed
         self._release = release
         self._lock = threading.Lock()
-        self._waiting = collections.deque()
+        self._waiting = collections.deque()  # matches, ready to send
+        self._unchecked = collections.deque()  # waiting for the regular expression
         self._queue = queue
         self._dropped = 0
         self._closed = False
@@ -24283,10 +24295,37 @@ class LogFollow:
         if not self._match(e):
             return
         with self._lock:
-            self._waiting.append(e)
-            if len(self._waiting) > self._queue:
-                self._waiting.popleft()
-                self._dropped += 1
+            if self._regex is not None:
+                # checked in take(); kept apart so entries that don't match never push out
+                # matches (a busy log may still outrun the expression: then counted)
+                self._unchecked.append(e)
+                if len(self._unchecked) > _FOLLOW_UNCHECKED:
+                    self._unchecked.popleft()
+                    self._dropped += 1
+                return
+            self._queue_match(e)
+
+    def _queue_match(self, e):
+        self._waiting.append(e)
+        if len(self._waiting) > self._queue:
+            self._waiting.popleft()
+            self._dropped += 1
+
+    def _check_regex(self):
+        """Runs the regular expression on entries waiting for it, for up to _FOLLOW_REGEX_S."""
+        end = time.monotonic() + _FOLLOW_REGEX_S
+        while time.monotonic() < end:
+            with self._lock:
+                batch = [self._unchecked.popleft()
+                         for _ in range(min(_REGEX_BATCH, len(self._unchecked)))]
+            if not batch:
+                return
+            found = self._regex.search_many([(e["message"], e.get("source") or "")
+                                             for e in batch])
+            with self._lock:
+                for e, ok in zip(batch, found):
+                    if ok:
+                        self._queue_match(e)
 
     def _lose(self):
         with self._lock:
@@ -24296,18 +24335,26 @@ class LogFollow:
         """{entries: up to n, oldest first, dropped: how many were left out since the last}."""
         for e in self._feed.pull():
             self._add(e)
+        if self._regex is not None and not self._failed:
+            try:
+                self._check_regex()
+            except LogsError as exc:
+                self._failed = exc.message
         with self._lock:
             batch = [self._waiting.popleft() for _ in range(min(n, len(self._waiting)))]
             dropped, self._dropped = self._dropped, 0
-        if batch and self._regex is not None:
-            try:
-                found = self._regex.search_many([(e["message"], e.get("source") or "")
-                                                 for e in batch])
-            except LogsError as exc:
-                self._failed = exc.message
-                return {"entries": [], "dropped": dropped}
-            batch = [e for e, ok in zip(batch, found) if ok]
         return {"entries": batch, "dropped": dropped}
+
+    def drain(self, n=LOG_FOLLOW_BATCH):
+        """After the log stopped: every batch still waiting (each as take gives it)."""
+        out = []
+        while True:
+            batch = self.take(n)
+            if not batch["entries"] and not batch["dropped"]:
+                return out
+            out.append(batch)
+            if self._regex is not None and len(out) > 100:
+                return out
 
     def close(self):
         with self._lock:
@@ -25641,9 +25688,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             q = parse_log_query(self._query())
             follow = self.server.logs.follow(q, record=activity_record)
-        except (LogsError, OSError) as exc:
-            if isinstance(exc, LogsError):
-                status, code, message = exc.status, exc.code, exc.message
+        except (LogsError, _BadRequest, OSError) as exc:
+            if isinstance(exc, (LogsError, _BadRequest)):
+                status, code, message = exc.status, exc.code, getattr(exc, "message", str(exc))
             else:
                 status, code, message = 502, "failed", "The log couldn't be read: %s." % (
                     _printable(exc.strerror or exc, 200))
@@ -25654,8 +25701,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._ws_close(sock, 4000 + status)
             return
+        # The tool is ended inside the counted part, so that stopping waits for it.
+        self._ws_run(self._logs_session, sock, token, follow)
+
+    def _logs_session(self, sock, token, follow):
         try:
-            self._ws_run(self._logs_loop, sock, token, follow)
+            self._logs_loop(sock, token, follow)
         finally:
             follow.close()
 
@@ -25683,6 +25734,10 @@ class Handler(BaseHTTPRequestHandler):
                         self._ws_send(sock, json.dumps(dict(batch, type="entries"))
                                       .encode("utf-8"), WS_TEXT)
                     if follow.failed:
+                        # what came before the log stopped is sent first
+                        for rest in follow.drain():
+                            self._ws_send(sock, json.dumps(dict(rest, type="entries"))
+                                          .encode("utf-8"), WS_TEXT)
                         self._ws_send(sock, json.dumps({"type": "error", "error": "failed",
                                                         "message": follow.failed})
                                       .encode("utf-8"), WS_TEXT)

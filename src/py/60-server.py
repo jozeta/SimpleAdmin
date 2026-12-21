@@ -1318,9 +1318,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             q = parse_log_query(self._query())
             follow = self.server.logs.follow(q, record=activity_record)
-        except (LogsError, OSError) as exc:
-            if isinstance(exc, LogsError):
-                status, code, message = exc.status, exc.code, exc.message
+        except (LogsError, _BadRequest, OSError) as exc:
+            if isinstance(exc, (LogsError, _BadRequest)):
+                status, code, message = exc.status, exc.code, getattr(exc, "message", str(exc))
             else:
                 status, code, message = 502, "failed", "The log couldn't be read: %s." % (
                     _printable(exc.strerror or exc, 200))
@@ -1331,8 +1331,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._ws_close(sock, 4000 + status)
             return
+        # The tool is ended inside the counted part, so that stopping waits for it.
+        self._ws_run(self._logs_session, sock, token, follow)
+
+    def _logs_session(self, sock, token, follow):
         try:
-            self._ws_run(self._logs_loop, sock, token, follow)
+            self._logs_loop(sock, token, follow)
         finally:
             follow.close()
 
@@ -1360,6 +1364,10 @@ class Handler(BaseHTTPRequestHandler):
                         self._ws_send(sock, json.dumps(dict(batch, type="entries"))
                                       .encode("utf-8"), WS_TEXT)
                     if follow.failed:
+                        # what came before the log stopped is sent first
+                        for rest in follow.drain():
+                            self._ws_send(sock, json.dumps(dict(rest, type="entries"))
+                                          .encode("utf-8"), WS_TEXT)
                         self._ws_send(sock, json.dumps({"type": "error", "error": "failed",
                                                         "message": follow.failed})
                                       .encode("utf-8"), WS_TEXT)

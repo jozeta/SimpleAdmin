@@ -298,11 +298,13 @@ class FollowReviewTests(unittest.TestCase):
         self.assertEqual(f.take(), {"entries": [], "dropped": 0})
         self.assertIsNone(f.failed)
 
-    def test_a_stream_line_too_long_to_read_is_counted_as_left_out(self):
+    def test_a_stream_line_too_long_to_keep_is_counted_as_left_out(self):
         logs = sa.Logs(platform="linux", elevated=True, has_journald=True)
-        long = journal("big failed " + "x" * 70_000)
-        with mock.patch.object(sa, "follow_argv",
-                               lambda kind, q: script([long, journal("after failed")])):
+        size = sa._STREAM_LINE_MAX + 10
+        after = journal("after failed")
+        then = (f"import json; print(json.dumps({{'MESSAGE': 'big failed ' + 'x' * {size}, "
+                f"'PRIORITY': '3'}}), flush=True); print({after!r}, flush=True); time.sleep(30)")
+        with mock.patch.object(sa, "follow_argv", lambda kind, q: script([], then=then)):
             f = logs.follow(query())
         self.addCleanup(f.close)
         got, dropped = wait_for(f, 1)
@@ -310,3 +312,48 @@ class FollowReviewTests(unittest.TestCase):
         batch = f.take()
         self.assertEqual([e["message"] for e in got + batch["entries"]], ["after failed"])
         self.assertEqual(dropped + batch["dropped"], 1)
+
+    def test_a_binary_file_is_refused_as_for_a_search(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        with open(os.path.join(root, "wtmp"), "wb") as f:
+            f.write(b"\x07\x00\x00\x00ts/0\x00\x00root" * 20)
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True, log_root=root)
+        with self.assertRaises(sa.LogsError) as cm:
+            logs.follow(query(source="file", file="wtmp"))
+        self.assertEqual((cm.exception.status, cm.exception.code), (415, "not_text"))
+        logs.follow(query(source="simpleadmin")).close()  # and its place is free
+
+    def test_a_long_stream_line_arrives_whole(self):
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True)
+        big = "big failed " + "x" * 90_000
+        with mock.patch.object(sa, "follow_argv",
+                               lambda kind, q: script([journal(big), journal("after failed")])):
+            f = logs.follow(query())
+        self.addCleanup(f.close)
+        got, _ = wait_for(f, 2)
+        self.assertEqual([e["message"][:10] for e in got], ["big failed", "after fail"])
+        self.assertEqual(len(got[0]["message"]), len(sa._cut(big)))
+
+    def test_entries_waiting_when_the_tool_stops_are_still_taken(self):
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True)
+        lines = [journal(f"m{i} failed") for i in range(500)]
+        with mock.patch.object(sa, "follow_argv",
+                               lambda kind, q: script(lines, stderr="vacuumed", code=1)):
+            f = logs.follow(query())
+        self.addCleanup(f.close)
+        deadline = time.monotonic() + 5
+        while not f.failed and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(f.failed)
+        self.assertEqual(sum(len(b["entries"]) for b in f.drain()), 500)
+
+    def test_regex_matches_are_not_pushed_out_by_entries_that_dont_match(self):
+        logs = sa.Logs(platform="linux", elevated=True, has_journald=True, follow_queue=50)
+        lines = [journal(f"noise {i}") for i in range(3000)] + [journal("sshd Accepted key")]
+        with mock.patch.object(sa, "follow_argv", lambda kind, q: script(lines)):
+            f = logs.follow(query(q="Accepted", mode="regex"))
+        self.addCleanup(f.close)
+        got, dropped = wait_for(f, 1, timeout=15)
+        self.assertEqual([e["message"] for e in got], ["sshd Accepted key"])
+        self.assertEqual(dropped, 0)
