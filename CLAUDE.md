@@ -20,8 +20,8 @@ Processes (0.3), the Terminal (0.4), Services and Logs step 1 (search) (0.5) are
 and Security ahead of schedule (0.7), and Logs steps 2 (overview, ready-made searches, files in /var/log) and 3
 (follow over `WS /ws/logs`, the search in the page address), per
 `docs/superpowers/specs/2026-12-21-logs-design.md`, and 0.6 (Power, and Updates: listing and
-installing, per `docs/superpowers/specs/2026-12-21-updates-and-power-design.md`). 1.0 polish is
-next. The Windows server is built separately (unmerged branch) and
+installing, per `docs/superpowers/specs/2026-12-21-updates-and-power-design.md`). 1.0 polish (steady tests, threat model, screenshots of every section, a responsive and an
+accessibility review) is done on the Python server; tagging 1.0 waits for the Windows server. The Windows server is built separately (unmerged branch) and
 gets each section's Windows backend in turn. Milestones: 0.2 foundation and
 dashboard → 0.3 files and processes → 0.4 terminal → 0.5 services and logs → 0.6 updates and power →
 1.0 polish.
