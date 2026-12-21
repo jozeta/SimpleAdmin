@@ -320,6 +320,7 @@ export function mountLogs(page, { params } = {}) {
 
   // A new search (not Load older, not the entries around one): the list and the counts.
   function newSearch(q) {
+    linked = null;
     writeAddress(q);
     around = null;
     aroundBar.hidden = true;
@@ -482,6 +483,7 @@ export function mountLogs(page, { params } = {}) {
     }
   });
   sourceSel.addEventListener("change", () => {
+    linked = null;  // a link's file is for the link's own first search only
     // SimpleAdmin's record is mostly info lines: show every level there by default.
     if (sourceSel.value === "simpleadmin") for (const box of levelBoxes.values()) box.checked = box.value !== "debug";
     fillPresets();

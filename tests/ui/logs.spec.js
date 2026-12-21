@@ -640,4 +640,24 @@ test.describe("the search in the page address", () => {
     await expect(page.getByLabel("File in /var/log").locator("option[value=syslog]")).toHaveCount(1);
     expect(reads).toBe(1);
   });
+
+  test("an old link's file isn't searched after moving on", async ({ page, server }) => {
+    const calls = await fake(page);
+    let ok = false;
+    await page.route("**/api/logs/files", (route) => ok
+      ? route.fulfill({ contentType: "application/json", body: JSON.stringify({ root: "/var/log", files: [{ path: "auth.log", size: 10, mtime: T0, gz: false }] }) })
+      : route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "x", message: "broken" }) }));
+    await login(page, server);
+    await page.goto(`${server.base_url}/#/logs?source=file&file=auth.log`);
+    await expect(page.getByText("The list of files in /var/log couldn't be read")).toBeVisible();
+    await page.getByLabel("Source", { exact: true }).selectOption("system");
+    await page.getByLabel("Source", { exact: true }).selectOption("file");
+    await expect(page.getByLabel("File in /var/log").locator("option")).toHaveText(["The list couldn't be read"]);
+    ok = true;
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect(page.getByLabel("File in /var/log").locator("option[value='auth.log']")).toHaveCount(1);
+    await page.waitForTimeout(300);
+    expect(calls.filter((c) => c.file === "auth.log").length).toBe(0);
+    await expect(page.getByLabel("File in /var/log")).toHaveValue("");
+  });
 });
