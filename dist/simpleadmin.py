@@ -20404,8 +20404,12 @@ class LocalSystem:
     def exists(self, path):
         return os.path.exists(path)
 
+    def listable(self, folder):
+        """False for a folder that exists but can't be listed (its files are unknown)."""
+        return not os.path.isdir(folder) or os.access(folder, os.R_OK | os.X_OK)
+
     def glob(self, pattern):
-        return sorted(_glob.glob(pattern))
+        return sorted(p for p in _glob.glob(pattern) if os.path.isfile(p))
 
 
 def _short(text):
@@ -20835,7 +20839,13 @@ def parse_passwd_uid0(text):
         if line.lstrip().startswith(("#", "+", "-")):
             continue
         fields = line.split(":")
-        if len(fields) >= 4 and fields[2].strip() == "0" and fields[0] not in ("root", ""):
+        if len(fields) < 4 or fields[0] in ("root", ""):
+            continue
+        try:  # the C library reads the number: 00 and +0 are root too
+            uid = int(fields[2].strip(), 10)
+        except ValueError:
+            continue
+        if uid == 0:
             names.append(fields[0])
     return names
 
@@ -20843,7 +20853,7 @@ def parse_passwd_uid0(text):
 def parse_shadow_empty(text):
     """Accounts whose password field in /etc/shadow is empty: they sign in with none."""
     return [f[0] for f in (line.split(":") for line in (text or "").splitlines())
-            if len(f) >= 2 and f[0] and not f[0].startswith("#") and f[1] == ""]
+            if len(f) >= 2 and f[0] and not f[0].startswith(("#", "+", "-")) and f[1] == ""]
 
 
 def ini_value(text, section, key):
@@ -20899,42 +20909,73 @@ def _truthy(value):
     return (value or "").strip().lower() in ("true", "1", "yes")
 
 
-def _read_in_order(system, paths):
-    """The files that exist, in the order a display manager reads them (later wins), joined,
-    and their paths. Each one starts a fresh section."""
-    texts, found = [], []
-    for path in paths:
-        text = _read(system, path)
+def _settings_in_order(system, folders, pattern, main):
+    """The files of a display manager's drop-in folders (each sorted) and then its main file,
+    in the order it reads them (later wins), read whole. Returns (files, blind): files is
+    [(path, text)] of those read; blind the files or folders that exist but couldn't be read,
+    so their settings are unknown."""
+    paths, blind = [], []
+    for folder in folders:
+        if not system.listable(folder):
+            blind.append(folder)
+        paths.extend(system.glob(folder + "/" + pattern))
+    files = []
+    for path in paths + [main]:
+        text = _read(system, path, whole=True)
         if text is not None:
-            texts.append("[]\n" + text)  # a section a file left open doesn't run into the next
-            found.append(path)
-    return "\n".join(texts), found
+            files.append((path, text))
+        elif system.exists(path):
+            blind.append(path)
+    return files, blind
+
+
+def _settings_text(files):
+    # each file starts a fresh section: one a file left open doesn't run into the next
+    return "\n".join("[]\n" + text for _, text in files)
+
+
+def _gdm_on(text):
+    return (_truthy(ini_value(text, "daemon", "AutomaticLoginEnable"))
+            or _truthy(ini_value(text, "daemon", "TimedLoginEnable")))
+
+
+def _sddm_on(text):
+    return bool(ini_value(text, "Autologin", "User"))
 
 
 def _autologin_files(system):
-    """[(what, on)] for each display manager whose settings were found. GDM: automatic or
-    timed login; LightDM: a user or the guest, drop-ins first and lightdm.conf last; SDDM: a
-    user in [Autologin], drop-ins first and sddm.conf last."""
-    out = []
+    """(on, blind, seen): the settings that turn automatic login on, the ones that couldn't
+    be read, and whether any display manager's settings exist at all. GDM: automatic or timed
+    login; LightDM: a user or the guest, per seat; SDDM: a user in [Autologin]. LightDM and
+    SDDM read their drop-ins first and the main file last (later wins)."""
+    on, blind, seen = [], [], False
     for path in ("/etc/gdm3/custom.conf", "/etc/gdm3/daemon.conf", "/etc/gdm/custom.conf"):
-        text = _read(system, path)
+        text = _read(system, path, whole=True)
         if text is not None:
-            out.append((path, _truthy(ini_value(text, "daemon", "AutomaticLoginEnable"))
-                        or _truthy(ini_value(text, "daemon", "TimedLoginEnable"))))
-    # LightDM's own order: system drop-ins, local, xdg, /etc drop-ins, then lightdm.conf
-    text, found = _read_in_order(system, [
-        *system.glob("/usr/share/lightdm/lightdm.conf.d/*.conf"),
-        *system.glob("/usr/local/share/lightdm/lightdm.conf.d/*.conf"),
-        *system.glob("/etc/xdg/lightdm/lightdm.conf.d/*.conf"),
-        *system.glob("/etc/lightdm/lightdm.conf.d/*.conf"),
-        "/etc/lightdm/lightdm.conf"])
-    if found:
-        out.append(("LightDM (%s)" % ", ".join(found), lightdm_autologin(text)))
-    text, found = _read_in_order(system, system.glob("/usr/lib/sddm/sddm.conf.d/*.conf")
-                                 + system.glob("/etc/sddm.conf.d/*.conf") + ["/etc/sddm.conf"])
-    if found:
-        out.append(("SDDM (%s)" % ", ".join(found), bool(ini_value(text, "Autologin", "User"))))
-    return out
+            seen = True
+            if _gdm_on(text):
+                on.append(path)
+        elif system.exists(path):
+            seen = True
+            blind.append(path)
+    for files, folder_blind, judge, name in (
+            # LightDM's own order: system, local, xdg and /etc drop-ins, then lightdm.conf.
+            # It reads only *.conf; SDDM every file in its folders.
+            (*_settings_in_order(system, ["/usr/share/lightdm/lightdm.conf.d",
+                                          "/usr/local/share/lightdm/lightdm.conf.d",
+                                          "/etc/xdg/lightdm/lightdm.conf.d",
+                                          "/etc/lightdm/lightdm.conf.d"],
+                                 "*.conf", "/etc/lightdm/lightdm.conf"),
+             lightdm_autologin, "LightDM"),
+            (*_settings_in_order(system, ["/usr/lib/sddm/sddm.conf.d", "/etc/sddm.conf.d"],
+                                 "*", "/etc/sddm.conf"),
+             _sddm_on, "SDDM")):
+        blind.extend(folder_blind)
+        seen = seen or bool(files) or bool(folder_blind)
+        if files and judge(_settings_text(files)):
+            # name the files that set it, not every file read
+            on.extend([path for path, text in files if judge(text)] or [name])
+    return on, blind, seen
 
 
 def _linux_more(system):
@@ -20969,17 +21010,19 @@ def _linux_more(system):
             else:
                 out.append(_check("empty_passwords", "Empty passwords", "ok",
                                   "No account signs in without a password."))
-    found = _autologin_files(system)
-    if found:
-        on = [path for path, auto in found if auto]
-        if on:
-            out.append(_check("auto_login", "Automatic login", "attention",
-                              "The desktop logs in by itself when the computer starts (%s): "
-                              "anyone who turns it on gets that account." % ", ".join(on),
-                              "Turn automatic login off in the desktop's user settings."))
-        else:
-            out.append(_check("auto_login", "Automatic login", "ok",
-                              "The desktop asks for a password when the computer starts."))
+    on, blind, seen = _autologin_files(system)
+    if on:
+        out.append(_check("auto_login", "Automatic login", "attention",
+                          "The desktop logs in by itself when the computer starts (%s): "
+                          "anyone who turns it on gets that account." % ", ".join(on),
+                          "Turn automatic login off in the desktop's user settings."))
+    elif blind:
+        out.append(_check("auto_login", "Automatic login", "unknown",
+                          "These display manager settings couldn't be read: %s. Run "
+                          "SimpleAdmin as root to check them." % ", ".join(blind)))
+    elif seen:
+        out.append(_check("auto_login", "Automatic login", "ok",
+                          "The desktop asks for a password when the computer starts."))
     aslr = (_read(system, "/proc/sys/kernel/randomize_va_space") or "").strip()
     if aslr:
         kptr = (_read(system, "/proc/sys/kernel/kptr_restrict") or "").strip()

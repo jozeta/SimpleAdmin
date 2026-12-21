@@ -83,11 +83,16 @@ class LinuxParserTests(unittest.TestCase):
                 "+::::::\n")
         self.assertEqual(sa.parse_passwd_uid0(text), ["backdoor"])
         self.assertEqual(sa.parse_passwd_uid0("root:x:0:0::/root:/bin/sh\n"), [])
+        # the C library reads the number, so these are root too
+        self.assertEqual(sa.parse_passwd_uid0("a:x:00:0::/:/bin/sh\nb:x:+0:0::/:/bin/sh\n"
+                                              "c:x: 0:0::/:/bin/sh\nd:x:abc:0::/:/bin/sh\n"),
+                         ["a", "b", "c"])
 
     def test_empty_passwords(self):
         text = ("root:$6$abc:19000:0:99999:7:::\nguest::19000:0:99999:7:::\n"
                 "daemon:*:19000:0:99999:7:::\nlocked:!:19000::::::\n")
         self.assertEqual(sa.parse_shadow_empty(text), ["guest"])
+        self.assertEqual(sa.parse_shadow_empty("+::::::::\n-x::::::::\n"), [])  # NIS lines
 
     def test_sshd_first_value_wins_and_includes_expand_in_place(self):
         files = {
@@ -158,10 +163,11 @@ def _settings(**over):
 class FakeSystem:
     """Commands and files of a pretend computer. A missing entry is a missing tool or file."""
 
-    def __init__(self, commands=None, files=None, elevated=False):
+    def __init__(self, commands=None, files=None, elevated=False, unreadable=()):
         self.commands = commands or {}
         self.files = files or {}
         self.elevated = elevated
+        self.unreadable = set(unreadable)  # files and folders that exist but can't be read
         self.ran = []
 
     def run(self, cmd):
@@ -172,6 +178,8 @@ class FakeSystem:
         return self.commands[key]
 
     def read(self, path, whole=False):
+        if path in self.unreadable:
+            raise PermissionError(path)
         if path not in self.files:
             raise FileNotFoundError(path)
         if whole and len(self.files[path]) > 1_000_000:
@@ -179,10 +187,15 @@ class FakeSystem:
         return self.files[path]
 
     def exists(self, path):
-        return path in self.files or any(c.split(" ")[0] == path for c in self.commands)
+        return (path in self.files or path in self.unreadable
+                or any(c.split(" ")[0] == path for c in self.commands))
+
+    def listable(self, folder):
+        return folder not in self.unreadable
 
     def glob(self, pattern):
-        return sorted(p for p in self.files if fnmatch.fnmatchcase(p, pattern))
+        return sorted(p for p in self.files if fnmatch.fnmatchcase(p, pattern)
+                      and not any(p.startswith(u + "/") for u in self.unreadable))
 
 
 REACH_OK = {"lan": {"reachable": True, "url": "https://192.168.0.5:8443"}, "internet": "blocked"}
@@ -503,7 +516,7 @@ class LinuxCheckTests(unittest.TestCase):
                                    "PasswordAuthentication no\nPermitRootLogin yes\n"})
         self.assertEqual(self.run_checks(system)["ssh"]["state"], "attention")
 
-    def bad(self, **changes):
+    def bad(self, unreadable=(), **changes):
         files = dict(LINUX_GOOD.files)
         commands = dict(LINUX_GOOD.commands)
         for key, value in changes.items():
@@ -512,7 +525,35 @@ class LinuxCheckTests(unittest.TestCase):
                 target.pop(key, None)
             else:
                 target[key] = value
-        return self.run_checks(FakeSystem(commands, files, elevated=True))
+        return self.run_checks(FakeSystem(commands, files, elevated=True, unreadable=unreadable))
+
+    def test_an_unreadable_display_manager_setting_cannot_tell(self):
+        drop_in = {"/usr/share/lightdm/lightdm.conf.d/50-ubuntu.conf": "[Seat:*]\nuser-session=x\n"}
+        for unreadable in (["/etc/lightdm/lightdm.conf"], ["/etc/sddm.conf.d"],
+                           ["/etc/gdm3/custom.conf"]):
+            checks = self.bad(unreadable=unreadable, **{"/etc/gdm3/custom.conf": None}, **drop_in)
+            self.assertEqual(checks["auto_login"]["state"], "unknown", unreadable)
+            self.assertIn(unreadable[0], checks["auto_login"]["detail"])
+        # what is readable and on still says so
+        checks = self.bad(unreadable=["/etc/sddm.conf.d"], **{
+            "/etc/gdm3/custom.conf": "[daemon]\nAutomaticLoginEnable=true\n"})
+        self.assertEqual(checks["auto_login"]["state"], "attention")
+
+    def test_display_manager_settings_read_whole_and_any_sddm_name(self):
+        checks = self.bad(**{"/etc/gdm3/custom.conf": "#" * 70000
+                             + "\n[daemon]\nAutomaticLoginEnable=true\n"})
+        self.assertEqual(checks["auto_login"]["state"], "attention")
+        checks = self.bad(**{"/etc/gdm3/custom.conf": None,
+                             "/etc/sddm.conf.d/autologin": "[Autologin]\nUser=me\n"})
+        self.assertEqual(checks["auto_login"]["state"], "attention")
+
+    def test_the_detail_names_the_file_that_turns_it_on(self):
+        files = {f"/usr/share/lightdm/lightdm.conf.d/{i:02d}-a-long-name-for-padding.conf":
+                 "[Seat:*]\n" for i in range(20)}
+        files["/etc/lightdm/lightdm.conf"] = "[Seat:*]\nautologin-user=me\n"
+        checks = self.bad(**{"/etc/gdm3/custom.conf": None}, **files)
+        self.assertIn("/etc/lightdm/lightdm.conf", checks["auto_login"]["detail"])
+        self.assertNotIn("padding", checks["auto_login"]["detail"])
 
     def test_more_linux_checks_need_attention(self):
         checks = self.bad(**{
