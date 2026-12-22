@@ -30960,14 +30960,21 @@ class Logs:
     def _journald_entries(self, q, deadline, _path, stop=None, cut=None):
         lines = self._lines(journalctl_argv(q), deadline, stop)
         reached = q["until"]
+        prev, waiting = None, []  # untimed cut entries waiting for the next entry's time
         try:
             for line in lines:
                 if isinstance(line, LogCutLine):  # shown shortened, never dropped
                     e = journald_cut_entry(line, self._users, q["levels"])
-                    if not e["time"]:
-                        e["time"] = reached  # its time was past the cut: where it came
                     if cut is not None:
                         cut["n"] += 1
+                    if not e["time"]:
+                        # its time was past the cut: the time of the entry before it (or, for
+                        # the first, after it), the same on every page
+                        e["time_unread"] = True
+                        if prev is None:
+                            waiting.append(e)
+                            continue
+                        e["time"] = prev
                     yield e
                     continue
                 try:
@@ -30976,8 +30983,16 @@ class Logs:
                     continue
                 if isinstance(obj, dict):
                     e = journald_entry(obj, self._users)
+                    prev = e["time"]
+                    for w in waiting:
+                        w["time"] = prev
+                        yield w
+                    waiting = []
                     reached = min(reached, e["time"])
                     yield e
+            for w in waiting:  # nothing with a time came: the range's end
+                w["time"] = q["until"]
+                yield w
         except LogsTimeUp:
             raise LogsTimeUp(reached=reached) from None
         finally:
@@ -31004,17 +31019,22 @@ class Logs:
             if window is None:  # too much in this window: read it again in smaller pieces
                 ceiling = span = max(1, span // 2)
                 continue
+            prev, waiting = None, []  # as in _journald_entries, in log show's (oldest first) order
             for line in window:
                 if isinstance(line, LogCutLine) and line.startswith("{"):
                     e = unified_cut_entry(line, self._users, q["levels"])
-                    if not e["time"]:
-                        # its time was past the cut: the window's newest, so it comes first
-                        # and a page can't end before it; it is no repeat of the last window's
-                        e["time"] = min(end, q["until"])
-                    elif upper is not None and e["time"] >= upper:
-                        continue  # came in the previous window
                     if cut is not None:
                         cut["n"] += 1
+                    if not e["time"]:
+                        e["time_unread"] = True
+                        if prev is None:
+                            waiting.append(e)
+                        else:
+                            e["time"] = prev
+                            found.append(e)
+                        continue
+                    if upper is not None and e["time"] >= upper:
+                        continue  # came in the previous window
                     found.append(e)
                     continue
                 if not line.startswith("{"):
@@ -31028,9 +31048,17 @@ class Logs:
                         or obj.get("eventType", "logEvent") != "logEvent":
                     continue
                 e = unified_entry(obj, self._users)
+                prev = e["time"]
+                for w in waiting:  # untimed: never taken for a repeat of the last window's
+                    w["time"] = prev
+                    found.append(w)
+                waiting = []
                 if upper is not None and e["time"] >= upper:
                     continue
                 found.append(e)
+            for w in waiting:
+                w["time"] = min(end, q["until"])
+                found.append(w)
             found.sort(key=lambda e: e["time"], reverse=True)  # stable: same-time order kept
             yield from found
             if self._clock() > deadline or (stop is not None and stop.is_set()):
