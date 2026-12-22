@@ -574,6 +574,7 @@ test.describe("files in /var/log", () => {
     await page.route("**/api/logs/files", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ root: "Event Log", files: [
       { path: "Application", size: 1052672, mtime: T0, gz: false }, { path: "Setup", size: 1052672, mtime: T0, gz: false }] }) }));
     await openLogs(page, server);
+    await expect.poll(() => calls[0]).toMatchObject({ source: "system", last: "86400", levels: "critical,error,warning" });  // a day, not 15 minutes
     await page.getByLabel("Source", { exact: true }).selectOption("file");
     await expect(page.getByLabel("Log", { exact: true })).toHaveValue("Application");
     await expect.poll(() => calls.at(-1)).toMatchObject({ source: "file", file: "Application", last: "604800", levels: "critical,error,warning,info" });

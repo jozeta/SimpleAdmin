@@ -49,6 +49,24 @@ Describe 'Security checks' {
             (Get-Check 'disk_encryption').state | Should -Be $pair[1] -Because "$($pair[0])"
         }
     }
+    It 'asks Windows itself about the disk as administrator, when Explorer doesn''t know' {
+        $script:lock = 0; $script:admin = $true
+        Mock Test-SaElevated { $script:admin }
+        Mock Get-SaEncryptableVolume { $script:volume }
+        # conversion (0 not encrypted, 1 encrypted, 2 and 4 on the way, 3 and 5 on the way back), protection
+        foreach ($case in @(0, 0, 'attention: .*isn''t encrypted'), @(1, 1, 'ok: '), @(1, 0, 'attention: .*suspended'), @(2, 0, 'attention: .*being encrypted'),
+            @(4, 0, 'attention: .*being encrypted'), @(3, 0, 'attention: .*being decrypted'), @(5, 0, 'attention: .*being decrypted'), @($null, 1, 'ok: '), @($null, 0, 'unknown: ')) {
+            $script:volume = [pscustomobject]@{ ConversionStatus = $case[0]; ProtectionStatus = $case[1] }
+            Get-Short 'disk_encryption' | Should -Match "^$($case[2])" -Because "$($case[0]) $($case[1])"
+        }
+        $script:volume = $null
+        Get-Short 'disk_encryption' | Should -Match '^unknown: '
+        (Get-Check 'disk_encryption').how | Should -Not -Match 'as administrator'
+        $script:admin = $false; $script:volume = [pscustomobject]@{ ConversionStatus = 0; ProtectionStatus = 0 }
+        Get-Short 'disk_encryption' | Should -Match '^unknown: .*only tells administrators'
+        (Get-Check 'disk_encryption').how | Should -Match 'as administrator'
+        Should -Invoke Get-SaEncryptableVolume -Times 11 -Exactly -Because 'only an administrator is told'
+    }
     It 'sees updates turned off or paused' {
         $script:reg['WindowsUpdate\AU|NoAutoUpdate'] = 1
         Get-Short 'auto_updates' | Should -Match '^attention: .*policy'

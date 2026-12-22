@@ -1083,13 +1083,13 @@ With `updates` on, the answer also has `updates: {checking, checked_at}` so the 
 a check when there has been none (`checked_at` null) and look again while one runs. A look at
 the checks never starts one.
 
-**On Windows**, after `https`, `password` and `network`, all read without administrator rights:
+**On Windows**, after `https`, `password` and `network`, all read without administrator rights (but see `disk_encryption`):
 
 | id | reads |
 | --- | --- |
 | `firewall` | whether Windows Firewall is on for domain, private and public networks (`HNetCfg.FwPolicy2`) |
 | `antivirus` | another program Windows' security center lists as on, else Microsoft Defender's status: real-time protection off, or definitions over 7 days old, need attention |
-| `disk_encryption` | how Explorer sees the system drive (BitLocker, device encryption); `unknown` when Windows doesn't say, as on Windows Home without device encryption |
+| `disk_encryption` | how Explorer sees the system drive (BitLocker, device encryption); where Explorer doesn't say, as on Windows Home, `Win32_EncryptableVolume`, which only administrators may read: without those rights `unknown`, and `how` says so |
 | `auto_updates` | turned off by a policy, the service disabled, or paused |
 | `uac` | User Account Control off, or never asking |
 | `smb1` | the SMB 1 client or server on |

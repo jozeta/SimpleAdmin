@@ -221,6 +221,7 @@ export function mountLogs(page, { params, os } = {}) {
   }
   const rangeId = uid("sa-lrange");
   const rangeSel = h("select", { class: "lg-select", attrs: { id: rangeId } }, RANGES.map((r) => h("option", { text: r.label, attrs: { value: r.value } })));
+  if (windows) rangeSel.value = "86400";  // Windows writes few warnings: 15 minutes are often empty
   const fromBox = h("input", { class: "lg-input sa-log-when", attrs: { type: "text", placeholder: "YYYY-MM-DD HH:MM", "aria-label": "From", inputmode: "numeric", autocomplete: "off" } });
   const toBox = h("input", { class: "lg-input sa-log-when", attrs: { type: "text", placeholder: "YYYY-MM-DD HH:MM (empty: now)", "aria-label": "To", inputmode: "numeric", autocomplete: "off" } });
   const custom = h("div", { class: "sa-log-custom", attrs: { hidden: true } }, [

@@ -1,8 +1,9 @@
 # The Security section's checks of Windows itself, read-only and without administrator rights
+# (only the disk's encryption can need them)
 # (docs/api.md, "Security checks"). They run in the pooled runspaces: name every function in
 # $SaSecurityFunctions. The first ones read one source each; tests replace them.
 $SaSecurityFunctions = 'Get-SaRegistryValue', 'Get-SaDefenderStatus', 'Get-SaAntivirusProducts', 'Get-SaFirewallProfile', 'Get-SaDriveProtection',
-'Get-SaGuestAccount', 'Test-SaServiceRunning', 'New-SaCheck', 'Get-SaFirewallCheck', 'Get-SaAntivirusCheck', 'Get-SaDiskCheck', 'Get-SaAutoUpdatesCheck',
+'Get-SaEncryptableVolume', 'Get-SaDriveState', 'Get-SaGuestAccount', 'Test-SaServiceRunning', 'New-SaCheck', 'Get-SaFirewallCheck', 'Get-SaAntivirusCheck', 'Get-SaDiskCheck', 'Get-SaAutoUpdatesCheck',
 'Get-SaUacCheck', 'Get-SaSmb1Check', 'Get-SaSecureBootCheck', 'Get-SaAutoLoginCheck', 'Get-SaGuestCheck', 'Get-SaSharingCheck', 'Get-SaSecurityChecks'
 
 # A value under HKEY_LOCAL_MACHINE; $null when it isn't there, an error when it can't be read.
@@ -37,6 +38,29 @@ function Get-SaFirewallProfile {
 # 4 being decrypted, 5 suspended, 6 locked; 0 or nothing when Windows doesn't say.
 function Get-SaDriveProtection {
     (New-Object -ComObject Shell.Application).NameSpace("$env:SystemDrive\").Self.ExtendedProperty('System.Volume.BitLockerProtection')
+}
+
+# What BitLocker itself says of Windows' disk; administrators only.
+function Get-SaEncryptableVolume {
+    $ask = @{ Namespace = 'root/cimv2/Security/MicrosoftVolumeEncryption'; ClassName = 'Win32_EncryptableVolume' }
+    Get-CimInstance @ask -Filter "DriveLetter='$env:SystemDrive'" -OperationTimeoutSec 5 -ErrorAction SilentlyContinue
+}
+
+# The disk's state in Explorer's numbers. Where Explorer doesn't say, BitLocker is asked.
+function Get-SaDriveState {
+    $known = Get-SaDriveProtection
+    if ($known -in 1..6 -or -not (Test-SaElevated)) { return $known }
+    $volume = Get-SaEncryptableVolume
+    if ($null -eq $volume) { return 0 }
+    $on = $volume.ProtectionStatus -eq 1
+    if ($null -eq $volume.ConversionStatus) { if ($on) { return 1 } else { return 0 } }
+    switch ([int]$volume.ConversionStatus) {
+        0 { return 2 }
+        1 { if ($on) { return 1 } else { return 5 } }
+        { $_ -in 2, 4 } { return 3 }
+        { $_ -in 3, 5 } { return 4 }
+    }
+    0
 }
 
 function Get-SaGuestAccount {
@@ -81,14 +105,15 @@ function Get-SaAntivirusCheck {
 function Get-SaDiskCheck {
     $drive = $env:SystemDrive
     $how = 'Settings > Privacy & security > Device encryption, or BitLocker on Windows Pro.'
-    switch (Get-SaDriveProtection) {
+    switch (Get-SaDriveState) {
         1 { return New-SaCheck 'ok' "$drive is encrypted (BitLocker)." }
         2 { return New-SaCheck 'attention' "$drive isn't encrypted: anyone who takes the disk can read it." $how }
         3 { return New-SaCheck 'attention' "$drive is being encrypted now; it isn't fully protected until that is done." }
         4 { return New-SaCheck 'attention' "$drive is being decrypted." $how }
         5 { return New-SaCheck 'attention' "$drive is encrypted, but the protection is suspended: the key lies open on the disk." 'Resume the protection in BitLocker''s settings.' }
     }
-    New-SaCheck 'unknown' "Windows doesn't say whether $drive is encrypted. (Windows Home without device encryption never says.)" $how
+    if (Test-SaElevated) { return New-SaCheck 'unknown' "Windows doesn't say whether $drive is encrypted." $how }
+    New-SaCheck 'unknown' "Windows only tells administrators whether $drive is encrypted." "Run SimpleAdmin as administrator to see it here, or look in $how"
 }
 
 function Get-SaAutoUpdatesCheck {

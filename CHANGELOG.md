@@ -30,6 +30,8 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Windows: a request that comes while SimpleAdmin stops gets `503 stopping`, so the page says it stopped instead of asking to log in.
 - The × that closes a details dialog is easy to see: a button with an edge, and a larger, brighter ×.
 - Windows: choosing "One log of the Event Log" in Logs shows the first log at once, a week back and with Info, instead of waiting for a second choice.
+- Windows: Logs opens with the last 24 hours instead of 15 minutes.
+- Windows: the Security check of disk encryption gets its answer from BitLocker when SimpleAdmin runs as administrator and Explorer doesn't know; otherwise it says that administrator rights are needed.
 - Windows: `EXTRA_HOSTS` works: other names and addresses SimpleAdmin answers to and puts in its certificate.
 - Windows: **Updates** has a searchable list of the installed apps.
 - Windows: **Users** works: the computer's own accounts and groups, and, run as administrator, creating, locking and deleting accounts, their groups and passwords.

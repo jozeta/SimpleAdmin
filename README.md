@@ -185,7 +185,7 @@ that names the setting.
   firewall rule for its port and removes it when it stops. The rule is for networks set to Private
   only: SimpleAdmin says at start when one is set to Public (Windows Settings > Network & internet).
 - **Find something in the logs:** open **Logs**. It shows critical, error and warning entries of
-  the last 15 minutes, newest first. Type in the search box (Text finds the words anywhere, Word
+  the last 15 minutes (24 hours on Windows), newest first. Type in the search box (Text finds the words anywhere, Word
   only whole words, Regex a regular expression; **Match case** for exact case), pick levels, a time
   range (or Custom, typed as `YYYY-MM-DD HH:MM`, 24-hour) and **Search**. **More filters** narrows
   to a program, PID or user, leaves out noisy terms, and **Highlight** marks up to five terms (an
