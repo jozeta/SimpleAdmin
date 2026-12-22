@@ -186,10 +186,19 @@ class LoginTests(ContractCase):
         running = self.start(PASSWORD=password)
         self.assertEqual(running.client().login(password).status, 200)
 
-    def test_empty_password_warns(self):
-        running = self.start(PASSWORD="")
+    def test_empty_password_refuses_to_start(self):
+        running = harness.start_server(KIND, {"PASSWORD": ""}, expect="exit")
+        self.addCleanup(running.stop)
+        self.assertEqual(running.proc.returncode, 1)
+        self.assertIn("Error: PASSWORD is empty", running.output())
+        self.assertIn("ALLOW_EMPTY_PASSWORD = True", running.output())
+        self.assertNotIn("Traceback", running.output())
+
+    def test_empty_password_allowed_warns(self):
+        running = self.start(PASSWORD="", ALLOW_EMPTY_PASSWORD=True)
         self.assertIn("Warning: PASSWORD is empty. Anyone on the allowed networks can log in.",
                       running.output())
+        self.assertEqual(running.client().login("").status, 200)
 
 
 class SessionAndOriginTests(ContractCase):
@@ -790,7 +799,7 @@ class SecurityTests(ContractCase):
             self.assertEqual(item["state"], "unknown")
 
     def test_security_reflects_the_settings(self):
-        _, client = self.logged_in(PASSWORD="")
+        _, client = self.logged_in(PASSWORD="", ALLOW_EMPTY_PASSWORD=True)
         checks = {c["id"]: c for c in client.get("/api/security").json()["checks"]}
         self.assertEqual(checks["password"]["state"], "attention")
 
@@ -1032,10 +1041,11 @@ class ConnectionLimitTests(ContractCase):
         self.assertEqual(resets, 0, "connections were reset while connecting")
 
     def test_connection_cap(self):
+        # 24 from one address (the global 64 needs several addresses: tests/py)
         running = self.start()
         held = []
         try:
-            for _ in range(64):
+            for _ in range(24):
                 held.append(socket.create_connection((running.host, running.port), timeout=5))
             time.sleep(0.5)
             extra = socket.create_connection((running.host, running.port), timeout=5)
@@ -1047,7 +1057,7 @@ class ConnectionLimitTests(ContractCase):
             except (ConnectionError, OSError):
                 data = b""
             extra.close()
-            self.assertEqual(data, b"", "65th connection was not closed")
+            self.assertEqual(data, b"", "25th connection from one address was not closed")
         finally:
             for sock in held:
                 sock.close()

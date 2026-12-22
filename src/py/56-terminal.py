@@ -46,9 +46,11 @@ def terminal_size(query):
 
 
 # What a terminal answers by itself to queries in its output (cursor position, status, device
-# attributes, focus, colours, settings): sent like keystrokes but typed by no one, so not activity.
+# attributes, modes, window size, focus, colours, settings): sent like keystrokes but typed by no
+# one, so not activity. Keep it in step with REPORT in src/ui/js/terminal.js.
 _REPORT = re.compile(
-    rb"(?:\x1b\[[?>]?[0-9;]*[Rnc]"           # cursor position, status, device attributes
+    # cursor position, status, device attributes, window size (CSI 18 t), modes (DECRQM)
+    rb"(?:\x1b\[[?>]?[0-9;]*(?:[Rnct]|\$y)"
     rb"|\x1b\[[IO]"                           # focus in / out
     rb"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"    # OSC answers (colours)
     rb"|\x1bP[^\x1b]*\x1b\\)+")               # DCS answers (settings)

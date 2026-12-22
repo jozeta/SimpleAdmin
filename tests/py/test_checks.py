@@ -275,9 +275,9 @@ class CheckListTests(unittest.TestCase):
             "/usr/bin/defaults read /Library/Preferences/com.apple.SoftwareUpdate":
                 "{\n    CriticalUpdateInstall = 0;\n}\n",
         }
-        checks = by_id(self.run_checks(FakeSystem(bad), settings=_settings(
-            PASSWORD="", HTTPS=False), reach={"lan": {"reachable": True, "url": None},
-                                              "internet": "exposed"}))
+        settings = _settings(PASSWORD="", ALLOW_EMPTY_PASSWORD=True, HTTPS=False)
+        checks = by_id(self.run_checks(FakeSystem(bad), settings=settings, reach={
+            "lan": {"reachable": True, "url": None}, "internet": "exposed"}))
         for cid in ("https", "password", "network", "firewall", "disk_encryption", "gatekeeper",
                     "sip", "auto_updates", "auto_login", "guest", "stealth", "sharing"):
             self.assertEqual(checks[cid]["state"], "attention", cid)

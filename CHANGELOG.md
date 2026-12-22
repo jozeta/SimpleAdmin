@@ -4,6 +4,12 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+- Changed: SimpleAdmin no longer starts with an empty `PASSWORD`; it stops with a message naming the new setting `ALLOW_EMPTY_PASSWORD` (default `False`), which brings back the old behaviour (start, with a warning).
+- Fixed: one device on the network can no longer take every connection and lock everyone out: at most 24 connections from one address (IPv6: one /64), within the overall 64.
+- Fixed: a few addresses guessing passwords can no longer lock the owner out of logging in: under the global back-off, an address with fewer than 2 failures of its own may still try.
+- Fixed: a deeply nested JSON body is refused as `400 bad_request` instead of an internal error, and internal errors on requests from someone not logged in print one line per address a minute, kept apart in SimpleAdmin's record, so they can't push logins and changes out.
+- Fixed: the terminal's automatic answers to mode and window-size queries in the output (DECRQM, `CSI 18 t`) no longer count as typing, so printed text can't keep the server or a session from timing out.
+
 ## 0.7.3 (2026-12-22)
 
 - Fixed: below 1024 px (a tablet in portrait), Processes lists programs as cards, so names and the tree stay readable (the table's Name column was too narrow there).

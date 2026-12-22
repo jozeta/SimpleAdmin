@@ -70,7 +70,8 @@ rebinding, where a foreign name resolves to the server's address.
 
 ## Connection limits
 
-- At most 64 connections are open at once; a new connection beyond that is closed at once.
+- At most 64 connections are open at once, and at most 24 from one address (IPv6: from one /64
+  network); a new connection beyond either is closed at once.
 - The TLS handshake plus the request line and headers must arrive within 15 s of the connection
   (or, on a kept-alive connection, of the previous response); otherwise the connection is closed.
   Each read also times out after 10 s.
@@ -724,14 +725,15 @@ fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
   the cap of 500 leaves out deep rotated files first), in name order, no link followed below
   `/var/log` (which may itself be a link), and journald's binary `journal/` folder left out.
 - `simpleadmin` is SimpleAdmin's own console lines since it started, the newest 5000 in memory
-  (refused connections and failed or refused logins, which come from people who aren't logged
-  in, are kept apart, the newest 1000, so they never push the other lines out. Each wording
+  (refused connections, failed or refused logins and internal errors on requests without a
+  session, which come from people who aren't logged in, are kept apart, the newest 1000, so they never push the other lines out. Each wording
   counts up to 1024 addresses of its own; an IPv6 /64 network gets 4 addresses named apart, then
   is counted as one, named by the network; when a table is full, new addresses get one line a
   minute that says so and how many were held back):
   start, refused connections, logins (`Logged in`, `Login failed: wrong password`, `Login refused:
-  too many attempts`, each with the address; a refused connection or a failed or refused login
-  is one line per address a minute, the next one counting the rest), `Logged out`, file changes
+  too many attempts`, each with the address; a refused connection, a failed or refused login or
+  an internal error on a request without a session is one line per address a minute, the next
+  one counting the rest), `Logged out`, file changes
   (`Saved`, `Created file`, `Created folder`, `Renamed`, `Moved`, `Copied`, `Uploaded`, `Deleted`),
   process and service actions, terminals opened and closed, user changes, warnings and errors.
 - `since` and `until` are Unix seconds (fractions allowed); `until` defaults to now and `since` to
@@ -1017,8 +1019,10 @@ The server calls the limiter before it compares the password, so parallel reques
   > 0; 30 at first, doubling up to 900) and the same value in a `Retry-After` header. While waiting,
   even the right password gets `429`.
 - A successful login resets the count for that address.
-- Global fallback: more than 30 failures across all addresses within 15 minutes makes every attempt
-  wait at least 60 s.
+- Global fallback: while more than 30 failures across all addresses lie within the last 15 minutes,
+  an address that already has 2 failures of its own waits at least 60 s. An address with fewer
+  (and one that logged in within the hour) may still try, so a few addresses guessing can't lock
+  the owner out.
 
 ## Network allow-list
 
@@ -1034,8 +1038,13 @@ Both servers print these exact lines; the harness parses them.
 - `Certificate fingerprint (SHA-256): AA:BB:...` (uppercase hex pairs joined by colons; only with
   HTTPS). It is the SHA-256 of the DER certificate the server presents.
 - `Ctrl+C to stop`
-- Warnings start with `Warning: `. The empty password gives
-  `Warning: PASSWORD is empty. Anyone on the allowed networks can log in.`
+- Warnings start with `Warning: `. An empty `PASSWORD` stops the server at start (`Error: PASSWORD
+  is empty, ...`, naming `ALLOW_EMPTY_PASSWORD = True`); with `ALLOW_EMPTY_PASSWORD` on it starts
+  and prints `Warning: PASSWORD is empty. Anyone on the allowed networks can log in.`
+- An internal error on a request without a valid session prints
+  `Warning: internal error on a request from someone not logged in (from <ip>)`, at most once per
+  address per 60 s (like a refused connection); with a session the line names the request and the
+  error.
 - `Refused connection from <ip> (not in ALLOWED_NETWORKS)`, at most once per address per 60 s. The
   next line for that address ends with ` (<N> more)`, the number of refusals not printed.
 - Fatal errors are `Error: <message>`, with exit code 1 and no traceback. Port in use is exactly:
@@ -1055,7 +1064,10 @@ polling `GET /api/session`, `GET /api/processes?auto=1`, `GET /api/updates?auto=
 `GET /api/updates/job?auto=1`,
 `GET /api/security?auto=1`, loading the page or assets, and
 `WS /ws/stats` and `WS /ws/logs` pushes do not. In `WS /ws/terminal`, input from the page is activity and output from
-the shell isn't, so a running `top` doesn't keep an idle server running but typing does.
+the shell isn't, so a running `top` doesn't keep an idle server running but typing does. Nor are
+the page terminal's own answers to queries in the output (cursor position, status, device
+attributes, modes, window size, focus, colours, settings): printed text could otherwise keep the
+server up.
 
 ## Session timeout
 

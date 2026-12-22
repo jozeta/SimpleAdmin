@@ -5,10 +5,13 @@ param([switch]$Version)
 # ---- SimpleAdmin settings ----
 
 # ---- Signing in ----
-# Login password, in plain text. Set one.
-# If it is empty, anyone on the allowed networks can log in (a warning is printed at start).
+# Login password, in plain text. Set one: SimpleAdmin won't start with an empty password
+# unless ALLOW_EMPTY_PASSWORD is $true.
 # It sits in single quotes, so double any ' you use (write it''s for it's).
 $PASSWORD = ''
+# $true = start even when PASSWORD is empty. Then anyone on the allowed networks can log in
+# without a password (a warning is printed at start). Leave it $false.
+$ALLOW_EMPTY_PASSWORD = $false
 # Log a browser out after this many minutes without activity; it must log in again. Activity is
 # anything you do that reaches SimpleAdmin: opening sections, actions, saving, typing in the
 # terminal or editor. Graphs and lists that refresh by themselves don't count. Two minutes before,

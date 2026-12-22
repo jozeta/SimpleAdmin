@@ -92,6 +92,10 @@ class SecurityTests(unittest.TestCase):
         lim = sa.LoginLimiter(now=clock)
         for i in range(31):
             self.assertEqual(lim.attempt(f"10.0.{i // 200}.{i % 200 + 1}"), 0)
+        self.assertEqual(lim.attempt("10.0.0.1"), 0)  # its second failure: the allowance
+        self.assertGreaterEqual(lim.attempt("10.0.0.1"), 60)
+        # a new address gets GLOBAL_ALLOWANCE (2) tries, then waits too
+        self.assertEqual([lim.attempt("10.9.9.9") for _ in range(2)], [0, 0])
         self.assertGreaterEqual(lim.attempt("10.9.9.9"), 60)
         clock.t += 901
         self.assertEqual(lim.attempt("10.9.9.9"), 0)
@@ -102,6 +106,8 @@ class SecurityTests(unittest.TestCase):
         lim.succeeded("10.1.1.1")
         for i in range(31):
             lim.attempt(f"10.2.{i // 200}.{i % 200 + 1}")
+        lim.attempt("10.3.3.3")
+        lim.attempt("10.3.3.3")
         self.assertGreaterEqual(lim.attempt("10.3.3.3"), 60)
         self.assertEqual(lim.attempt("10.1.1.1"), 0)
 
@@ -148,15 +154,45 @@ class SecurityTests(unittest.TestCase):
         clock.t += 3601
         for i in range(31):
             lim.attempt(f"10.2.{i // 200}.{i % 200 + 1}")
+        lim.attempt("10.1.1.1")
+        lim.attempt("10.1.1.1")
         self.assertGreaterEqual(lim.attempt("10.1.1.1"), 60)
 
     def test_good_key_loses_trust_on_failure(self):
         lim = sa.LoginLimiter()
         lim.succeeded("10.1.1.1")
         self.assertEqual(lim.attempt("10.1.1.1"), 0)
+        self.assertEqual(lim.attempt("10.1.1.1"), 0)
         for i in range(31):
             lim.attempt(f"10.2.{i // 200}.{i % 200 + 1}")
         self.assertGreaterEqual(lim.attempt("10.1.1.1"), 60)
+
+    def test_a_few_addresses_cannot_lock_everyone_out(self):
+        # 8 addresses with 4 free failures each trip the global back-off; an address with no
+        # failures of its own still gets its own small allowance under it
+        clock = Clock()
+        lim = sa.LoginLimiter(now=clock)
+        for i in range(8):
+            for _ in range(4):
+                lim.attempt(f"192.168.1.{100 + i}")
+        self.assertGreater(len(lim._recent), lim.GLOBAL_MAX)
+        self.assertGreaterEqual(lim.attempt("192.168.1.100"), 60)  # the attackers wait
+        self.assertEqual(lim.attempt("192.168.1.20"), 0)  # the owner mistypes once
+        self.assertEqual(lim.attempt("192.168.1.20"), 0)  # and may try again
+        lim.succeeded("192.168.1.20")
+        self.assertEqual(lim.attempt("192.168.1.21"), 0)
+        self.assertEqual(lim.attempt("192.168.1.21"), 0)
+        self.assertGreaterEqual(lim.attempt("192.168.1.21"), 60)  # the allowance is small
+
+    def test_global_backoff_still_bounds_many_addresses(self):
+        lim = sa.LoginLimiter()
+        allowed = 0
+        for i in range(200):
+            for _ in range(4):
+                if lim.attempt(f"10.4.{i // 200}.{i % 200 + 1}") == 0:
+                    allowed += 1
+        # past the global limit each fresh address gets GLOBAL_ALLOWANCE tries, not FREE
+        self.assertLessEqual(allowed, 31 + 200 * lim.GLOBAL_ALLOWANCE)
 
     def test_state_cap(self):
         clock = Clock()

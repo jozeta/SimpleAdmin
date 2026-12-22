@@ -34,6 +34,9 @@ HEADER_DEADLINE_S = 15.0
 # Absolute limit for reading a JSON request body once the headers are in.
 BODY_DEADLINE_S = 15.0
 MAX_CONNECTIONS = 64
+# Open connections from one address (IPv6: one /64), so one device on the network can't take
+# every slot. A browser with every section and eight terminals open uses about 16.
+MAX_CONNECTIONS_PER_ADDRESS = 24
 MAX_JSON_BODY = 64 * 1024
 # The editor's save: 1 MiB of text, each byte at most 6 once JSON-escaped (\u0001), plus room.
 # a full list of saved commands, every character escaped (\uXXXX), with room for the JSON around it
@@ -397,6 +400,7 @@ def origin_ok(origin, host_header, allowed, port, scheme):
 
 
 REFUSED_TEXT = "Refused connection from %s (not in ALLOWED_NETWORKS)"
+OUTSIDE_ERROR_TEXT = OUTSIDE_ERROR_PREFIX + " (from %s)"
 
 
 class RefusalLog:
@@ -617,8 +621,13 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True  # the client went away; nothing to report
         except Exception as exc:
             self.close_connection = True
-            say("Warning: internal error on %s %s: %s: %s" % (
-                method, _printable(self._path()), type(exc).__name__, _printable(exc)))
+            if self._session() is None:
+                # Someone not logged in could cause it again and again: once a minute per
+                # address, kept apart in the record (ActivityRecord.OUTSIDE).
+                self._say_once(OUTSIDE_ERROR_TEXT)
+            else:
+                say("Warning: internal error on %s %s: %s: %s" % (
+                    method, _printable(self._path()), type(exc).__name__, _printable(exc)))
             if not self._responded:
                 try:
                     self._error(500, "internal", "Something went wrong on the server.")
@@ -722,7 +731,7 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         try:
             return json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):  # RecursionError: [[[[...
             raise _BadRequest(400, "bad_request", "The request body is not valid JSON.") from None
 
     def _cookie(self, token, max_age=None):
@@ -1826,6 +1835,8 @@ class Server(ThreadingHTTPServer):
         self._terminals = 0
         self._terminal_socks = {}  # session token -> its open terminal sockets
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self._per_address = {}  # _limiter_key -> open connections (taken in verify_request)
+        self._per_address_lock = threading.Lock()
         self._local = threading.local()
         self._sampler = StatsSampler()
         self._sample_lock = threading.Lock()
@@ -1934,20 +1945,39 @@ class Server(ThreadingHTTPServer):
             if line:
                 say(line)
             return False
-        return self._slots.acquire(blocking=False)  # full: the connection is closed at once
+        # Full (for this address or for everyone): the connection is closed at once.
+        key = _limiter_key(ip)
+        with self._per_address_lock:
+            if self._per_address.get(key, 0) >= MAX_CONNECTIONS_PER_ADDRESS:
+                return False
+            if not self._slots.acquire(blocking=False):
+                return False
+            self._per_address[key] = self._per_address.get(key, 0) + 1
+        return True
+
+    def release_slot(self, client_address):
+        """Give back the slots verify_request took for this connection."""
+        key = _limiter_key(client_address[0])
+        with self._per_address_lock:
+            left = self._per_address.get(key, 0) - 1
+            if left > 0:
+                self._per_address[key] = left
+            else:
+                self._per_address.pop(key, None)
+            self._slots.release()
 
     def process_request(self, request, client_address):
         try:
             super().process_request(request, client_address)
         except BaseException:
-            self._slots.release()  # no thread was started to release it
+            self.release_slot(client_address)  # no thread was started to release it
             raise
 
     def process_request_thread(self, request, client_address):
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self._slots.release()
+            self.release_slot(client_address)
 
     def finish_request(self, request, client_address):
         """Runs in the connection's own thread: the TLS handshake happens here."""

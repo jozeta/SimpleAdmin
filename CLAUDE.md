@@ -106,7 +106,8 @@ tests/
   `/api/system` `reach` is not part of that exception: it is in the Windows server's first cut
   (the contract test asserts it for both backends).
 - **Config block** at the top of each dist file: `PASSWORD` (plain text, no strength rules, on the
-  user's decision), `PORT` 8443, `BIND`, `HTTPS` true, `FILE_ROOT` `/` (Windows `%SystemDrive%\`), `IDLE_TIMEOUT_MINUTES` 30,
+  user's decision; empty refuses to start), `ALLOW_EMPTY_PASSWORD` False (True = start with an
+  empty password, with the warning; optional, decided 2026-12-22), `PORT` 8443, `BIND`, `HTTPS` true, `FILE_ROOT` `/` (Windows `%SystemDrive%\`), `IDLE_TIMEOUT_MINUTES` 30,
   `ALLOWED_NETWORKS` private, `SHELL`, `FEATURES`, `EXTRA_HOSTS` empty (macOS/Linux so far),
   `STATE_DIR`, `SESSION_TIMEOUT_MINUTES` 30, `READ_ONLY` False (Python head only so far),
   `DASHBOARD_REFRESH_SECONDS` 2, `PROCESSES_REFRESH_SECONDS` 3, `MAX_TERMINALS` 8, `LOG_FILE` empty

@@ -1471,10 +1471,14 @@ def record_level(line):
     return "info"
 
 
+# The line for an internal error on a request without a session (Handler._dispatch).
+OUTSIDE_ERROR_PREFIX = "Warning: internal error on a request from someone not logged in"
+
+
 class ActivityRecord:
     """SimpleAdmin's own console lines since it started, the newest `keep` in memory."""
 
-    OUTSIDE = ("Refused", "Login failed", "Login refused")
+    OUTSIDE = ("Refused", "Login failed", "Login refused", OUTSIDE_ERROR_PREFIX)
 
     def __init__(self, keep=LOG_RECORD_KEEP, now=time.time, keep_outside=LOG_RECORD_KEEP // 5):
         # Lines from people who aren't logged in are kept apart, so however many of them come

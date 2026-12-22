@@ -42,7 +42,10 @@ class LoginLimiter:
     """Login back-off. attempt() counts a try up front, so parallel requests can't beat it.
 
     Each key gets 4 free failures, then a wait of 30 s doubling to 900 s. When more than
-    GLOBAL_MAX failures land inside GLOBAL_WINDOW across all keys, every attempt waits >= 60 s.
+    GLOBAL_MAX failures land inside GLOBAL_WINDOW across all keys, a key with GLOBAL_ALLOWANCE
+    failures of its own waits >= 60 s. Keys with fewer (the owner, who hasn't been guessing) may
+    still try, so a few addresses on the network can't lock everyone out, and an attacker with
+    many addresses gets GLOBAL_ALLOWANCE tries from each instead of FREE.
     """
 
     FREE = 4
@@ -51,6 +54,7 @@ class LoginLimiter:
     GLOBAL_MAX = 30
     GLOBAL_WINDOW = 900.0
     GLOBAL_WAIT = 60.0
+    GLOBAL_ALLOWANCE = 2
     DECAY = 900.0
     GOOD_TTL = 3600.0
     MAX_KEYS = 10000
@@ -78,7 +82,8 @@ class LoginLimiter:
             self._prune(now)
             entry = self._state.get(key)
             wait = max(0.0, entry[1] - now) if entry else 0.0
-            if len(self._recent) > self.GLOBAL_MAX and key not in self._good:
+            if len(self._recent) > self.GLOBAL_MAX and key not in self._good \
+                    and entry is not None and entry[0] >= self.GLOBAL_ALLOWANCE:
                 return max(wait, self.GLOBAL_WAIT)
             if wait > 0:
                 return wait

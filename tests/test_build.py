@@ -35,15 +35,16 @@ class BuildTests(unittest.TestCase):
         self.assertIn(END, before_import)
         block = _block(out)
         self.assertIn('PASSWORD = ""', block)
-        self.assertNotIn("will not start without one", block)
-        self.assertIn("If it is empty, anyone on the allowed networks can log in", block)
+        self.assertIn("ALLOW_EMPTY_PASSWORD = False", block)
+        self.assertLess(block.index('PASSWORD = ""'), block.index("ALLOW_EMPTY_PASSWORD = False"))
+        self.assertIn("won't start with an empty password", block)
         self.assertIn("PORT = 8443", block)
 
     def test_powershell_config_uses_single_quotes(self) -> None:
         block = _block(build.assemble_powershell(ROOT))
         self.assertIn("$PASSWORD = ''", block)
-        self.assertNotIn("will not start without one", block)
-        self.assertIn("If it is empty, anyone on the allowed networks can log in", block)
+        self.assertIn("$ALLOW_EMPTY_PASSWORD = $false", block)
+        self.assertIn("won't start with an empty password", block)
         self.assertIn("double any '", block)
 
     def test_version_embedded(self) -> None:

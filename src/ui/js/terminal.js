@@ -11,9 +11,9 @@ import { createTermTools, readPrefs } from "./term-tools.js";
 const MONO = 'ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace';
 const encoder = new TextEncoder();
 // The terminal's own answers to queries in the output (cursor position, status, device
-// attributes, focus, colours, settings): typed by no one, so not activity. The server uses the
-// same rule (is_terminal_report in 56-terminal.py).
-const REPORT = /^(?:\x1b\[[?>]?[0-9;]*[Rnc]|\x1b\[[IO]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/;
+// attributes, modes, window size, focus, colours, settings): typed by no one, so not activity.
+// The server uses the same rule (is_terminal_report in 56-terminal.py).
+const REPORT = /^(?:\x1b\[[?>]?[0-9;]*(?:[Rnct]|\$y)|\x1b\[[IO]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/;
 
 // Keys a phone keyboard can't type, sent as the bytes a terminal sends for them.
 const KEYS = [

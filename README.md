@@ -154,6 +154,9 @@ would never match.
 
 ## Running it
 
+First set `PASSWORD` in the settings at the top of the file (see [Configuration](#configuration)):
+SimpleAdmin won't start with an empty password unless you set `ALLOW_EMPTY_PASSWORD`.
+
 macOS / Linux:
 
 ```sh
@@ -180,7 +183,8 @@ mode, refresh, terminals, log file) once it is merged.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `PASSWORD` | `""` (empty) | The login password, in plain text. You choose it; there are no rules. An empty password prints a warning. |
+| `PASSWORD` | `""` (empty) | The login password, in plain text. You choose it; there are no rules. Set one: with an empty password SimpleAdmin stops at start with a message, unless `ALLOW_EMPTY_PASSWORD` is on. |
+| `ALLOW_EMPTY_PASSWORD` | `False` | `True` = start even when `PASSWORD` is empty. Then anyone on the allowed networks can log in without a password; a warning is printed at start and the Security section flags it. Leave it `False` |
 | `SESSION_TIMEOUT_MINUTES` | `30` | Log a browser out after this long without activity; it must log in again. Activity is anything you do that reaches SimpleAdmin (opening sections, actions, saving, typing in the terminal or editor); graphs and lists that refresh by themselves don't count. Two minutes before, the page counts down with **Stay logged in**. `0` = stay logged in until the server stops; at most 10080 (a week) |
 | `READ_ONLY` | `False` | `True` = every section can be viewed, nothing can be changed, and the terminal is off. The server refuses every change (signing in and out, ending sessions, checking for updates and stopping SimpleAdmin still work; a check refreshes the package tools' lists, e.g. `apt-get update` when run as root) and the page locks the buttons and says why. macOS and Linux for now; the Windows server reads it once merged |
 | `PORT` | `8443` | The port to listen on (1–65535) |

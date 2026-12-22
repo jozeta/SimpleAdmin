@@ -4,6 +4,7 @@ import json
 import socket
 import threading
 import unittest
+from unittest import mock
 
 from tests.helpers import load_built_python
 
@@ -212,3 +213,51 @@ class SessionsRouteTests(ServerCase):
             self.assertEqual((repr(body), status, out["error"]), (repr(body), 400, "bad_request"))
         self.assertEqual(a.call("GET", "/api/system")[0], 200)
         self.assertEqual(self.cut, [])
+
+
+class OutsideErrorTests(ServerCase):
+    """Requests from people who aren't logged in can't flood the console and the record."""
+
+    def say_lines(self):
+        lines = []
+        patcher = mock.patch.object(sa, "say", side_effect=lines.append)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return lines
+
+    def raw_login(self, body):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request("POST", "/api/login", body=body, headers={
+                "Origin": f"http://127.0.0.1:{self.port}", "X-SimpleAdmin": "1",
+                "Content-Type": "application/json"})
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read())
+        finally:
+            conn.close()
+
+    def test_deeply_nested_json_is_a_bad_request(self):
+        self.start()
+        lines = self.say_lines()
+        for _ in range(3):
+            status, out = self.raw_login(b"[" * 60000)
+            self.assertEqual((status, out["error"]), (400, "bad_request"))
+        self.assertEqual([x for x in lines if "internal error" in x], [])
+
+    def test_internal_errors_without_a_session_are_throttled(self):
+        self.start()
+        b = self.browser()
+        lines = self.say_lines()
+        with mock.patch.object(sa.Handler, "_api_session", side_effect=RuntimeError("boom")):
+            for _ in range(3):
+                self.assertEqual(Browser(self.port).call("GET", "/api/session")[0], 500)
+            self.assertEqual(b.call("GET", "/api/session")[0], 500)
+        outside = [x for x in lines if x.startswith("Warning: internal error on a request")]
+        self.assertEqual(outside, ["Warning: internal error on a request from someone not "
+                                   "logged in (from 127.0.0.1)"])
+        self.assertEqual(len([x for x in lines if "RuntimeError: boom" in x]), 1)  # logged in
+        rec = sa.ActivityRecord(keep=1, keep_outside=1)
+        rec.add("Logged in (from 10.0.0.1)")
+        rec.add(outside[0])
+        self.assertEqual([e["message"] for e in rec.after(0)],
+                         ["Logged in (from 10.0.0.1)", outside[0]])
