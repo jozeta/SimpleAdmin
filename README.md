@@ -5,14 +5,30 @@ Start it when you need it, open the address it prints from a phone, tablet or la
 local network, and stop it when you're done. It needs no installation, packages or service.
 
 - **macOS and Linux:** `simpleadmin.py` (Python 3.9 or newer, standard library only)
-- **Windows:** `simpleadmin.ps1` (the built-in Windows PowerShell 5.1), not released yet
+- **Windows:** `simpleadmin.ps1` (the built-in Windows PowerShell 5.1), a preview
 
-**Version:** 0.8.0 · **Status:** the first release for **macOS and Linux**; every section works
-there. The Windows server is not released yet: on this test branch `simpleadmin.ps1` has every
-section too. Version 1.0 follows with it. The [roadmap](#roadmap) shows what
+**Version:** 0.9.0 · **Status:** every section works on **macOS and Linux**. The **Windows**
+server has every section too, as a preview: it is tested on Windows 11 as a normal user, but not
+yet fully as administrator. Version 1.0 follows once it is. The [roadmap](#roadmap) shows what
 exists so far.
 
 ## What's new
+
+### 0.9.0: the Windows server, as a preview
+
+`dist/simpleadmin.ps1` now has every section on Windows, in the built-in Windows PowerShell 5.1
+(or PowerShell 7), with nothing to install: the dashboard with hardware and temperatures, Files and
+the editor, Processes, a PowerShell terminal, Services and Task Scheduler, the Event Log, Users,
+the Security checks, Windows Update and winget, and Power. It has the same sign-in rules as
+macOS and Linux: a password is required, the login back-off, at most 24 connections per address,
+and sessions that time out. Known limits of this preview:
+
+- It has been tested on Windows 11 as a normal user; the administrator-only actions (installing
+  updates, managing users and services, the firewall rule) have had less testing.
+- Leave `LOG_FILE` empty, or point it to a folder only you can change, when you run it as
+  administrator.
+- On a domain network (an office PC) other devices can't reach it, as on a network set to Public,
+  but it doesn't say so yet.
 
 ### 0.8.0: the first release for macOS and Linux
 
@@ -76,8 +92,8 @@ tablets and desktops, and respects reduced-motion settings.
 
 There is nothing to install. Download `simpleadmin.py` (and `SHA256SUMS`, to check it) from the
 latest [release](https://github.com/jozeta/SimpleAdmin/releases), or take
-`dist/simpleadmin.py` from this repository, and copy it to the machine. The Windows file,
-`simpleadmin.ps1`, comes with a later release.
+`dist/simpleadmin.py` from this repository, and copy it to the machine. For Windows, take
+`dist/simpleadmin.ps1` from this repository (a preview; see What's new).
 
 On a fresh Mac,
 the first run of `python3` asks to install Apple's Command Line Tools; that is the only exception
@@ -96,7 +112,7 @@ shasum -a 256 -c SHA256SUMS --ignore-missing   # simpleadmin.py: OK
 
 (`sha256sum -c SHA256SUMS --ignore-missing` does the same on Linux.)
 
-Windows, in PowerShell (once the Windows server is released):
+Windows, in PowerShell:
 
 ```powershell
 (Get-FileHash .\simpleadmin.ps1 -Algorithm SHA256).Hash.ToLower()
@@ -110,7 +126,7 @@ would never match.
 
 - Linux with Python 3.9+: current Debian, Ubuntu 22.04+, Fedora, RHEL/Rocky 9, Arch, openSUSE
 - macOS with the Command Line Tools (Python 3.9+)
-- Windows (not released yet): Windows 10 1809+ / Windows Server 2019+, with Windows PowerShell
+- Windows (preview): Windows 10 1809+ / Windows Server 2019+, with Windows PowerShell
   5.1 or PowerShell 7
 
 ## Running it
@@ -124,7 +140,7 @@ macOS / Linux:
 python3 simpleadmin.py          # or: sudo python3 simpleadmin.py, for admin features
 ```
 
-Windows, once released (in PowerShell; "Run as administrator" for admin features):
+Windows (in PowerShell; "Run as administrator" for admin features):
 
 ```powershell
 Unblock-File .\simpleadmin.ps1   # once, for a downloaded copy
@@ -159,7 +175,7 @@ that names the setting.
 | `ALLOWED_NETWORKS` | `["private"]` | Who may connect: `private` means this machine and private LAN addresses; or list CIDRs |
 | `SHELL` | `""` | The terminal's shell; empty means your login shell, or PowerShell on Windows |
 | `FEATURES` | all on | One switch per menu section (`dashboard`, `files`, `editor`, `processes`, `terminal`, `services`, `logs`, `users`, `security`, `updates`, `power`). `False` removes the section from the menu and switches off everything behind it (`logs` also covers reading files in `/var/log`, whatever `files` is set to) |
-| `EXTRA_HOSTS` | `[]` | Extra host names or IP addresses it answers to and puts in its certificate, such as a router DNS name (`server.home.arpa`) or a Tailscale name. Exact names only: no wildcards, ports or `https://`. List only names you control. macOS and Linux for now; Windows follows. |
+| `EXTRA_HOSTS` | `[]` | Extra host names or IP addresses it answers to and puts in its certificate, such as a router DNS name (`server.home.arpa`) or a Tailscale name. Exact names only: no wildcards, ports or `https://`. List only names you control. |
 | `STATE_DIR` | `~/.simpleadmin` or `%LOCALAPPDATA%\SimpleAdmin` | Where the generated certificate is kept, the Terminal's saved commands (`terminal-commands.json`, readable by its owner only), and on Linux the expiry each locked account had before (`account-locks.json`) |
 
 ## How to
@@ -180,7 +196,7 @@ that names the setting.
   yours. **Sign out** ends one other browser's session at once (its open terminals close and it
   must log in again); **Sign out all others** ends every one but yours. Both ask first. Use
   **Log out** for your own.
-- **Reach it through the Windows firewall** (once the Windows server is released): run it as
+- **Reach it through the Windows firewall:** run it as
   administrator. It then adds a temporary
   firewall rule for its port and removes it when it stops. The rule is for networks set to Private
   only: SimpleAdmin says at start when one is set to Public (Windows Settings > Network & internet).
