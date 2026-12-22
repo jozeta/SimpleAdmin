@@ -539,8 +539,10 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     const results = showHidden ? all : all.filter((r) => !below(String(r.path)).split("/").some(isHidden));
     const hiddenCount = all.length - results.length;
     const notes = [];
-    if (body.reason === "limit") notes.push(`Showing the first ${all.length.toLocaleString()}. Search for something longer to narrow it down.`);
+    if (body.reason === "limit") notes.push(`The search stopped at its limit (500 results, or 100,000 items in one folder), so there may be more. Search for something longer to narrow it down.`);
     if (body.reason === "time") notes.push("The search stopped after 20 seconds; these are what it found by then.");
+    const skipped = Number(body.skipped) || 0;
+    if (skipped) notes.push(`${plural(skipped, "folder", "folders")} on a system or network disk ${skipped === 1 ? "was" : "were"} left out.`);
     if (hiddenCount) notes.push(`${plural(hiddenCount, "hidden item", "hidden items")} not shown. Tick Show hidden files to see them.`);
     const where = underRoot(folder);
     const head = h("div", { class: "sa-search-head" }, [

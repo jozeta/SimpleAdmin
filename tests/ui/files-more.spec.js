@@ -211,6 +211,72 @@ test.describe("permissions", () => {
   });
 });
 
+test.describe("review fixes", () => {
+  async function properties(page, name) {
+    await rowOf(page, name).locator(".sa-file-name").click({ button: "right" });
+    await page.locator(".sa-files-menu").getByRole("menuitem", { name: "Properties" }).click();
+    return page.getByRole("dialog", { name });
+  }
+
+  test("a question asked is withdrawn when anything changes, so a later tick can't skip it", async ({ page, server }) => {
+    // docs flagged as a system folder: Apply asks first
+    await page.route("**/api/files/info?*", async (route) => {
+      const res = await route.fetch();
+      route.fulfill({ response: res, json: { ...(await res.json()), system: true } });
+    });
+    const sent = [];
+    await page.route("**/api/files/chmod", (route) => {
+      sent.push(route.request().postDataJSON());
+      route.fulfill({ status: 200, json: { changed: 1, skipped: 0, hard_links: 0 } });
+    });
+    await openFiles(page, server);
+    const dialog = await properties(page, "docs");
+    await dialog.getByRole("checkbox", { name: "Others can read" }).uncheck();
+    await dialog.getByRole("button", { name: "Apply permissions" }).click();
+    await expect(dialog.getByText("docs is a system file or folder.", { exact: false })).toBeVisible();
+    await dialog.getByLabel("Also change everything inside").check();
+    await expect(dialog.getByRole("button", { name: "Change permissions" })).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Apply permissions" }).click();
+    await expect(dialog.getByText("Change 4 items inside docs too?")).toBeVisible();
+    await expect(dialog.getByText(/files get the read and write ones, and execute only where/)).toBeVisible();
+    await dialog.getByRole("button", { name: "Change permissions" }).click();
+    await expect.poll(() => sent.length).toBe(1);
+    expect(sent[0]).toEqual({ path: "docs", mode: "0751", recursive: true });
+  });
+
+  test("a group change sends only the group, so owners inside stay", async ({ page, server }) => {
+    await page.route("**/api/system", async (route) => {
+      const res = await route.fetch();
+      route.fulfill({ response: res, json: { ...(await res.json()), elevated: true } });
+    });
+    const sent = [];
+    await page.route("**/api/files/chown", (route) => {
+      sent.push(route.request().postDataJSON());
+      route.fulfill({ status: 200, json: { changed: 5, skipped: 0, hard_links: 0 } });
+    });
+    await openFiles(page, server);
+    const dialog = await properties(page, "docs");
+    await dialog.getByLabel("Group", { exact: true }).fill("wheel");
+    await dialog.getByLabel("Also change everything inside").check();
+    await dialog.getByRole("button", { name: "Change owner" }).click();
+    await dialog.getByRole("group", { name: "Confirm the change" }).getByRole("button", { name: "Change owner" }).click();
+    await expect.poll(() => sent.length).toBe(1);
+    expect(sent[0]).toEqual({ path: "docs", owner: "", group: "wheel", recursive: true });
+  });
+
+  test("folders left out on system or network disks are counted in the results", async ({ page, server }) => {
+    await page.route("**/api/files/search?*", (route) => route.fulfill({ status: 200, json: {
+      results: [{ path: "a.txt", kind: "file", size: 1, mtime: 1766400000, line: null, snippet: null }],
+      truncated: false, reason: null, skipped: 2,
+    } }));
+    await openFiles(page, server);
+    const box = page.getByRole("searchbox", { name: "Search in this folder" });
+    await box.fill("a");
+    await box.press("Enter");
+    await expect(page.getByText("2 folders on a system or network disk were left out.")).toBeVisible();
+  });
+});
+
 test.describe("read-only mode", () => {
   test.use({ serverSettings: { FILE_ROOT: ROOT, READ_ONLY: true } });
 

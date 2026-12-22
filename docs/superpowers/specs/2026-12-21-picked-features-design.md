@@ -197,6 +197,12 @@ F. Scheduled tasks, read-only (10).
   right-click on a result offers **Show in folder** and **Back to the folder**. A quiet refresh
   (an upload finishing) keeps the results on screen.
 
+- After review (my calls): the search goes onto other local disks (btrfs subvolumes, ZFS
+  datasets, USB disks) and skips only system and network filesystems by type (mount table),
+  answering `skipped` with how many folders were left out; it reads at most 100 000 entries of one
+  folder, checking the clock as it reads; one search per session (a new one stops the last,
+  `reason: "cancelled"`) and at most 4 sessions searching at once (`429 busy`).
+
 ## C2. Multi-select (item 18)
 
 - Each row gets a checkbox (44 px hit area; always visible on touch, on hover/focus or once
@@ -246,6 +252,14 @@ F. Scheduled tasks, read-only (10).
   its own change counts as one skipped; recursive changes go contents-first so a mode that takes
   away the way in still reaches everything, and each item keeps its own special bits. Changing a path SimpleAdmin
   flags as a system file asks for confirmation as editing does.
+
+- After review (my calls): a recursive `chmod` gives the top item and folders inside the mode
+  exactly, files inside its read/write bits and its execute bits only where they had one (like
+  `chmod`'s `X`); `chown` from the page sends only the field that was changed (`""` keeps the
+  other), both when nothing changed but everything inside is included; any error on an item
+  inside is counted as skipped and the walk goes on; other disks mounted inside are skipped; as
+  root nothing is ever changed by name (a folder that won't open is skipped); the confirmation
+  takes every value when it is asked and is withdrawn as soon as a box or field changes.
 
 ## D. Terminal preferences and saved commands (item 11)
 

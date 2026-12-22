@@ -63,7 +63,10 @@ export function permissionsBlock({ path, info, elevated, onChanged }) {
     ...WHAT.map(([, bit, verb]) => {
       const box = h("input", { class: "lg-check", attrs: { type: "checkbox", "aria-label": `${who} can ${verb}` } });
       box.disabled = readOnly;
-      box.addEventListener("change", show);
+      box.addEventListener("change", () => {
+        clearAsk();
+        show();
+      });
       boxes.push([bit << shift, box]);
       return h("td", {}, [h("label", { class: "sa-perm-cell" }, [box])]);
     }),
@@ -101,32 +104,47 @@ export function permissionsBlock({ path, info, elevated, onChanged }) {
     ? h("label", { class: "sa-check", attrs: { for: deepBox.id } }, [deepBox, h("span", { text: "Also change everything inside" })])
     : null;
   const ask = h("div", { class: "sa-perm-ask", attrs: { role: "group", "aria-label": "Confirm the change" } });
+  // A question asked for one set of values is withdrawn as soon as any of them changes.
+  function clearAsk() {
+    ask.replaceChildren();
+  }
+  for (const el of [deepBox, ownerIn, groupIn]) el.addEventListener(el === deepBox ? "change" : "input", clearAsk);
 
   const applyBtn = lockForReadOnly(h("button", { class: "lg-btn lg-btn-primary", text: "Apply permissions", attrs: { type: "button" } }));
+  // Every value is taken when the button is pressed, so the question and the change agree.
   applyBtn.addEventListener("click", () => {
     const mode = octal(value());
-    if (mode === octal(current) && !deepBox.checked) return void toast("The permissions are already like this.", { type: "info" });
-    confirmThen("Change permissions", () => filesApi.chmod(path, mode, deepBox.checked), "Permissions changed");
+    const inside = isDir && deepBox.checked;
+    if (mode === octal(current) && !inside) return void toast("The permissions are already like this.", { type: "info" });
+    const note = inside ? "Folders inside get exactly these permissions; files get the read and write ones, and execute only where they already had some." : null;
+    confirmThen("Change permissions", inside, note, () => filesApi.chmod(path, mode, inside), "Permissions changed");
   });
   const guards = createGuards({ elevated: () => elevated });
   const ownerBtn = guards.guard(h("button", { class: "lg-btn", text: "Change owner", attrs: { type: "button" } }), () => {
     const owner = ownerIn.value.trim();
     const group = groupIn.value.trim();
+    const inside = isDir && deepBox.checked;
     if (!owner && !group) return void toast("Enter an owner, a group or both.", { type: "info" });
-    if (owner === String(info.owner) && group === String(info.group) && !deepBox.checked) return void toast("The owner is already like this.", { type: "info" });
-    confirmThen("Change owner", () => filesApi.chown(path, owner, group, deepBox.checked), "Owner changed");
+    // Only what was changed is sent ("" keeps it), so a new group doesn't also reset every
+    // owner inside; with nothing changed, Also change everything inside sends both.
+    const newOwner = owner !== String(info.owner) ? owner : "";
+    const newGroup = group !== String(info.group) ? group : "";
+    if (!newOwner && !newGroup && !inside) return void toast("The owner is already like this.", { type: "info" });
+    const send = newOwner || newGroup ? [newOwner, newGroup] : [owner, group];
+    confirmThen("Change owner", inside, null, () => filesApi.chown(path, send[0], send[1], inside), "Owner changed");
   });
 
   let busy = false;
   // Asks first when everything inside is included or SimpleAdmin flags it as a system file;
   // then runs call() and reports.
-  function confirmThen(verb, call, done) {
+  function confirmThen(verb, inside, note, call, done) {
     if (busy) return;
     const lines = [];
     if (info.system) lines.push(`${name} is a system file or folder. Changing it can stop the system or its programs from working.`);
-    if (isDir && deepBox.checked) {
+    if (inside) {
       const n = Number(info.items) || 0;
       lines.push(`Change ${info.partial ? "at least " : ""}${n.toLocaleString()} ${n === 1 ? "item" : "items"} inside ${name} too?`);
+      if (note) lines.push(note);
     }
     if (!lines.length) return void run(call, done);
     const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button" } });
