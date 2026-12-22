@@ -402,9 +402,10 @@ folder's other names (macOS firmlinks such as `/System/Volumes/Data/private/etc`
 the way are opened for search only (Linux `O_PATH`, macOS `O_SEARCH`), so they needn't be
 listable. A download or the editor's read opens the file relative to its folder's descriptor
 reached that way, never by its full path (on Linux first with `O_PATH`, reopened only once it is
-known to be a regular file); only where a folder on the way can't be searched through a
-descriptor does a read fall back to opening by path, then checking the opened file is the regular
-file that was looked at. Where the root's descriptor path can't be read the request fails with
+known to be a regular file), never by path. A Python without `O_PATH` or `O_SEARCH` (a macOS
+build made with an SDK older than macOS 13) opens the folders on the way for reading instead, so a
+folder that can be entered but not listed (such as a `0711` home folder) is refused with
+`403 permission_denied` and a message saying so; root is not affected. Where the root's descriptor path can't be read the request fails with
 `500 cannot_verify` rather than going ahead.
 
 System files: on Linux a file on a pseudo filesystem (`proc`, `sysfs` and the like, told by its

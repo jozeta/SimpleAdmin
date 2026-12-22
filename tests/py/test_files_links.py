@@ -333,3 +333,26 @@ class SearchOnlyFolderTests(Tree):
         f, size, _ = self.area.open_download("docs/deep/known.txt")
         with f:
             self.assertEqual((f.read(), size), (b"known", 5))
+
+
+class SearchFlagTests(Tree):
+    """Folders on the way are opened for search only: Linux has O_PATH, macOS O_SEARCH (in every
+    Python built with a macOS 13 or later SDK). CI on Ubuntu and macOS proves it here."""
+
+    def test_this_platform_can_open_a_folder_for_search_only(self):
+        self.assertTrue(sa._search_flag())
+
+    def test_without_it_an_unlistable_folder_is_refused_plainly(self):
+        if os.geteuid() == 0:
+            self.skipTest("root may list anything")
+        self.write("docs/deep/known.txt", "known")
+        deep = os.path.join(self.root, "docs", "deep")
+        os.chmod(deep, 0o311)
+        self.addCleanup(os.chmod, deep, 0o755)
+        with mock.patch.object(sa, "_search_flag", return_value=0):
+            for call in (self.area.read_text, self.area.open_download):
+                err = self.refused(call, "docs/deep/known.txt", codes=("permission_denied",))
+                self.assertIn("can be entered but not listed", str(err))
+            err = self.refused(self.area.write_text, "docs/deep/known.txt", "x", None,
+                               codes=("permission_denied",))
+        self.assertEqual(read(os.path.join(deep, "known.txt")), b"known")

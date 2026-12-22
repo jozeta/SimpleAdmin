@@ -246,7 +246,7 @@ class FileArea:
         so they needn't be listable; so is the last one with reading (it is then only used to
         open a file in it), else it is opened for reading, as a change needs."""
         parts = _parts(self.rel(real))
-        search = getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0)
+        search = _search_flag()
         fd = self._folder_fd(self.root, doing)  # checked to be the root (fd_path)
         try:
             for i, part in enumerate(parts):
@@ -258,6 +258,8 @@ class FileArea:
                 except FileNotFoundError:
                     raise _not_found() from None
                 except PermissionError:
+                    if not search and (reading or not last):
+                        raise _not_listable() from None
                     raise _denied(doing) from None
                 except OSError as exc:
                     if exc.errno not in (errno.ELOOP, errno.ENOTDIR):
@@ -288,14 +290,7 @@ class FileArea:
         folder, name = os.path.split(real)
         if real == self.root or not name:
             raise FilesError(400, "not_a_file", "Only files can be opened.")
-        try:
-            dfd = self._exact_folder_fd(folder, doing, reading=True)
-        except FilesError as exc:
-            if exc.code != "permission_denied":
-                raise
-            # A folder on the way can't even be searched through a descriptor here (no O_PATH
-            # or O_SEARCH): open by path for this read only, never for a change.
-            return self._file_fd_by_path(real, doing)
+        dfd = self._exact_folder_fd(folder, doing, reading=True)
         try:
             try:
                 before = os.stat(name, dir_fd=dfd, follow_symlinks=False)
@@ -319,27 +314,6 @@ class FileArea:
                 raise
         finally:
             os.close(dfd)
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (before.st_dev,
-                                                                       before.st_ino):
-            os.close(fd)
-            raise FilesError(409, "changed", "The file changed while it was opened.")
-        return fd, st
-
-    def _file_fd_by_path(self, real, doing):
-        """_file_fd's fallback: lstat, open without following the last part, then the opened
-        file must be that same regular file and inside the root."""
-        try:
-            before = os.lstat(real)
-        except FileNotFoundError:
-            raise _not_found() from None
-        except PermissionError:
-            raise _denied(doing) from None
-        if stat.S_ISLNK(before.st_mode):
-            raise self._outside()
-        if not stat.S_ISREG(before.st_mode):
-            raise FilesError(400, "not_a_file", "Only files can be opened.")
-        fd = self._open_real(real, os.O_RDONLY, doing)
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (before.st_dev,
                                                                        before.st_ino):
@@ -1449,6 +1423,21 @@ def _same_place(where, real):
     if where == real:
         return True
     return sys.platform == "darwin" and bool(where) and _fold(where) == _fold(real)
+
+
+def _search_flag():
+    """The open flag for a folder that is only passed through (needs no list permission):
+    Linux O_PATH, macOS O_SEARCH; 0 where this Python has neither (a build made with a macOS
+    SDK older than 13), and then such folders are opened for reading."""
+    return getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0)
+
+
+def _not_listable():
+    return FilesError(403, "permission_denied", "This folder can be entered but not listed, and "
+                                                "this Python can't open it any other way; "
+                                                "SimpleAdmin needs to list it to reach the files "
+                                                "below it. Start SimpleAdmin with sudo, or with a "
+                                                "Python built for macOS 13 or later.")
 
 
 def _through_link():
