@@ -6,7 +6,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 - Changed: SimpleAdmin no longer starts with an empty `PASSWORD`; it stops with a message naming the new setting `ALLOW_EMPTY_PASSWORD` (default `False`), which brings back the old behaviour (start, with a warning).
 - Fixed: one device on the network can no longer take every connection and lock everyone out: at most 24 connections from one address (IPv6: one /64), within the overall 64.
-- Fixed: a few addresses guessing passwords can no longer lock the owner out of logging in: under the global back-off, an address with fewer than 2 failures of its own may still try (past 60 failures in 15 minutes, only an address that logged in within the hour may, so taking many addresses still gets about 60 guesses in all).
+- Fixed: a few addresses guessing passwords can no longer lock the owner out of logging in: under the global back-off, an address with fewer than 2 failures of its own may still try (past 60 failures in 15 minutes, a clean address gets one shared try every 20 s, so taking many addresses still gets at most about 110 guesses in 15 minutes), and an address that logged in within the hour keeps its exemption through a typo or two.
 - Fixed: a deeply nested JSON body is refused as `400 bad_request` instead of an internal error, and internal errors on requests from someone not logged in print one line per address a minute, kept apart in SimpleAdmin's record, so they can't push logins and changes out.
 - Fixed: the terminal's automatic answers to mode and window-size queries in the output (DECRQM, `CSI 18 t`) no longer count as typing, so printed text can't keep the server or a session from timing out.
 

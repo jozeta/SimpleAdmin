@@ -20885,9 +20885,13 @@ class LoginLimiter:
     GLOBAL_MAX failures land inside GLOBAL_WINDOW across all keys, a key with GLOBAL_ALLOWANCE
     failures of its own waits >= 60 s. Keys with fewer (the owner, who hasn't been guessing) may
     still try, so a few addresses on the network can't lock everyone out. Past GLOBAL_CEILING
-    failures there is no allowance: every key but a recently good one waits, so an attacker taking
-    address after address (or pushing keys out of the table) gets about GLOBAL_CEILING guesses a
-    window in all.
+    failures, a key with failures of its own always waits, and a key without any may try only
+    with a token from one shared bucket (one every BUCKET_EVERY seconds, at most BUCKET_SIZE
+    saved). An attacker taking address after address (or pushing keys out of the table) so gets
+    at most GLOBAL_CEILING + BUCKET_SIZE + GLOBAL_WINDOW / BUCKET_EVERY guesses a window, and the
+    owner on a clean address waits at most BUCKET_EVERY, unless the attacker takes that token
+    first. A key that logged in within GOOD_TTL is exempt from the global waits until it has
+    GOOD_MISSES failures, so a typo doesn't lose that.
     """
 
     FREE = 4
@@ -20898,6 +20902,9 @@ class LoginLimiter:
     GLOBAL_WAIT = 60.0
     GLOBAL_ALLOWANCE = 2
     GLOBAL_CEILING = 2 * GLOBAL_MAX
+    BUCKET_SIZE = 3
+    BUCKET_EVERY = 20.0
+    GOOD_MISSES = 3
     DECAY = 900.0
     GOOD_TTL = 3600.0
     MAX_KEYS = 10000
@@ -20907,15 +20914,26 @@ class LoginLimiter:
         self._lock = threading.Lock()
         self._state = {}  # key -> [failures, blocked_until, last_failure]
         self._recent = []  # (timestamp, key) of recent failures, all keys
-        self._good = {}  # key -> time of its last successful login
+        self._good = {}  # key -> [time of its last successful login, failures since]
+        self._bucket = [float(self.BUCKET_SIZE), now()]  # [tokens, when last counted]
 
     def _prune(self, now):
         self._recent = [(t, k) for t, k in self._recent if now - t < self.GLOBAL_WINDOW]
         for key in [k for k, e in self._state.items()
                     if now - max(e[1], e[2]) >= self.DECAY]:
             del self._state[key]
-        for key in [k for k, t in self._good.items() if now - t >= self.GOOD_TTL]:
+        for key in [k for k, g in self._good.items() if now - g[0] >= self.GOOD_TTL]:
             del self._good[key]
+
+    def _token(self, now):
+        """0 after taking a token from the shared bucket, else the seconds until the next one."""
+        tokens, then = self._bucket
+        tokens = min(float(self.BUCKET_SIZE), tokens + (now - then) / self.BUCKET_EVERY)
+        if tokens >= 1:
+            self._bucket = [tokens - 1, now]
+            return 0.0
+        self._bucket = [tokens, now]
+        return (1 - tokens) * self.BUCKET_EVERY
 
     def attempt(self, ip):
         """Return the wait in seconds (> 0, nothing changes), or 0 after counting a failure."""
@@ -20926,10 +20944,16 @@ class LoginLimiter:
             entry = self._state.get(key)
             wait = max(0.0, entry[1] - now) if entry else 0.0
             recent = len(self._recent)
-            if key not in self._good and (recent > self.GLOBAL_CEILING or (
-                    recent > self.GLOBAL_MAX and entry is not None
-                    and entry[0] >= self.GLOBAL_ALLOWANCE)):
-                return max(wait, self.GLOBAL_WAIT)
+            if key not in self._good:
+                if recent > self.GLOBAL_CEILING and entry is not None:
+                    return max(wait, self.GLOBAL_WAIT)
+                if recent > self.GLOBAL_MAX and entry is not None \
+                        and entry[0] >= self.GLOBAL_ALLOWANCE:
+                    return max(wait, self.GLOBAL_WAIT)
+                if recent > self.GLOBAL_CEILING:  # a clean key: the shared bucket
+                    token_wait = self._token(now)
+                    if token_wait > 0:
+                        return token_wait
             if wait > 0:
                 return wait
             if entry is None:
@@ -20937,7 +20961,11 @@ class LoginLimiter:
             entry[0] += 1
             entry[2] = now
             self._recent.append((now, key))
-            self._good.pop(key, None)
+            good = self._good.get(key)
+            if good is not None:
+                good[1] += 1
+                if good[1] >= self.GOOD_MISSES:
+                    del self._good[key]
             over = entry[0] - self.FREE
             if over > 0:
                 exponent = min(over - 1, 16)
@@ -20962,7 +20990,7 @@ class LoginLimiter:
             self._state.pop(key, None)
             self._recent = [(t, k) for t, k in self._recent if k != key]
             if key in self._good or len(self._good) < self.MAX_KEYS:
-                self._good[key] = self._now()
+                self._good[key] = [self._now(), 0]
 
     def count(self, ip):
         with self._lock:
