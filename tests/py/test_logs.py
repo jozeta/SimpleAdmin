@@ -992,6 +992,97 @@ class TooLargeEntryFilterTests(unittest.TestCase):
             self.assertEqual([(e["time"], e["time_unread"]) for e in cut], [(want, True)])
             self.assertEqual(len(page["entries"]), len(lines))
 
+    def test_a_page_skip_takes_the_real_entries_at_its_time_first(self):
+        # the readers put an entry with a borrowed time after the real ones at that time
+        cut = dict(entry(NOW - 4, "big"), cut=True, time_unread=True, unread=[])
+        q = query(since=NOW - 600, until=NOW - 4, limit=5, skip=1)
+        page = sa.log_page(iter([entry(NOW - 4, "seen"), cut, entry(NOW - 5, "new")]), q)
+        self.assertEqual([e["message"] for e in page["entries"]], ["big", "new"])
+        q = query(since=NOW - 600, until=NOW - 4, limit=1, skip=1)
+        page = sa.log_page(iter([entry(NOW - 4, "seen"), cut, entry(NOW - 5, "new")]), q)
+        self.assertEqual(page["next"], {"until": NOW - 4, "skip": 2})  # on past it, not stuck
+
+    def test_readers_put_a_borrowed_time_after_the_real_entry(self):
+        untimed = cut_line('{"PRIORITY":"3","MESSAGE":"' + "B" * 50, 2_000_000)
+        real = json.dumps({"__REALTIME_TIMESTAMP": str(int((NOW - 7) * 1e6)), "PRIORITY": "3",
+                           "MESSAGE": "m"})
+        logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: [untimed, real]),
+                       has_journald=True)
+        got = list(logs._journald_entries(query(since=NOW - 600, until=NOW),
+                                          time.monotonic() + 5, None))
+        self.assertEqual([bool(e.get("cut")) for e in got], [False, True])
+
+    def test_sparse_logs_page_without_losing_a_cut_entry(self):
+        import random
+        for seed in range(40):
+            rnd = random.Random(seed)
+            times = sorted(rnd.sample(range(int(NOW) - 300, int(NOW) + 1), rnd.randint(1, 12)))
+            cut_after = rnd.choice([None] + times)  # None: before every entry
+            limit = rnd.randint(1, 4)
+
+            def lines(argv, times=times, cut_after=cut_after):
+                start = int(argv[argv.index("--start") + 1][1:])
+                end = int(argv[argv.index("--end") + 1][1:])
+                # None: written just before the oldest entry, in the same second
+                if cut_after is None and start <= times[0] <= end:
+                    yield cut_line('{"eventMessage":"' + "z" * 50, 3_000_000)
+                for t in times:
+                    if start <= t <= end:
+                        stamp = time.strftime("%Y-%m-%d %H:%M:%S.000000%z", time.localtime(t))
+                        yield json.dumps(dict(UNIFIED, timestamp=stamp, eventMessage=f"t{t}"))
+                        if t == cut_after:
+                            yield cut_line('{"eventMessage":"' + "z" * 50, 3_000_000)
+            logs = sa.Logs(platform="darwin", elevated=True, lines=FakeLines(lines),
+                           has_journald=False)
+            seen, cuts, q = set(), 0, {"since": NOW - 300, "until": NOW, "limit": limit}
+            for _ in range(200):
+                page = logs.search(query(**q))
+                for e in page["entries"]:
+                    self.assertTrue(NOW - 300 <= e["time"] <= NOW)
+                    if e.get("cut"):
+                        cuts += 1
+                    else:
+                        seen.add(e["time"])
+                if not page["next"]:
+                    break
+                q.update(until=page["next"]["until"], skip=page["next"]["skip"])
+            self.assertGreaterEqual(cuts, 1, (seed, times, cut_after, limit))
+            self.assertEqual(seen, {float(t) for t in times}, seed)
+
+    def test_held_entries_come_out_at_time_up_and_at_most_so_many_wait(self):
+        untimed = cut_line('{"PRIORITY":"3","MESSAGE":"' + "B" * 50, 2_000_000)
+
+        def lines(argv):
+            yield untimed
+            yield untimed
+            raise sa.LogsTimeUp()
+        logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lines),
+                       has_journald=True)
+        q = query(since=NOW - 600, until=NOW)
+        got = []
+        gen = logs._journald_entries(q, time.monotonic() + 5, None)
+        with self.assertRaises(sa.LogsTimeUp):
+            for e in gen:
+                got.append(e)
+        self.assertEqual([(e["time"], e["time_unread"]) for e in got], [(NOW, True)] * 2)
+        many = [untimed] * 60 + [json.dumps({"__REALTIME_TIMESTAMP": str(int((NOW - 3) * 1e6)),
+                                             "PRIORITY": "3", "MESSAGE": "m"})]
+        logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: many),
+                       has_journald=True)
+        times = [e["time"] for e in logs._journald_entries(q, time.monotonic() + 5, None)]
+        self.assertEqual(times.count(NOW), sa._CUT_HOLD_MAX)  # flushed when the cap was reached
+        self.assertEqual(times.count(NOW - 3), 61 - sa._CUT_HOLD_MAX)
+
+    def test_a_borrowed_time_stays_in_the_range(self):
+        lines = [json.dumps({"__REALTIME_TIMESTAMP": str(int((NOW + 50) * 1e6)),
+                             "PRIORITY": "3", "MESSAGE": "late"}),
+                 cut_line('{"PRIORITY":"3","MESSAGE":"' + "B" * 50, 2_000_000)]
+        logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: lines),
+                       has_journald=True)
+        q = query(since=NOW - 600, until=NOW)
+        cut = [e for e in logs._journald_entries(q, time.monotonic() + 5, None) if e.get("cut")]
+        self.assertEqual(cut[0]["time"], NOW)
+
     def test_reading_a_cut_line_is_linear(self):
         line = cut_line('{"MESSAGE":"' + "\\u00e9" * 170_000, 9_000_000)  # about 1 MB
         began = time.monotonic()

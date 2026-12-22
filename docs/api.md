@@ -783,7 +783,9 @@ fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
   and `unread`, the names among `pid`, `user`, `source` and `unit` that weren't. A level that isn't
   one usable value is the most severe one asked for. A time that can't be read is the time of the
   entry before it in the tool's output (for the first, the one after it; with neither, the range's
-  or `log show` window's end), with `time_unread: true`, so it stays the same on every page. Filters can't hide one: it passes the
+  or `log show` window's end), kept within the range, with `time_unread: true`. It comes after the
+  real entries at that time, so a page's `skip` takes those first; it may show again on the next
+  page, but is never skipped unseen. Filters can't hide one: it passes the
   search text, and a PID, user or name filter on a field in `unread`.
   `notes` says how many there were.
 - Not running as administrator / root: `elevated` is `false` and `notes` says some entries are

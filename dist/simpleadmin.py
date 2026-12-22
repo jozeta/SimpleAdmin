@@ -29893,6 +29893,8 @@ def log_page(entries, q, regex_entry_s=LOG_REGEX_ENTRY_S, deadline=None):
             helper = RegexHelper(q["pattern"], regex_entry_s)
         matches = _matches(entries, q, helper, deadline)
         for e in matches:
+            # entries with a borrowed time come after the real ones at that time (the readers
+            # see to it), so a skip takes the real ones, shown last page, first
             if skip and e["time"] == q["until"]:
                 skip -= 1
                 continue
@@ -30450,12 +30452,26 @@ def open_log_file(root, rel):
     return os.fdopen(file_fd, "rb")
 
 
+def _in_range(t, q):
+    return min(max(t, q["since"]), q["until"])
+
+
+def _borrow_time(waiting, t, q):
+    """Empties `waiting` (untimed cut entries), each given the time t within q's range."""
+    held = list(waiting)
+    waiting.clear()
+    for e in held:
+        e["time"] = _in_range(t, q)
+        yield e
+
+
 class LogCutLine(str):
     """The start of a line longer than run_lines keeps; size is its whole length in bytes."""
     size = 0
 
 
 _CUT_FIRST_PART = 2000  # characters of a too-large entry's message shown
+_CUT_HOLD_MAX = 50  # untimed cut entries held for the next entry's time at most
 LOG_CUT_NOTE = ("%d %s too large to show whole: shown with the start of the message, and "
                 "what else could be read.")
 _JSON_DECODER = json.JSONDecoder()
@@ -30969,12 +30985,14 @@ class Logs:
                         cut["n"] += 1
                     if not e["time"]:
                         # its time was past the cut: the time of the entry before it (or, for
-                        # the first, after it), the same on every page
+                        # the first, after it), within the range
                         e["time_unread"] = True
                         if prev is None:
                             waiting.append(e)
+                            if len(waiting) >= _CUT_HOLD_MAX:
+                                yield from _borrow_time(waiting, q["until"], q)
                             continue
-                        e["time"] = prev
+                        e["time"] = _in_range(prev, q)
                     yield e
                     continue
                 try:
@@ -30984,16 +31002,12 @@ class Logs:
                 if isinstance(obj, dict):
                     e = journald_entry(obj, self._users)
                     prev = e["time"]
-                    for w in waiting:
-                        w["time"] = prev
-                        yield w
-                    waiting = []
                     reached = min(reached, e["time"])
-                    yield e
-            for w in waiting:  # nothing with a time came: the range's end
-                w["time"] = q["until"]
-                yield w
+                    yield e  # first: the held ones come after the real entry at their time
+                    yield from _borrow_time(waiting, prev, q)
+            yield from _borrow_time(waiting, q["until"], q)  # nothing with a time came
         except LogsTimeUp:
+            yield from _borrow_time(waiting, q["until"], q)
             raise LogsTimeUp(reached=reached) from None
         finally:
             close = getattr(lines, "close", None)
@@ -31029,8 +31043,10 @@ class Logs:
                         e["time_unread"] = True
                         if prev is None:
                             waiting.append(e)
+                            if len(waiting) >= _CUT_HOLD_MAX:
+                                found.extend(_borrow_time(waiting, min(end, q["until"]), q))
                         else:
-                            e["time"] = prev
+                            e["time"] = _in_range(prev, q)
                             found.append(e)
                         continue
                     if upper is not None and e["time"] >= upper:
@@ -31049,17 +31065,14 @@ class Logs:
                     continue
                 e = unified_entry(obj, self._users)
                 prev = e["time"]
-                for w in waiting:  # untimed: never taken for a repeat of the last window's
-                    w["time"] = prev
-                    found.append(w)
-                waiting = []
+                # untimed: never taken for a repeat of the last window's
+                found.extend(_borrow_time(waiting, prev, q))
                 if upper is not None and e["time"] >= upper:
                     continue
                 found.append(e)
-            for w in waiting:
-                w["time"] = min(end, q["until"])
-                found.append(w)
-            found.sort(key=lambda e: e["time"], reverse=True)  # stable: same-time order kept
+            found.extend(_borrow_time(waiting, min(end, q["until"]), q))
+            # newest first, real entries before borrowed times at the same time; stable
+            found.sort(key=lambda e: (e["time"], not e.get("time_unread")), reverse=True)
             yield from found
             if self._clock() > deadline or (stop is not None and stop.is_set()):
                 raise LogsTimeUp(reached=start)
