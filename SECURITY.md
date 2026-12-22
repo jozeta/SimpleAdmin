@@ -98,10 +98,12 @@ The design limits who can reach the login, protects the session, and keeps each 
    `-`), as one job at a time, with no input and in its own session, so it keeps going if the page
    or SimpleAdmin goes away (stopping `apt` halfway can break the system). Homebrew is never run
    as root, nor when another account or group (bar root, administrators and, on Linux, the
-   user's private group, accepted only as the local `/etc/passwd` and `/etc/group` show it:
-   the user's primary group there, exactly one `/etc/group` line with that number, named after
-   them, no other member, nobody else's primary group; directory (LDAP, sssd) accounts get the
-   strict rule) could change the program,
+   user's private group, accepted only when accounts are local: `/etc/nsswitch.conf` names
+   only `files` and/or `systemd` for passwd and group, every line of `/etc/passwd` and
+   `/etc/group` can be read (no NIS `+`/`-` lines), the group is the user's primary group there
+   with exactly one `/etc/group` line, named after them, no other member, nobody else's primary
+   group, and the system's own lookup agrees; directory (LDAP, sssd, NIS) accounts, a missing
+   file or any error get the strict rule) could change the program,
    any folder or link on the way to it, or the Homebrew code and settings it reads
    (`Library/Homebrew/brew.sh` and its folders, `Library/Taps`, `etc/homebrew/brew.env`): that
    would run their code. Links are followed one at a time and each is

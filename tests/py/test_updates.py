@@ -4,6 +4,7 @@ import os
 import subprocess
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.helpers import load_built_python
 
@@ -331,14 +332,23 @@ class BrewTrustTests(unittest.TestCase):
                   "hal:x:1008:1007::/home/hal:/bin/bash\n")
         group = ("root:x:0:\nalice:x:1001:\nbob:x:1002:bob,alice\nusers:x:100:\n"
                  "devs:x:1005:\nfrank:x:1006:\nfrank2:x:1006:\ngina:x:1007:\n")
-        files = {"/etc/passwd": passwd, "/etc/group": group}
+        nss = "# local only\npasswd: files systemd\ngroup:  files [SUCCESS=merge] systemd\n"
+        files = {"/etc/passwd": passwd, "/etc/group": group, "/etc/nsswitch.conf": nss}
 
-        def own(uid, platform="linux", files=files):
+        def nss_group(gid):  # what the system's lookup says: here the same as the file
+            for line in files["/etc/group"].split("\n"):
+                f = line.split(":")
+                if len(f) >= 3 and f[2] == str(gid):
+                    return mock.Mock(gr_name=f[0], gr_mem=[m for m in (f[3:] or [""])[0]
+                                                           .split(",") if m])
+            raise KeyError(gid)
+
+        def own(uid, platform="linux", files=files, getgrgid=nss_group):
             def read(path):
                 if path not in files:
                     raise FileNotFoundError(path)
                 return files[path]
-            return sa.brew_own_gids(uid, read=read, platform=platform)
+            return sa.brew_own_gids(uid, read=read, platform=platform, getgrgid=getgrgid)
         self.assertEqual(own(1001), {1001})  # alice's own group, in the local files
         self.assertEqual(own(1001, "darwin"), set())  # macOS: only the admin-group rule
         self.assertEqual(own(1002), set())   # alice is a member too
@@ -350,10 +360,52 @@ class BrewTrustTests(unittest.TestCase):
         # alice's group not in /etc/group (from a directory): no
         self.assertEqual(own(1001, files={"/etc/passwd": passwd,
                                           "/etc/group": "root:x:0:\n"}), set())
-        self.assertEqual(own(1001, files={"/etc/passwd": passwd}), set())  # no /etc/group
+        self.assertEqual(own(1001, files={"/etc/passwd": passwd,
+                                          "/etc/nsswitch.conf": nss}), set())  # no /etc/group
         # lines end at \n only: U+2028 inside a field doesn't make a second line
-        self.assertEqual(own(1001, files={"/etc/passwd": passwd, "/etc/group": (
-            "alice:x:1001:\nx:\u2028alice:x:1001:\n")}), {1001})
+        split = "alice:x:1001:\nbob:x:1009:a\u2028alice:x:1001:\n"
+        self.assertEqual(own(1001, files={"/etc/passwd": passwd, "/etc/nsswitch.conf": nss,
+                                          "/etc/group": split},
+                             getgrgid=lambda g: mock.Mock(gr_name="alice", gr_mem=[])), {1001})
+
+    def test_the_private_group_rule_needs_local_accounts_only(self):
+        passwd = "alice:x:1001:1001::/home/alice:/bin/bash\n"
+        group = "alice:x:1001\n"  # no members field: no members
+
+        def own(nss=None, passwd=passwd, group=group,
+                nss_group=lambda g: mock.Mock(gr_name="alice", gr_mem=[])):
+            files = {"/etc/passwd": passwd, "/etc/group": group}
+            if nss is not None:
+                files["/etc/nsswitch.conf"] = nss
+
+            def read(path):
+                if path not in files:
+                    raise FileNotFoundError(path)
+                return files[path]
+            return sa.brew_own_gids(1001, read=read, platform="linux", getgrgid=nss_group)
+        local = "passwd: files\ngroup: files systemd\n"
+        self.assertEqual(own(local), {1001})
+        self.assertEqual(own("passwd: files [NOTFOUND=return] systemd\ngroup: files\n"),
+                         {1001})
+        for nss in (None, "passwd: files sss\ngroup: files sss\n",
+                    "passwd: files\ngroup: files ldap\n", "passwd: compat\ngroup: compat\n",
+                    "passwd: files\n", "passwd: files nis\ngroup: files\n"):
+            self.assertEqual(own(nss), set(), nss)
+        # fail closed on a line that can't be read, or a NIS +/- line
+        self.assertEqual(own(local, passwd=passwd + "bad:x:5\n"), set())
+        self.assertEqual(own(local, group=group + "bad:x\n"), set())
+        self.assertEqual(own(local, passwd=passwd + "+@netgroup::::::\n"), set())
+        self.assertEqual(own(local, group=group + "-staff\n"), set())
+        self.assertEqual(own(local, passwd="# comment\n\n" + passwd), {1001})
+        # the system's own lookup must agree: same name, no other members
+        self.assertEqual(own(local, nss_group=lambda g: mock.Mock(gr_name="staff", gr_mem=[])),
+                         set())
+        self.assertEqual(own(local, nss_group=lambda g: mock.Mock(gr_name="alice",
+                                                                  gr_mem=["bob"])), set())
+
+        def missing(g):
+            raise KeyError(g)
+        self.assertEqual(own(local, nss_group=missing), set())
 
     def test_admin_groups(self):
         gids = sa.brew_admin_gids()

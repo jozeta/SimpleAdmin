@@ -27244,40 +27244,64 @@ def _read_text(path):
 
 
 def _colon_rows(text, fields):
-    """The rows of an /etc/passwd or /etc/group text with at least `fields` fields; lines end
-    at \n only (str.splitlines would also break at U+2028 inside a field)."""
+    """The rows of an /etc/passwd or /etc/group text, lines ended at \n only (str.splitlines
+    would also break at U+2028 inside a field). Blank and # lines are skipped; a line with
+    fewer than `fields` fields, or a NIS +/- line, is a ValueError: fail closed."""
     rows = []
     for line in text.split("\n"):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
         f = line.split(":")
-        if len(f) >= fields and f[0] and not f[0].startswith(("#", "+", "-")):
-            rows.append(f)
+        if len(f) < fields or not f[0] or f[0].startswith(("+", "-")):
+            raise ValueError("unreadable line")
+        rows.append(f)
     return rows
 
 
-def brew_own_gids(uid, read=_read_text, platform=None):
-    """{uid's primary group} when the local /etc/passwd and /etc/group themselves (never a
-    directory service) show it as the user's private group, as Linuxbrew's installer gives its
-    folders (ug=rwx): the user's line in /etc/passwd has that group number; /etc/group has
-    exactly one line with it, named after the user, with no other member; and no other line in
-    /etc/passwd has it as primary group. Otherwise (a directory account, a missing file, any
-    error) and on macOS, empty."""
+def _nss_local_only(text):
+    """True when nsswitch.conf's passwd and group lines name only files and/or systemd
+    (actions in [...] aside): accounts can't come from a directory (sss, ldap, nis, compat)."""
+    found = {}
+    for line in text.split("\n"):
+        line = line.split("#", 1)[0]
+        key, sep, rest = line.partition(":")
+        if sep and key.strip() in ("passwd", "group"):
+            found[key.strip()] = re.sub(r"\[[^\]]*\]", " ", rest).split()
+    return set(found) == {"passwd", "group"} and all(
+        names and set(names) <= {"files", "systemd"} for names in found.values())
+
+
+def brew_own_gids(uid, read=_read_text, platform=None, getgrgid=grp.getgrgid):
+    """{uid's primary group} when it is the user's private group, as Linuxbrew's installer
+    gives its folders (ug=rwx), and accounts are local only: /etc/nsswitch.conf names only
+    files and/or systemd for passwd and group; every line of /etc/passwd and /etc/group can be
+    read (no NIS +/- lines); the user has one line in /etc/passwd, which names the group;
+    /etc/group has exactly one line with that number, named after the user, with no other
+    member; no other /etc/passwd line has it as primary group; and the system's own lookup
+    gives that group the same name and no other member. Otherwise (a directory account, a
+    missing file, any error) and on macOS, empty."""
     if (platform or sys.platform) == "darwin":
         return set()
     try:
-        users = _colon_rows(read("/etc/passwd"), 7)
-        groups = _colon_rows(read("/etc/group"), 4)
+        if not _nss_local_only(read("/etc/nsswitch.conf")):
+            return set()
+        users = _colon_rows(read("/etc/passwd"), 4)
+        groups = _colon_rows(read("/etc/group"), 3)
         mine = [u for u in users if int(u[2]) == uid]
         if len(mine) != 1:
             return set()
         name, gid = mine[0][0], int(mine[0][3])
-        lines = [g for g in groups if g[2].strip().isdigit() and int(g[2]) == gid]
-        if len(lines) != 1 or lines[0][0] != name \
-                or {m for m in lines[0][3].split(",") if m} - {name}:
+        lines = [g for g in groups if int(g[2]) == gid]
+        members = {m for m in (lines[0][3] if len(lines) == 1 and len(lines[0]) > 3 else "")
+                   .split(",") if m}
+        if len(lines) != 1 or lines[0][0] != name or members - {name}:
             return set()
-        if any(u is not mine[0] and u[3].strip().isdigit() and int(u[3]) == gid
-               for u in users):
+        if any(u is not mine[0] and int(u[3]) == gid for u in users):
             return set()
-    except (OSError, ValueError):
+        group = getgrgid(gid)
+        if group.gr_name != name or set(group.gr_mem) - {name}:
+            return set()
+    except (KeyError, OSError, ValueError):
         return set()
     return {gid}
 
