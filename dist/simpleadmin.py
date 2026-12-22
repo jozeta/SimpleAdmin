@@ -30313,15 +30313,21 @@ def open_log_file(root, rel):
     return os.fdopen(file_fd, "rb")
 
 
-def run_lines(argv, deadline, stop=None):
+def run_lines(argv, deadline, stop=None, line_max=_STREAM_LINE_MAX):
     """The lines a tool prints, read as they come; LogsTimeUp at the deadline, or within about a
     second of the `stop` event being set (even while the tool prints nothing). Closing the
     generator (enough found) ends the tool. A tool that prints nothing and fails is a LogsError
-    (502) with what it said, not an empty log."""
+    (502) with what it said, not an empty log. At most line_max bytes of a line are kept (a local
+    user can write a journald entry of hundreds of MB): the rest is skipped and the line ends in
+    " [cut]", which a JSON reader then skips, so the lines after it still come."""
     errors = tempfile.TemporaryFile()
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=errors, env=_TOOL_ENV, close_fds=True)
-    buf = b""
+    buf = bytearray()
+    cut = False
+
+    def line():
+        return buf.decode("utf-8", "replace") + (" [cut]" if cut else "")
     printed = False
     try:
         fd = proc.stdout.fileno()
@@ -30335,13 +30341,21 @@ def run_lines(argv, deadline, stop=None):
             chunk = os.read(fd, 65536)
             if not chunk:
                 break
-            buf += chunk
             printed = True
-            *lines, buf = buf.split(b"\n")
-            for line in lines:
-                yield line.decode("utf-8", "replace")
-        if buf:
-            yield buf.decode("utf-8", "replace")
+            start = 0
+            while True:  # newlines are looked for in the new chunk only
+                nl = chunk.find(b"\n", start)
+                piece = chunk[start:] if nl < 0 else chunk[start:nl]
+                room = line_max - len(buf)
+                if len(piece) > room:
+                    piece, cut = piece[:room], True
+                buf += piece
+                if nl < 0:
+                    break
+                yield line()
+                buf, cut, start = bytearray(), False, nl + 1
+        if buf or cut:
+            yield line()
         if proc.wait() != 0 and not printed:
             errors.seek(0)
             said = " ".join(errors.read(400).decode("utf-8", "replace").split())

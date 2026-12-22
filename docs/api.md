@@ -776,6 +776,8 @@ fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
   further one, or one still waiting after 30 s, gets `503 busy`.
 - Each `message` and field is cut at 16 KB and 2000 characters (ending ` [cut]`); `fields` holds up
   to 40 more name/value pairs (journald fields, or macOS subsystem, category, paths, IDs).
+  An entry the log tool writes as more than 1 MB (journald, `log show`) is skipped: only its first
+  1 MB is read, so the entries after it still come.
 - Not running as administrator / root: `elevated` is `false` and `notes` says some entries are
   hidden (journald shows only the account's own) or shown as `<private>` (macOS).
 - `400 bad_request` for a malformed value, with why (for a regular expression, Python's reason);

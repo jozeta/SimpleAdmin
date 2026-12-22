@@ -544,6 +544,24 @@ class ReviewFixTests(unittest.TestCase):
         self.assertIn("Bad predicate", cm.exception.message)
         self.assertEqual(list(sa.run_lines(["/bin/echo", "hi"], time.monotonic() + 5)), ["hi"])
 
+    def test_a_huge_line_is_cut_and_the_lines_after_it_still_come(self):
+        # a local user's journald entry can be hundreds of MB: at most a cap of it is kept
+        script = ("printf 'first\\n'; head -c 3000000 /dev/zero | tr '\\0' x; "
+                  "printf '\\nafter\\n'; head -c 2000 /dev/zero | tr '\\0' y")
+        lines = list(sa.run_lines(["/bin/sh", "-c", script], time.monotonic() + 20,
+                                  line_max=100_000))
+        self.assertEqual(lines[0], "first")
+        self.assertEqual(lines[1], "x" * 100_000 + " [cut]")
+        self.assertEqual(lines[2], "after")
+        self.assertEqual(lines[3], "y" * 2000)
+        self.assertEqual(len(lines), 4)
+        self.assertEqual(sa._STREAM_LINE_MAX, 1024 * 1024)  # the default, as when following
+
+    def test_a_line_of_exactly_the_cap_is_whole(self):
+        lines = list(sa.run_lines(["/bin/sh", "-c", "printf 'abcde\\nab\\n'"],
+                                  time.monotonic() + 5, line_max=5))
+        self.assertEqual(lines, ["abcde", "ab"])
+
     def test_closing_early_is_not_a_failure(self):
         lines = sa.run_lines(["/bin/sh", "-c", "yes"], time.monotonic() + 5)
         self.assertEqual(next(lines), "y")

@@ -4,6 +4,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+- Fixed (security): a system-log search reads at most 1 MB of one journald or `log show` entry and skips a longer one, so a local user's huge log entry no longer ties up a CPU core and hundreds of MB, nor stops Logs from paging to older entries.
 - Fixed (security): Processes reads at most 4 KB of each program's command line for the list (256 KB in its details) and ends a longer one with " …", so a local user's process with a huge command line can no longer run SimpleAdmin out of memory.
 - Fixed (security): a local user could hide their account from Users, and make lock, delete and password reset on it fail, by putting a Unicode line separator (U+2028) in their full name with `chfn`. Account lists now end a row only at a line break (a carriage return no longer counts as one either), and SimpleAdmin refuses such characters in a full name.
 
