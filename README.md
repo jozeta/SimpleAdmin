@@ -7,13 +7,13 @@ local network, and stop it when you're done. It needs no installation, packages 
 - **macOS and Linux:** `simpleadmin.py` (Python 3.9 or newer, standard library only)
 - **Windows:** `simpleadmin.ps1` (the built-in Windows PowerShell 5.1)
 
-**Version:** 0.2.0 · **Status:** early development. The macOS/Linux server, the live dashboard and
-users and groups work; the Windows server is next. Sections not built yet are described as they
+**Version:** 0.7.0 · **Status:** early development. Every section works on the macOS/Linux
+server; the Windows server is next. Sections not built for Windows yet are described as they
 will be in version 1.0. The [milestones](#roadmap) show what exists so far.
 
 ## What's new
 
-### Unreleased
+### 0.7.0
 
 - **Terminal preferences and saved commands** (macOS and Linux): font size and cursor style per
   browser, and a **Commands** menu of saved commands that are pasted into the shell, never run.
