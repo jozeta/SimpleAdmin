@@ -97,7 +97,7 @@ namespace SimpleAdmin
     static class PrivateFile
     {
         const uint AppendData = 0x4, ReadAttributes = 0x80, Delete = 0x10000, ReadControl = 0x20000, Synchronize = 0x100000;
-        const uint ShareAll = 0x7, OpenExisting = 3, OpenAlways = 4, AlreadyExists = 183;
+        const uint ShareReadWrite = 0x3, ShareAll = 0x7, OpenExisting = 3, OpenAlways = 4, AlreadyExists = 183;
         // Open a link itself, not its target; a pipe's owner can't act as this account.
         const uint OpenReparsePoint = 0x200000, AnonymousPipes = 0x100000, BackupSemantics = 0x2000000;
         const uint TypeDisk = 1, AttributeDirectory = 0x10, AttributeReparsePoint = 0x400;
@@ -171,8 +171,8 @@ namespace SimpleAdmin
                 SecurityAttributes security = new SecurityAttributes();
                 security.Length = Marshal.SizeOf(typeof(SecurityAttributes));
                 security.Descriptor = mine;  // a new file is private from the start
-                // Delete sharing lets Remove below take the file back out; renaming it doesn't move the
-                // lines elsewhere, and only this account may delete it.
+                // Opened with delete sharing only to check it (Remove below can take a file made in the
+                // wrong place back out); the handle kept for the run doesn't share deleting.
                 handle = CreateFileW(full, AppendData | ReadAttributes | ReadControl | Synchronize,
                     ShareAll, ref security, OpenAlways, OpenReparsePoint | AnonymousPipes, IntPtr.Zero);
                 bool created = Marshal.GetLastWin32Error() != AlreadyExists;
@@ -196,12 +196,15 @@ namespace SimpleAdmin
                     if (created) Remove(handle);
                     throw;
                 }
+                SafeFileHandle kept = ReOpenFile(handle, AppendData | ReadAttributes | ReadControl | Synchronize, ShareReadWrite, 0);
+                Check(!kept.IsInvalid);
                 keep = true;
-                return handle;
+                handle.Dispose();
+                return kept;
             }
             finally
             {
-                if (!keep && handle != null) handle.Dispose();
+                if (!keep && handle != null && !handle.IsClosed) handle.Dispose();
                 LocalFree(mine);
             }
         }
