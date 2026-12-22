@@ -20,6 +20,13 @@ const join = (folder, name) => (folder ? `${folder}/${name}` : name);
 
 // 24-hour clock whatever the locale.
 const whenFmt = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+// A server time (Unix seconds) as text: none when it isn't a number, `unknown` when it lies
+// outside what a browser date can hold (format() would throw, and the list would never draw).
+function formatTime(t, unknown) {
+  if (typeof t !== "number") return null;
+  const d = new Date(t * 1000);
+  return Number.isFinite(d.getTime()) ? whenFmt.format(d) : unknown;
+}
 const TYPE_ICON = { dir: "folder", file: "file", link: "link", other: "file" };
 // A file's icon from its extension (lower case); anything else gets the plain file icon.
 const KIND_EXTS = {
@@ -290,8 +297,13 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     );
   }
 
+  // A link the server could resolve inside the root: where it points, for the row's text.
+  const linkInside = (e) => (e.link === true && typeof e.link_to === "string" ? e.link_to : null);
+
   function meta(e) {
-    const when = typeof e.mtime === "number" ? whenFmt.format(new Date(e.mtime * 1000)) : "";
+    const when = formatTime(e.mtime, "time unknown") || "";
+    const to = linkInside(e);
+    if (to !== null) return `Link to ${underRoot(to)} · ${when}`;
     if (e.type === "file") return `${bytes(e.size)} · ${when}`;
     return `${TYPE_WORD[e.type] || "Item"} · ${when}`;
   }
@@ -299,7 +311,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
   function row(e) {
     const name = String(e.name);
     const main = h("button", { class: "sa-file-name", attrs: { type: "button" } }, [
-      icon(e.type === "file" ? fileIcon(name) : TYPE_ICON[e.type] || "file", `sa-file-i sa-file-${e.type}`),
+      icon(e.link === true ? "link" : e.type === "file" ? fileIcon(name) : TYPE_ICON[e.type] || "file", `sa-file-i sa-file-${e.type}`),
       h("span", { class: "sa-file-text" }, [
         h("span", { class: "sa-file-label", text: name }),
         h("span", { class: "sa-file-meta lg-muted lg-small", text: meta(e) }),
@@ -321,6 +333,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     const li = h("li", { class: `sa-file${pick.checked ? " sa-file-selected" : ""}`, attrs: { "data-name": name, "data-type": e.type } }, [pickWrap, main]);
     main.addEventListener("click", () => {
       if (e.type === "dir") load(join(path, name));
+      else if (fileLink(e)) revealFile(linkInside(e));
       else if (e.type === "file" && editable(e)) edit(e, main);
       // Nothing to open directly: offer what can be done. After this click, or the menu's own
       // "click outside" handling would close it straight away.
@@ -337,7 +350,10 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     return data.entries.find((en) => String(en.name) === rowEl.dataset.name) || null;
   }
 
-  const editable = (e) => editor && e.type === "file" && e.size <= MAX_TEXT_BYTES;
+  // A link to a file is never edited or saved through (it could point at a system file): it
+  // offers to show the file it points to, which is then opened in its own folder.
+  const fileLink = (e) => e.type === "file" && linkInside(e) !== null;
+  const editable = (e) => editor && e.type === "file" && !fileLink(e) && e.size <= MAX_TEXT_BYTES;
 
 
   const lockedOr = (run) => (isReadOnly() ? toast(READ_ONLY_TEXT, { type: "info" }) : run());
@@ -405,6 +421,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     }[kind];
     const from = path;
     const failures = [];
+    let linkedOut = 0;
     // Where the first of them is in the list: after the batch the focus goes to the row there now
     // (the next one after those deleted or moved away, or the first one copied).
     const rowNames = [...listHost.querySelectorAll(".sa-files:not(.sa-results) .sa-file")].map((li) => li.dataset.name);
@@ -433,7 +450,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
             name = copyName(String(e.name), e.type === "dir", names.taken, names.folds);
             names.taken.add(names.folds ? fold(name) : name);
           }
-          await filesApi.copy(at, dest, name);
+          linkedOut += leftOut(await filesApi.copy(at, dest, name));
         }
       } catch (err) {
         failures.push([String(e.name), describe(err)]);
@@ -452,7 +469,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     renderSelection();
     const done = items.length - failures.length;
     if (!failures.length) {
-      toast(`${plural(done, "item", "items")} ${words[1]}`, { type: "ok" });
+      toast(`${plural(done, "item", "items")} ${words[1]}`, linkedOut ? { type: "info", description: leftOutNote(linkedOut) } : { type: "ok" });
       // Once the confirmation has finished closing (the page is inert until then), the focus,
       // if it was left on the hidden selection bar or nowhere, goes to the row where they were.
       whenNoDialog(() => {
@@ -614,10 +631,12 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     const full = String(r.path);
     const name = full.slice(full.lastIndexOf("/") + 1);
     const kind = String(r.kind);
-    const when = typeof r.mtime === "number" ? whenFmt.format(new Date(r.mtime * 1000)) : "";
-    const metaText = [underRoot(parentOf(full)), kind === "file" ? bytes(r.size) : TYPE_WORD[kind] || "Item", when].filter(Boolean).join(" · ");
+    const when = formatTime(r.mtime, "time unknown");
+    const to = linkInside(r);
+    const what = to !== null ? `Link to ${underRoot(to)}` : kind === "file" ? bytes(r.size) : TYPE_WORD[kind] || "Item";
+    const metaText = [underRoot(parentOf(full)), what, when].filter(Boolean).join(" · ");
     const main = h("button", { class: "sa-file-name", attrs: { type: "button" } }, [
-      icon(kind === "file" ? fileIcon(name) : TYPE_ICON[kind] || "file", `sa-file-i sa-file-${kind}`),
+      icon(r.link === true ? "link" : kind === "file" ? fileIcon(name) : TYPE_ICON[kind] || "file", `sa-file-i sa-file-${kind}`),
       h("span", { class: "sa-file-text" }, [
         h("span", { class: "sa-file-label", text: name }),
         h("span", { class: "sa-file-meta lg-muted lg-small", text: metaText }),
@@ -634,7 +653,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     if (r.kind === "dir") {
       stopSearch(true);
       load(full);
-    } else if (editor && r.kind === "file" && r.size <= MAX_TEXT_BYTES) {
+    } else if (editor && r.kind === "file" && r.link !== true && r.size <= MAX_TEXT_BYTES) {
       editors.add(openEditor({ path: full, name: full.slice(full.lastIndexOf("/") + 1), trigger, onSaved: () => {} }));
     } else {
       showInFolder(full);
@@ -733,6 +752,9 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
 
   // Returns the error text to show in the field, or "" when done.
   const HIDDEN_NOTE = "It's hidden. Tick Show hidden files to see it.";
+  // How many files a copy left out because they have other names (hard links; running as root).
+  const leftOut = (result) => Number(result && result.hard_links) || 0;
+  const leftOutNote = (n) => `${plural(n, "file was", "files were")} left out: ${n === 1 ? "it has" : "they have"} other names (hard links), so ${n === 1 ? "it" : "each"} may be a system file linked in. Copy those in the terminal if you are sure.`;
   const hiddenNote = (name) => (!showHidden && isHidden(name) ? { description: HIDDEN_NOTE } : {});
 
   async function changed(run, okTitle, name, onDone) {
@@ -859,6 +881,10 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
         ...(held ? [{ label: "Paste into", icon: "paste", run: () => paste(at) }] : []), "sep",
         rename_, moveTo, copyTo, "sep", props, "sep", del];
     }
+    if (fileLink(e)) {
+      return [{ label: "Show the file it points to", icon: "external", run: () => revealFile(linkInside(e)) }, "sep",
+        hold("cut"), hold("copy"), "sep", rename_, moveTo, copyTo, "sep", props, "sep", del];
+    }
     if (e.type === "file") {
       return [{ label: "Open", icon: "external", run: () => (editable(e) ? edit(e, trigger) : download(e)) },
         ...(editable(e) ? [{ label: "Edit", icon: "edit", run: () => edit(e, trigger) }] : []),
@@ -951,6 +977,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
       return;
     }
     let name = null;
+    let linkedOut = 0;
     try {
       const { taken, folds } = await namesIn(into);
       if (taken.has(folds ? fold(it.name) : it.name)) {
@@ -960,7 +987,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
         name = copyName(it.name, it.type === "dir", taken, folds);
       }
       if (cut) await filesApi.move(it.path, into, name);
-      else await filesApi.copy(it.path, into, name);
+      else linkedOut = leftOut(await filesApi.copy(it.path, into, name));
     } catch (err) {
       toast(cut ? `Couldn't move ${it.name}` : `Couldn't copy ${it.name}`, { type: "bad", description: describe(err) });
       return;
@@ -970,7 +997,8 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
       renderPaste();
     }
     const done = name || it.name;
-    toast(cut ? `Moved ${done}` : `Copied ${done}`, { type: "ok", ...hiddenNote(done) });
+    if (linkedOut) toast(`Copied ${done}`, { type: "info", description: leftOutNote(linkedOut) });
+    else toast(cut ? `Moved ${done}` : `Copied ${done}`, { type: "ok", ...hiddenNote(done) });
     await load(path, { quiet: true });
   }
 
@@ -1063,6 +1091,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
         runBatch(mode, list, cur, trigger);
         return;
       }
+      let linkedOut = 0;
       ok.disabled = true;
       ok.setAttribute("aria-busy", "true");
       try {
@@ -1071,7 +1100,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
           name = copyName(String(e.name), e.type === "dir", taken, folds);
         }
         if (moving) await filesApi.move(from, cur, name);
-        else await filesApi.copy(from, cur, name);
+        else linkedOut = leftOut(await filesApi.copy(from, cur, name));
       } catch (err) {
         toast(moving ? `Couldn't move ${e.name}` : `Couldn't copy ${e.name}`, { type: "bad", description: describe(err) });
         return;
@@ -1084,7 +1113,8 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
         held = null;
         renderPaste();
       }
-      toast(moving ? `Moved ${e.name}` : `Copied ${name || e.name}`, { type: "ok" });
+      if (linkedOut) toast(`Copied ${name || e.name}`, { type: "info", description: leftOutNote(linkedOut) });
+      else toast(moving ? `Moved ${e.name}` : `Copied ${name || e.name}`, { type: "ok" });
       load(path, { quiet: true });
     });
     open(dialog, trigger);
@@ -1101,7 +1131,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
       toast(`Couldn't read ${e.name}`, { type: "bad", description: describe(err) });
       return;
     }
-    const time = (t) => (typeof t === "number" ? whenFmt.format(new Date(t * 1000)) : null);
+    const time = (t) => formatTime(t, "Unknown");
     const kind = { dir: "Folder", file: "File", link: info.link_inside === null ? "Link outside" : "Link", other: "Special file" }[info.type] || "Item";
     const where = parentOf(info.path || "");
     const sizeText = (n) => (n >= 1024 ? `${bytes(n)} (${n.toLocaleString()} bytes)` : bytes(n));

@@ -337,7 +337,9 @@ mode, refresh, terminals, log file) once it is merged.
   the file it is defined in; **Go to file** opens that file in Files when it is inside
   `FILE_ROOT`. Nothing here runs, changes or removes a task.
 - **Work with files:** open **Files**. It shows `FILE_ROOT` (the whole disk, `/` on macOS and Linux and `C:` on Windows, unless set) and
-  can't go above it; links that point outside it are shown but can't be opened. Hidden files (names
+  can't go above it; links that point outside it are shown but can't be opened. A link says where
+  it points ("Link to /etc/hosts"); a link to a folder opens the folder, a link to a file offers
+  **Show the file it points to** and is never edited or saved through. Hidden files (names
   starting with a dot) appear only when **Show hidden files** is ticked; the browser remembers it. Click a folder to
   open it and the path at the top to go back. **Upload** takes several files at once, or drop files
   onto the list; each shows its progress and a Cancel button, and a file that is already there
@@ -387,7 +389,8 @@ mode, refresh, terminals, log file) once it is merged.
     items were skipped. Changing a system file or folder
     (such as anything in `/etc` or `/usr`, or `/home` itself) asks first. Running as root, a file
     with other names (hard links) is left alone, because it could be a system file linked into
-    someone's folder; the message says how many were.
+    someone's folder; the message says how many were. A copy made as root leaves such files out
+    the same way and says how many.
   - *Edit a text file:* click it (files up to 1 MB). Python, JavaScript and TypeScript, JSON,
     shell scripts, PowerShell, YAML, TOML, INI and other config files (`.conf`, `.cfg`, `.env`,
     systemd units), Markdown, HTML and XML, CSS and SQL are shown in colour; a script without an

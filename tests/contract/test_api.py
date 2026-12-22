@@ -467,7 +467,7 @@ class FilesTests(ContractCase):
         self.assertEqual((resp.status, resp.json()["error"]), (409, "exists"))
         self.assertEqual(client.post("/api/files/mkdir", {"path": "", "name": "dest"}).status, 201)
         resp = client.post("/api/files/copy", {"from": "docs", "to": "dest"})
-        self.assertEqual(resp.status, 201)
+        self.assertEqual((resp.status, resp.json()), (201, {"hard_links": 0}))
         with open(os.path.join(self.root, "dest", "docs", "a.txt")) as f:
             self.assertEqual(f.read(), "hello\n")
         resp = client.post("/api/files/copy", {"from": "docs/a.txt", "to": "docs",
@@ -494,6 +494,30 @@ class FilesTests(ContractCase):
         info = client.get(self.q("/api/files/info", path="out-link")).json()
         self.assertEqual((info["type"], info["link_inside"]), ("link", None))
         self.assertNotIn(self.outside, json.dumps(info))
+
+    def test_links_are_listed_as_links_and_never_saved_through(self):
+        client = self.client()
+        os.symlink(os.path.join(self.root, "docs", "a.txt"), os.path.join(self.root, "a-link"))
+        by = {e["name"]: e for e in client.get(self.q("/api/files", path="")).json()["entries"]}
+        self.assertEqual((by["a-link"]["type"], by["a-link"]["link"], by["a-link"]["link_to"]),
+                         ("file", True, "docs/a.txt"))
+        self.assertEqual((by["out-link"]["link"], by["out-link"]["link_to"]), (True, None))
+        self.assertEqual((by["docs"]["link"], by["docs"]["link_to"]), (False, None))
+        resp = client.post("/api/files/text", {"path": "a-link", "text": "x", "expect": None})
+        self.assertEqual((resp.status, resp.json()["error"]), (400, "is_link"))
+        with open(os.path.join(self.root, "docs", "a.txt")) as f:
+            self.assertEqual(f.read(), "hello\n")
+
+    def test_a_change_through_a_link_is_refused(self):
+        client = self.client()
+        os.symlink(os.path.join(self.root, "docs"), os.path.join(self.root, "docs-link"))
+        for endpoint, body in (("/api/files/delete", {"path": "docs-link/a.txt"}),
+                               ("/api/files/mkdir", {"path": "docs-link", "name": "x"}),
+                               ("/api/files/chmod", {"path": "docs-link/a.txt", "mode": "0600",
+                                                     "recursive": False})):
+            resp = client.post(endpoint, body)
+            self.assertEqual((resp.status, resp.json()["error"]), (409, "changed"), endpoint)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.root, "docs"))), ["a.txt"])
 
     def test_text(self):
         client = self.client()
@@ -580,7 +604,7 @@ class FilesTests(ContractCase):
         self.assertEqual((body["truncated"], body["reason"]), (False, None))
         self.assertEqual([r["path"] for r in body["results"]], ["docs/a.txt"])
         self.assertEqual(set(body["results"][0]),
-                         {"path", "kind", "size", "mtime", "line", "snippet"})
+                         {"path", "kind", "size", "mtime", "line", "snippet", "link", "link_to"})
         resp = client.get(self.q("/api/files/search", path="", q="hel*", content="1"))
         self.assertEqual(resp.json()["results"], [])  # a wildcard is for names only
         hit = client.get(self.q("/api/files/search", path="docs", q="ELL",

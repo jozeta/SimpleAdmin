@@ -58,9 +58,11 @@ class MoveTests(Tree):
         self.assertEqual(read(os.path.join(self.root, "docs", "a.txt")), b"hello\n")
 
     def test_a_folder_never_goes_into_itself(self):
-        for to in ("docs", "docs/deep", "docs-link/deep"):
+        for to in ("docs", "docs/deep"):
             err = self.refused(self.area.move, "docs", to, None, codes=("into_itself",))
             self.assertEqual(err.status, 400)
+        # a destination named through a link is refused before that question comes up
+        self.refused(self.area.move, "docs", "docs-link/deep", None, codes=("changed",))
         self.assertTrue(os.path.isdir(os.path.join(self.root, "docs", "deep")))
 
     def test_same_place_same_name_does_nothing(self):
@@ -234,7 +236,9 @@ class SecurityReviewTests(Tree):
         self.assertEqual(sorted(os.listdir(os.path.join(self.root, "docs", "deep"))), [])
 
     def test_into_itself_through_a_link_inside(self):
-        self.refused(self.area.copy, "docs", "docs-link/deep", None, codes=("into_itself",))
+        # a destination named through a link is refused outright, before into_itself
+        self.refused(self.area.copy, "docs", "docs-link/deep", None, codes=("changed",))
+        self.assertEqual(sorted(os.listdir(os.path.join(self.root, "docs", "deep"))), [])
 
     def test_a_failed_copy_of_read_only_folders_leaves_nothing_behind(self):
         os.makedirs(os.path.join(self.root, "src", "ro"))
