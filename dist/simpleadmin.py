@@ -27259,15 +27259,16 @@ def _colon_rows(text, fields):
 
 
 def _nss_local_only(text):
-    """True when nsswitch.conf's passwd and group lines name only files and/or systemd
-    (actions in [...] aside): accounts can't come from a directory (sss, ldap, nis, compat)."""
+    """True when nsswitch.conf's passwd and group lines (and initgroups, when there) name only
+    files and/or systemd (actions in [...] aside): accounts can't come from a directory (sss,
+    ldap, nis, compat)."""
     found = {}
     for line in text.split("\n"):
         line = line.split("#", 1)[0]
         key, sep, rest = line.partition(":")
-        if sep and key.strip() in ("passwd", "group"):
+        if sep and key.strip() in ("passwd", "group", "initgroups"):
             found[key.strip()] = re.sub(r"\[[^\]]*\]", " ", rest).split()
-    return set(found) == {"passwd", "group"} and all(
+    return {"passwd", "group"} <= set(found) and all(
         names and set(names) <= {"files", "systemd"} for names in found.values())
 
 

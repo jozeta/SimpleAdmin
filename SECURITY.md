@@ -99,7 +99,7 @@ The design limits who can reach the login, protects the session, and keeps each 
    or SimpleAdmin goes away (stopping `apt` halfway can break the system). Homebrew is never run
    as root, nor when another account or group (bar root, administrators and, on Linux, the
    user's private group, accepted only when accounts are local: `/etc/nsswitch.conf` names
-   only `files` and/or `systemd` for passwd and group, every line of `/etc/passwd` and
+   only `files` and/or `systemd` for passwd and group (and initgroups when set), every line of `/etc/passwd` and
    `/etc/group` can be read (no NIS `+`/`-` lines), the group is the user's primary group there
    with exactly one `/etc/group` line, named after them, no other member, nobody else's primary
    group, and the system's own lookup agrees; directory (LDAP, sssd, NIS) accounts, a missing

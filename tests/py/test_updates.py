@@ -385,11 +385,13 @@ class BrewTrustTests(unittest.TestCase):
             return sa.brew_own_gids(1001, read=read, platform="linux", getgrgid=nss_group)
         local = "passwd: files\ngroup: files systemd\n"
         self.assertEqual(own(local), {1001})
+        self.assertEqual(own(local + "initgroups: files systemd\n"), {1001})
         self.assertEqual(own("passwd: files [NOTFOUND=return] systemd\ngroup: files\n"),
                          {1001})
         for nss in (None, "passwd: files sss\ngroup: files sss\n",
                     "passwd: files\ngroup: files ldap\n", "passwd: compat\ngroup: compat\n",
-                    "passwd: files\n", "passwd: files nis\ngroup: files\n"):
+                    "passwd: files\n", "passwd: files nis\ngroup: files\n",
+                    local + "initgroups: files sss\n"):
             self.assertEqual(own(nss), set(), nss)
         # fail closed on a line that can't be read, or a NIS +/- line
         self.assertEqual(own(local, passwd=passwd + "bad:x:5\n"), set())
