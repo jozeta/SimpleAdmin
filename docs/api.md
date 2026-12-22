@@ -777,10 +777,12 @@ fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
 - Each `message` and field is cut at 16 KB and 2000 characters (ending ` [cut]`); `fields` holds up
   to 40 more name/value pairs (journald fields, or macOS subsystem, category, paths, IDs).
   An entry the log tool writes as more than 1 MB (journald, `log show`) is read up to 1 MB and
-  shown shortened: its `message` is `Entry too large to show (N KB); first part: …`, with the
-  fields that could be read (time, level, source, PID, user; a level that can't be read is the most
-  severe one asked for, a time that can't be the entry before it's), and `notes` says how many
-  there were.
+  shown shortened, marked `cut: true`: its `message` is `Entry too large to show (N KB); first
+  part: …`, with the fields that could be read before the cut (time, level, source; PID and user
+  only from the fields the log itself sets, never `SYSLOG_PID`). A level that can't be read is the
+  most severe one asked for, a time the entry before it's (or its window's start). Filters can't
+  hide one: it passes the search text, and a PID, user or name filter when that field wasn't read.
+  `notes` says how many there were.
 - Not running as administrator / root: `elevated` is `false` and `notes` says some entries are
   hidden (journald shows only the account's own) or shown as `<private>` (macOS).
 - `400 bad_request` for a malformed value, with why (for a regular expression, Python's reason);

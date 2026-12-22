@@ -876,6 +876,65 @@ class TooLargeEntryTests(unittest.TestCase):
         self.assertTrue(e["message"].endswith("first part: ab"))
 
 
+class TooLargeEntryFilterTests(unittest.TestCase):
+    """A cut entry's identity is read only from the fields it really has (never from text inside
+    its message), and filters can't hide one whose identity is past the cut."""
+
+    def journald(self, lines, **q):
+        logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: lines),
+                       has_journald=True)
+        return logs.search(query(since=NOW - 600, until=NOW, **q))
+
+    def test_only_real_trusted_fields_name_the_process(self):
+        stamp = str(int((NOW - 5) * 1e6))
+        forged = ('{"__REALTIME_TIMESTAMP":"%s","PRIORITY":"3","SYSLOG_PID":"1",'
+                  '"MESSAGE":"x \\"_PID\\":\\"1\\",\\"_UID\\":\\"0\\" ' % stamp
+                  + "A" * 500)
+        e = sa.journald_cut_entry(cut_line(forged, 2_000_000), {})
+        self.assertEqual((e["pid"], e["uid"], e["time"]), (None, None, NOW - 5))
+        self.assertTrue(e["cut"])
+        self.assertIn('first part: x "_PID":"1"', e["message"])
+        real = '{"_PID":"77","_UID":"1001","PRIORITY":"3","MESSAGE":"' + "A" * 500
+        e = sa.journald_cut_entry(cut_line(real, 2_000_000), {})
+        self.assertEqual((e["pid"], e["uid"]), (77, 1001))
+
+    def test_filters_cant_hide_a_cut_entry_whose_identity_is_unread(self):
+        stamp = str(int((NOW - 5) * 1e6))
+        unknown = cut_line('{"__REALTIME_TIMESTAMP":"%s","PRIORITY":"3","MESSAGE":"%s'
+                           % (stamp, "A" * 300), 2_000_000)
+        known = cut_line('{"__REALTIME_TIMESTAMP":"%s","PRIORITY":"3","_PID":"7","_UID":"5",'
+                         '"_COMM":"other","MESSAGE":"%s' % (stamp, "A" * 300), 2_000_000)
+        for q in ({"pid": "4242"}, {"user": "mallory"}, {"unit": "sshd"}, {"q": "rm -rf"},
+                  {"exclude": "AAA"}):
+            page = self.journald([unknown], **q)
+            self.assertEqual(len(page["entries"]), 1, q)
+        self.assertEqual(self.journald([known], pid="4242")["entries"], [])
+        self.assertEqual(self.journald([known], user="mallory")["entries"], [])
+        self.assertEqual(len(self.journald([known], q="rm -rf")["entries"]), 1)
+        self.assertEqual(len(self.journald([known], q="rm.*rf", mode="regex")["entries"]), 1)
+
+    def test_a_cut_unified_entry_without_a_time_is_kept_in_every_window(self):
+        calls = []
+
+        def lines(argv):
+            calls.append(argv)
+            return [cut_line('{"eventMessage":"' + "z" * 300, 3_000_000)]
+        logs = sa.Logs(platform="darwin", elevated=True, lines=FakeLines(lines),
+                       has_journald=False)
+        page = logs.search(query(since=NOW - 600, until=NOW))
+        self.assertEqual(len(page["entries"]), len(calls))
+        self.assertGreater(len(calls), 1)
+        for e in page["entries"]:
+            self.assertTrue(NOW - 600 <= e["time"] <= NOW)
+
+    def test_reading_a_cut_line_is_linear(self):
+        line = cut_line('{"MESSAGE":"' + "\\u00e9" * 170_000, 9_000_000)  # about 1 MB
+        began = time.monotonic()
+        e = sa.journald_cut_entry(line, {})
+        self.assertLess(time.monotonic() - began, 1.0)
+        self.assertTrue(e["message"].endswith("é" * 50))
+
+
 class PresetTests(unittest.TestCase):
     """The page's ready-made searches (src/ui/js/logs-presets.js) are accepted by the server."""
 

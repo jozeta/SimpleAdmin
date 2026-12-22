@@ -365,13 +365,20 @@ def log_matcher(q, text=True):
         if e["level"] not in levels or (e["time"] is not None
                                         and not since <= e["time"] <= until):
             return False
-        if pid is not None and e.get("pid") != pid:
+        # An entry too large to read whole (cut) passes a filter on what couldn't be read: its
+        # process, account, name or text past the cut, so a filter can't hide it.
+        cut = e.get("cut")
+        if pid is not None and e.get("pid") != pid and not (cut and e.get("pid") is None):
             return False
         if unit and unit not in ((e.get("source") or "").casefold(),
-                                 (e.get("unit") or "").casefold()):
+                                 (e.get("unit") or "").casefold()) \
+                and not (cut and not e.get("source") and not e.get("unit")):
             return False
-        if user and user != (e.get("user") or "") and user != str(e.get("uid", "")):
+        if user and user != (e.get("user") or "") and user != str(e.get("uid", "")) \
+                and not (cut and e.get("uid") is None):
             return False
+        if cut:
+            return True
         message = e["message"]
         if check_text and not (found(message) or found(e.get("source") or "")):
             return False
@@ -410,7 +417,7 @@ def _matches(entries, q, helper, deadline, stop=None):
                 start = _file_start(e)
                 raise LogsTimeUp(reached=e["time"], before=None if start is None else start + 1)
             if match(e):
-                if helper is None:
+                if helper is None or e.get("cut"):  # a cut entry's text can't be searched
                     yield e
                 else:
                     batch.append(e)
@@ -993,30 +1000,52 @@ class LogCutLine(str):
 _CUT_FIRST_PART = 2000  # characters of a too-large entry's message shown
 LOG_CUT_NOTE = ("%d %s too large to show whole: shown with the start of the message, and "
                 "what else could be read.")
-_JSON_VALUE = r'"%s"\s*:\s*("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?)'
+_JSON_DECODER = json.JSONDecoder()
+_JSON_SPACE = re.compile(r"[ \t\r\n]*")
+
+
+def _cut_string(text, pos):
+    """The start of a JSON string that begins at text[pos] and is cut short: at most
+    _CUT_FIRST_PART characters, read from a bounded slice."""
+    part = text[pos:pos + 6 * _CUT_FIRST_PART]
+    for end in range(len(part), max(len(part) - 6, -1), -1):  # an escape cut in two
+        try:
+            return json.loads('"%s"' % part[:end])[:_CUT_FIRST_PART]
+        except ValueError:
+            continue
+    return ""
 
 
 def _cut_json(text, keys, message_key):
-    """What can be read from the start of a JSON object cut short: the values of `keys` that
-    are whole, and message_key's value as far as it goes."""
-    obj = {}
-    for key in keys:
-        m = re.search(_JSON_VALUE % re.escape(key), text)
-        if m:
+    """What can be read from the start of a JSON object cut short: its top-level `keys` that
+    are whole (read in order, as a JSON reader would, so text inside a value can never pass for
+    a field), and message_key's value as far as it goes. Each value is read once: linear."""
+    obj, first = {}, ""
+    pos = _JSON_SPACE.match(text).end()
+    if text[pos:pos + 1] == "{":
+        pos += 1
+        while True:
+            pos = _JSON_SPACE.match(text, pos).end()
+            if text[pos:pos + 1] == ",":
+                pos = _JSON_SPACE.match(text, pos + 1).end()
             try:
-                obj[key] = json.loads(m.group(1))
+                key, pos = _JSON_DECODER.raw_decode(text, pos)
             except ValueError:
-                pass
-    first = ""
-    m = re.search(r'"%s"\s*:\s*"((?:[^"\\]|\\.)*)' % re.escape(message_key), text)
-    if m:
-        part = m.group(1)[:_CUT_FIRST_PART]
-        for end in range(len(part), max(len(part) - 6, -1), -1):  # an escape cut in two
-            try:
-                first = json.loads('"%s"' % part[:end])
                 break
-            except ValueError:
-                continue
+            pos = _JSON_SPACE.match(text, pos).end()
+            if not isinstance(key, str) or text[pos:pos + 1] != ":":
+                break
+            pos = _JSON_SPACE.match(text, pos + 1).end()
+            try:
+                value, pos = _JSON_DECODER.raw_decode(text, pos)
+            except ValueError:  # cut inside this value: nothing after it can be read
+                if key == message_key and text[pos:pos + 1] == '"':
+                    first = _cut_string(text, pos + 1)
+                break
+            if key == message_key:
+                first = value[:_CUT_FIRST_PART] if isinstance(value, str) else ""
+            elif key in keys:
+                obj[key] = value
     obj[message_key] = first
     return obj
 
@@ -1026,8 +1055,10 @@ def _cut_message(line, first):
     return text + "; first part: " + first if first else text
 
 
-_JOURNAL_CUT_KEYS = ("__CURSOR", "__REALTIME_TIMESTAMP", "PRIORITY", "_PID", "SYSLOG_PID",
-                     "_UID", "SYSLOG_IDENTIFIER", "_COMM", "_SYSTEMD_UNIT")
+# journald sets the _ and __ fields itself (a program can't); SYSLOG_PID is the program's say,
+# so it never names a cut entry's process
+_JOURNAL_CUT_KEYS = ("__CURSOR", "__REALTIME_TIMESTAMP", "PRIORITY", "_PID", "_UID",
+                     "SYSLOG_IDENTIFIER", "_COMM", "_SYSTEMD_UNIT")
 _UNIFIED_CUT_KEYS = ("timestamp", "messageType", "processImagePath", "processID", "userID",
                      "subsystem", "category", "machTimestamp", "eventType")
 
@@ -1044,6 +1075,7 @@ def journald_cut_entry(line, users, levels=LOG_LEVELS):
     if "PRIORITY" not in obj:
         e["level"] = _most_severe(levels)
     e["message"] = _cut_message(line, obj["MESSAGE"])
+    e["cut"] = True
     return e
 
 
@@ -1054,6 +1086,7 @@ def unified_cut_entry(line, users, levels=LOG_LEVELS):
     if "messageType" not in obj:
         e["level"] = _most_severe(levels)
     e["message"] = _cut_message(line, obj["eventMessage"])
+    e["cut"] = True
     return e
 
 
@@ -1506,9 +1539,9 @@ class Logs:
                 if isinstance(line, LogCutLine) and line.startswith("{"):
                     e = unified_cut_entry(line, self._users, q["levels"])
                     if not e["time"]:
-                        e["time"] = min(end, q["until"])  # its time was past the cut
-                    if upper is not None and e["time"] >= upper:
-                        continue
+                        e["time"] = max(start, q["since"])  # its time was past the cut
+                    elif upper is not None and e["time"] >= upper:
+                        continue  # came in the previous window
                     if cut is not None:
                         cut["n"] += 1
                     found.append(e)
