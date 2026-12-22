@@ -9,6 +9,7 @@ import plistlib
 import pwd
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -31,13 +32,28 @@ _CRON_ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\s*=")
 _CRON_DIRS = (("cron.hourly", "every hour"), ("cron.daily", "every day"),
               ("cron.weekly", "every week"), ("cron.monthly", "every month"))
 _OK = {"ok": True, "text": "Succeeded"}
-# The names cron reads in /etc/cron.d and run-parts runs in /etc/cron.{hourly,...}, as Debian's
-# cron and run-parts have it (other distributions are looser): no dots, so packaging leftovers
-# such as *.dpkg-old, *.rpmsave and backups are never run.
-_RUN_PARTS_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
-_SKIPPED_NAME = ("cron skips files whose name has anything but letters, digits, \"-\" and "
-                 "\"_\" (a dot, for one), so this never runs.")
+# Which files in /etc/cron.d and /etc/cron.{hourly,...} cron and run-parts actually run.
+# Debian's cron and run-parts (Debian, Ubuntu: /etc/debian_version exists) take only names of
+# letters, digits, "-" and "_", so *.dpkg-old and anything with a dot never runs. cronie and its
+# run-parts (Fedora, RHEL, Arch, Alpine) run any name apart from hidden files, backups and
+# package leftovers.
+_DEBIAN_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
+_CRONIE_SKIP_RE = re.compile(r"^\.|~$|,v$|^#.*#$|\.(rpmsave|rpmnew|rpmorig|swp|cfsaved)$")
+_SKIPPED_DEBIAN = ("On Debian and Ubuntu cron skips files whose name has anything but letters, "
+                   "digits, \"-\" and \"_\" (a dot, for one), so this never runs.")
+_SKIPPED_CRONIE = ("cron skips backups and package leftovers (names ending in ~, .rpmsave, "
+                   ".rpmnew, .rpmorig or .swp), so this never runs.")
 _NOT_EXECUTABLE = "run-parts skips files that aren't executable, so this never runs."
+
+
+def _executable_file(path):
+    """A regular file (a link to one counts, as cron follows it) with any execute bit: run-parts
+    runs as root, so SimpleAdmin's own access doesn't matter."""
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        return False
+    return stat.S_ISREG(mode) and bool(mode & 0o111)
 
 
 def _own_name():
@@ -543,21 +559,23 @@ class Scheduled:
             return []
         return [self._cron_task(r, None, "crontab-" + user, user) for r in parse_crontab(out)]
 
+    def _skipped_name(self, name):
+        """Why cron or run-parts never runs a file of this name, or None."""
+        if os.path.exists(self._root + "/etc/debian_version"):
+            return None if _DEBIAN_NAME_RE.fullmatch(name) else _SKIPPED_DEBIAN
+        return _SKIPPED_CRONIE if _CRONIE_SKIP_RE.search(name) else None
+
     def _linux_cron(self, notes):
         tasks = self._cron_file("/etc/crontab", True, None, notes)
         for name in self._names("/etc/cron.d"):
-            off = None if _RUN_PARTS_NAME_RE.fullmatch(name) else _SKIPPED_NAME
+            off = self._skipped_name(name)
             tasks += self._cron_file("/etc/cron.d/" + name, True, None, notes, off)
         for folder, words in _CRON_DIRS:
             for name in self._names("/etc/" + folder):
                 path = "/etc/%s/%s" % (folder, name)
-                full = self._root + path
-                if not _RUN_PARTS_NAME_RE.fullmatch(name):
-                    off = _SKIPPED_NAME
-                elif not (os.path.isfile(full) and os.access(full, os.X_OK)):
+                off = self._skipped_name(name)
+                if not off and not _executable_file(self._root + path):
                     off = _NOT_EXECUTABLE
-                else:
-                    off = None
                 tasks.append({"id": "cron:" + path, "source": "cron", "name": name,
                               "schedule": folder, "schedule_text": words, "next": None,
                               "last": None, "last_result": None, "command": path,
@@ -626,11 +644,14 @@ class Scheduled:
         for domain in ("system", "gui/%d" % uid):
             out, _ = self._tool(["launchctl", "print", domain])
             status[domain] = _launchd_status(out) if out is not None else None
-        home = self._home().rstrip("/")
-        folders = [("/Library/LaunchDaemons", "system"), ("/Library/LaunchAgents", "gui"),
-                   (home + "/Library/LaunchAgents", "gui"),
-                   ("/System/Library/LaunchDaemons", "system"),
-                   ("/System/Library/LaunchAgents", "gui")]
+        home = (self._home() or "").rstrip("/")
+        if not home.startswith("/"):
+            home = None  # no home folder known (no passwd entry, no $HOME): no agents of yours
+        folders = [("/Library/LaunchDaemons", "system"), ("/Library/LaunchAgents", "gui")]
+        if home:
+            folders.append((home + "/Library/LaunchAgents", "gui"))
+        folders += [("/System/Library/LaunchDaemons", "system"),
+                    ("/System/Library/LaunchAgents", "gui")]
         tasks = []
         for folder, kind in folders:
             for name in self._names(folder):
@@ -665,7 +686,7 @@ class Scheduled:
         if kind == "system":
             user = job.get("UserName") if isinstance(job.get("UserName"), str) else "root"
         else:
-            user = self._user_name() if folder.startswith(home + "/") else None
+            user = self._user_name() if home and folder.startswith(home + "/") else None
         domain = status.get("system" if kind == "system" else "gui/%d" % uid)
         result, enabled = None, None
         if domain is not None:

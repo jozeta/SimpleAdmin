@@ -292,9 +292,9 @@ F. Scheduled tasks, read-only (10).
 - Built: the list comes soonest next run first; malformed plists outside `/System` give a note,
   Apple's own (macOS ships one) don't; files over 1 MiB are skipped. The view switch is labelled
   "View", since the Services filter already uses "Show". (my call)
-- Built after review: files cron or run-parts never run (a name outside `[A-Za-z0-9_-]+`, Debian's
-  rule, or a `cron.*` script that isn't executable) are listed as **Off** with `off_reason`, not
-  hidden; every off task carries an `off_reason`. Each source fails into a note on its own, and an
+- Built after review: files cron or run-parts never run (on Debian and Ubuntu a name outside
+  `[A-Za-z0-9_-]+`; elsewhere, cronie's backup and package-leftover patterns; a `cron.*` script
+  with no execute bit for anyone) are listed as **Off** with `off_reason`, not hidden; every off task carries an `off_reason`. Each source fails into a note on its own, and an
   account without a passwd entry goes by its user ID and `$HOME`. (my call)
 
 ## 23. Windows extras (built after the Windows merge)

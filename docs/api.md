@@ -498,9 +498,12 @@ Read-only: nothing here starts, changes or removes a task. `GET /api/services/sc
   `schedule_text` "every day" and the like), and the user crontabs in `/var/spool/cron/crontabs/*`
   (or `/var/spool/cron/*`) as root; without root only `crontab -l` for SimpleAdmin's own account,
   and a note says so. Files cron or run-parts never run are listed with `enabled` `false` and
-  `off_reason` saying why: a name in `/etc/cron.d` or `cron.*` with anything but letters, digits,
-  `-` and `_` (Debian's rule: `*.dpkg-old`, `*.rpmsave`, backups), and a `cron.*` script that
-  isn't an executable regular file. `name` is the command's first word; `last` and `last_result` are `null`.
+  `off_reason` saying why. Names: where `/etc/debian_version` exists (Debian, Ubuntu), a name in
+  `/etc/cron.d` or `cron.*` with anything but letters, digits, `-` and `_` (`*.dpkg-old`, any
+  dot); elsewhere (cronie: Fedora, RHEL, Arch, Alpine) only hidden files, backups and package
+  leftovers (`*~`, `*,v`, `#…#`, `*.rpmsave`, `*.rpmnew`, `*.rpmorig`, `*.swp`). And a `cron.*`
+  script that isn't a regular file (a link to one counts) with an execute bit for anyone, since
+  run-parts runs as root. `name` is the command's first word; `last` and `last_result` are `null`.
 - macOS, `source` `launchd`: the property lists with `StartCalendarInterval` or `StartInterval` in
   `/Library/LaunchDaemons`, `/Library/LaunchAgents`, the user's `~/Library/LaunchAgents`, and
   Apple's in `/System/Library/LaunchDaemons` and `/System/Library/LaunchAgents` (labels starting
@@ -523,7 +526,8 @@ Read-only: nothing here starts, changes or removes a task. `GET /api/services/sc
 - `notes` say what couldn't be read (a crontab, a timer listing, a malformed plist outside
   `/System`) or what needs root. Each source (systemd timers, cron files, launchd jobs, your own
   crontab) that fails, whatever the reason, becomes a note and the others are still listed; an
-  account without a passwd entry (a container run with `--user`) goes by its user ID. Files over
+  account without a passwd entry (a container run with `--user`) goes by its user ID, and without
+  an absolute `$HOME` either, no folder is read as yours (`~/Library/LaunchAgents` is left out). Files over
   1 MiB are skipped.
 
 ## Logs

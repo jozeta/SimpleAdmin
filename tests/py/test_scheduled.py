@@ -243,6 +243,8 @@ class LinuxListingTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = self.tmp.name
         os.makedirs(self.root + "/etc/cron.d")
+        with open(self.root + "/etc/debian_version", "w") as f:
+            f.write("12.8\n")  # Debian's name rule applies; see test_cronie_names
         os.makedirs(self.root + "/etc/cron.daily")
         os.makedirs(self.root + "/var/spool/cron/crontabs")
         with open(self.root + "/etc/crontab", "w") as f:
@@ -330,6 +332,41 @@ class LinuxListingTests(unittest.TestCase):
         nexts = [t["next"] for t in tasks if t["next"] is not None]
         self.assertEqual(nexts, sorted(nexts))
         self.assertIsNone(tasks[-1]["next"])
+
+    def test_any_execute_bit_counts(self):
+        # run-parts runs as root: an execute bit for anyone will do, not only for this account
+        path = self.root + "/etc/cron.daily/othersonly"
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(path, 0o601)
+        os.symlink(self.root + "/etc/cron.daily/logrotate", self.root + "/etc/cron.daily/linked")
+        s, _ = self.scheduled(True)
+        by = {t["name"]: t for t in s.listing()["tasks"] if t["schedule"] == "cron.daily"}
+        self.assertTrue(by["othersonly"]["enabled"])
+        self.assertTrue(by["linked"]["enabled"])  # a link to an executable file, as cron runs it
+
+    def test_cronie_names(self):
+        # Without /etc/debian_version (Fedora, RHEL, Arch, Alpine: cronie) names with dots run;
+        # only backups and package leftovers are skipped.
+        os.remove(self.root + "/etc/debian_version")
+        for name in ("x.rpmnew", "y~", "z.swp"):
+            with open(self.root + "/etc/cron.d/" + name, "w") as f:
+                f.write("0 1 * * * root /bin/true\n")
+        s, _ = self.scheduled(True)
+        tasks = s.listing()["tasks"]
+        by_file = {t["file"]: t for t in tasks}
+        self.assertTrue(by_file["/etc/cron.d/my.job"]["enabled"])
+        self.assertIsNone(by_file["/etc/cron.d/my.job"]["off_reason"])
+        for name in ("certbot.dpkg-old", "x.rpmnew", "y~", "z.swp"):
+            t = by_file["/etc/cron.d/" + name]
+            if name == "certbot.dpkg-old":
+                self.assertTrue(t["enabled"], name)  # cronie has no dpkg rule
+                continue
+            self.assertFalse(t["enabled"], name)
+            self.assertIn("backup", t["off_reason"])
+            self.assertNotIn("letters, digits", t["off_reason"])
+        daily = {t["name"]: t for t in tasks if t["schedule"] == "cron.daily"}
+        self.assertTrue(daily["apt.dpkg-dist"]["enabled"])
 
     def test_without_root_only_your_own_crontab(self):
         s, run = self.scheduled(False)
@@ -473,6 +510,20 @@ class MacListingTests(unittest.TestCase):
         mine = [t for t in body["tasks"] if t["source"] == "cron"]
         self.assertEqual(mine[0]["user"], str(os.getuid()))
         self.assertTrue(any(t["source"] == "launchd" for t in body["tasks"]))
+
+    def test_no_home_folder(self):
+        # No passwd entry and no $HOME: no per-user folder, and no agent is taken for yours
+        run = _fake_run({("launchctl", "print"): (0, LAUNCHD_GUI, ""),
+                         ("crontab", "-l"): (1, "", "no crontab for 1234\n")})
+        for home in ("", "relative/path"):
+            s = sa.Scheduled(elevated=lambda: False, run=run, platform="darwin", uid=lambda: 501,
+                             fs_root=self.root, now=lambda: NOW, user_name=lambda: "1234",
+                             home=lambda h=home: h)
+            tasks = s.listing()["tasks"]
+            ids = [t["id"] for t in tasks]
+            self.assertEqual(len(ids), len(set(ids)), home)
+            self.assertNotIn("com.example.nightly", [t["name"] for t in tasks])
+            self.assertFalse([t for t in tasks if t["user"] == "1234"], home)
 
     def test_a_source_that_breaks_is_a_note(self):
         def run(args, **kw):
