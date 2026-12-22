@@ -237,7 +237,8 @@ reused in between, on a thread of their own (never inside the stats sample), whi
 - Collected at most once a minute and reused; `refresh=1` collects again, but only when the last
   collection is at least 10 s old (otherwise the cached answer). One collection runs at a time; a
   request that comes in while one runs waits for it and gets its answer, so requests never queue
-  up collections. A collection that fails is not cached.
+  up collections. A collection that fails is not cached; every request that waited for it gets
+  the same error, and only a request that comes in afterwards starts a new one.
 - `type` is `ssd`, `hdd`, `nvme` or `unknown`. `mounts` are the disk's mount points as the
   dashboard lists them.
 - Linux: `/proc/cpuinfo` (`model name`, else `Hardware`; cores from distinct `physical id` +

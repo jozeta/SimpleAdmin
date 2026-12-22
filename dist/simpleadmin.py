@@ -22453,8 +22453,9 @@ class SensorsReader:
     reader; the caller that starts it waits at most `first_wait` for the first reading."""
 
     def __init__(self, read=read_sensors, interval=SENSORS_TTL_S, idle_stop=SENSORS_IDLE_STOP_S,
-                 first_wait=SENSORS_FIRST_WAIT_S):
+                 first_wait=SENSORS_FIRST_WAIT_S, sleep=time.sleep):
         self._read = read
+        self._sleep = sleep
         self._interval = interval
         self._idle_stop = idle_stop
         self._first_wait = first_wait
@@ -22465,24 +22466,39 @@ class SensorsReader:
         self._thread = None
 
     def _read_once(self):
+        """A new reading; on any error the last good one (or None), so an odd driver never
+        ends the thread."""
         try:
             return self._read()
-        except (OSError, ValueError):
-            return None
+        except Exception:  # noqa: BLE001 - a sensor read must never stop the readings
+            with self._lock:
+                return self._value
+
+    def _stopped(self):
+        """Called with the lock held: the next latest() starts a new thread."""
+        self._thread = None
+        self._value = None  # stale by the time anyone asks again
+        self._first.clear()
 
     def _loop(self):
-        while True:
-            value = self._read_once()
-            with self._lock:
-                self._value = value
-                self._first.set()
-            time.sleep(self._interval)
-            with self._lock:
-                if time.monotonic() - self._wanted_at > self._idle_stop:
-                    self._thread = None
-                    self._value = None  # stale by the time anyone asks again
-                    self._first.clear()
-                    return
+        try:
+            while True:
+                value = self._read_once()
+                with self._lock:
+                    self._value = value
+                    self._first.set()
+                self._sleep(self._interval)
+                with self._lock:
+                    # decided and cleared in one hold of the lock, so a latest() in between
+                    # can't count on a thread that is about to end
+                    if time.monotonic() - self._wanted_at > self._idle_stop:
+                        self._stopped()
+                        return
+        except BaseException:
+            with self._lock:  # the loop broke some other way: still start again next time
+                if self._thread is threading.current_thread():
+                    self._stopped()
+            raise
 
     def latest(self):
         with self._lock:
@@ -22959,18 +22975,20 @@ class Hardware:
         self._value = None
         self._at = None
         self._running = False
-        self._generation = 0
+        self._generation = 0   # counts every collection that ended, failed or not
+        self._error = None     # the exception of the last collection if it failed
 
     def get(self, refresh=False):
         with self._cond:
             while True:
                 if self._running:
+                    # Share the running collection's outcome, an answer or its error.
                     generation = self._generation
-                    while self._running:
+                    while self._running and self._generation == generation:
                         self._cond.wait()
-                    if self._generation != generation:
-                        return self._value  # the collection that was running when this came in
-                    continue  # it failed: try one ourselves
+                    if self._error is not None:
+                        raise self._error
+                    return self._value
                 age = None if self._at is None else self._clock() - self._at
                 if age is not None and age < self._ttl and not (refresh
                                                                 and age >= self._refresh_min):
@@ -22979,13 +22997,16 @@ class Hardware:
                 break
         try:
             value = self._collect()
-        except BaseException:
+        except BaseException as exc:
             with self._cond:
+                self._error = exc  # not cached: the next request collects again
+                self._generation += 1
                 self._running = False
                 self._cond.notify_all()
             raise
         with self._cond:
             self._value = value
+            self._error = None
             self._at = self._clock()
             self._generation += 1
             self._running = False

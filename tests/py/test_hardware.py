@@ -205,6 +205,48 @@ class SensorsTests(unittest.TestCase):
                              idle_stop=0.2, first_wait=1)
         self.assertIsNone(r.latest())
 
+    def test_reader_keeps_going_after_an_unexpected_error(self):
+        answers = [{"temps": [], "fans": [{"label": "a", "rpm": 1}]}, RuntimeError("odd driver"),
+                   {"temps": [], "fans": [{"label": "c", "rpm": 3}]}]
+        seen = []
+
+        def read():
+            answer = answers.pop(0) if answers else {"temps": [], "fans": [{"label": "c",
+                                                                            "rpm": 3}]}
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        r = sa.SensorsReader(read, interval=0.02, idle_stop=5, first_wait=1)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            value = r.latest()
+            seen.append(value["fans"][0]["label"] if value else None)
+            if seen[-1] == "c":
+                break
+            time.sleep(0.01)
+        self.assertEqual(seen[-1], "c")
+        self.assertNotIn(None, seen)  # the error kept the last good value
+
+    def test_a_reader_thread_that_dies_is_started_again(self):
+        calls = []
+        fail = [True]
+
+        def sleep(seconds):
+            if fail[0]:
+                fail[0] = False
+                raise RuntimeError("the loop itself broke")
+            time.sleep(seconds)
+
+        r = sa.SensorsReader(lambda: calls.append(1) or {"temps": [], "fans": []},
+                             interval=0.02, idle_stop=5, first_wait=1, sleep=sleep)
+        r.latest()
+        deadline = time.monotonic() + 2
+        while len(calls) < 3 and time.monotonic() < deadline:
+            r.latest()
+            time.sleep(0.01)
+        self.assertGreaterEqual(len(calls), 3)
+
     def test_stats_sample_carries_sensors(self):
         s = sa.StatsSampler()
         with mock.patch.object(s._sensors, "latest", return_value={"temps": [], "fans": []}):
@@ -744,6 +786,40 @@ class HardwareCacheTests(unittest.TestCase):
             th.join(5)
         self.assertEqual(calls, [1])
         self.assertEqual(results, [{"n": 1}] * 5)
+
+    def test_a_failed_collection_fails_everyone_who_waited_for_it(self):
+        release = threading.Event()
+        calls = []
+
+        def collect():
+            calls.append(1)
+            if len(calls) == 1:
+                release.wait(5)
+                raise OSError("boom")
+            return {"n": len(calls)}
+
+        hw = sa.Hardware(collect=collect)
+        outcomes = []
+
+        def ask():
+            try:
+                outcomes.append(hw.get(refresh=True))
+            except OSError as exc:
+                outcomes.append(str(exc))
+
+        threads = [threading.Thread(target=ask) for _ in range(5)]
+        for th in threads:
+            th.start()
+        deadline = time.monotonic() + 2
+        while not calls and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.1)
+        release.set()
+        for th in threads:
+            th.join(5)
+        self.assertEqual(calls, [1])
+        self.assertEqual(outcomes, ["boom"] * 5)
+        self.assertEqual(hw.get(), {"n": 2})  # a later request starts a new collection
 
     def test_a_failed_collection_is_not_cached(self):
         collect = mock.Mock(side_effect=[OSError("boom"), {"n": 2}])
