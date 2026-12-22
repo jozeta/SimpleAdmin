@@ -26149,7 +26149,8 @@ namespace SimpleAdmin
                 || name.EndsWith(".", StringComparison.Ordinal) || name.EndsWith(" ", StringComparison.Ordinal) || Reserved.IsMatch(name);
             for (int i = 0; !bad && i < name.Length; i++) bad = name[i] < 32 || name[i] == 127;
             if (bad)
-                throw new ApiException(400, "bad_name", "Use a name of 1 to 255 characters without / \\ : * ? \" < > |, that doesn't end with a dot or a space and isn't one Windows keeps for itself (such as CON or NUL).");
+                throw new ApiException(400, "bad_name",
+                    "Use a name of 1 to 255 characters without / \\ : * ? \" < > |, that doesn't end with a dot or a space and isn't one Windows keeps for itself (such as CON or NUL).");
             return name;
         }
 
@@ -26700,7 +26701,8 @@ namespace SimpleAdmin
                         Count count = new Count(MaxCopy, CopyCountSeconds);
                         Try(doing, delegate { using (SafeFileHandle h = NtFile.Open(source, from, NtFile.ReadAttributes, 0)) count.Add(h, 0); return 0; });
                         if (count.Partial)
-                            throw new ApiException(400, "too_many", "This folder holds too much to copy here (over " + MaxCopy + " items, or unreadable parts). Copy it in parts, or use the terminal.");
+                            throw new ApiException(400, "too_many",
+                                "This folder holds too much to copy here (over " + MaxCopy + " items, or unreadable parts). Copy it in parts, or use the terminal.");
                         need = count.Bytes;
                     }
                     if (NtFile.FreeSpace(folder) < need) throw new ApiException(507, "no_space", "There isn't enough free space for the copy.");
@@ -26797,7 +26799,8 @@ namespace SimpleAdmin
                     old.Dispose();
                     old = fetched;
                 }
-                made = Try(into, delegate { return NtFile.MakeFile(folder, name, NtFile.WriteData | NtFile.ReadAttributes | NtFile.WriteAttributes, null, (facts.Attributes & NtFile.Encrypted) != 0); });
+                made = Try(into, delegate { return NtFile.MakeFile(folder, name, NtFile.WriteData | NtFile.ReadAttributes | NtFile.WriteAttributes, null,
+                    (facts.Attributes & NtFile.Encrypted) != 0); });
                 CopyStreams(old, made, false, activity);  // where it was downloaded from, say
                 Pour(old, made, activity);
                 Try(into, delegate { NtFile.SetBasics(made, 0, facts.Written, KeptAttributes(facts)); return 0; });
