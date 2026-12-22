@@ -14,6 +14,11 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Fixed (security): Processes shows and copies a command line, and shows a process name, program, working folder and open files, with control characters written out (`\x1b`, `\x0d`, `\x0a`), so a local user's process can't put a hidden ESC or Enter on the clipboard, by Copy or by selecting the text.
 - Fixed (security): Logs shows and copies entries with control characters written out (`\x1b`) in the list, the details and **Copy**, keeping only the message's line breaks, so text anyone can write to the log can't put a hidden ESC or Enter on the clipboard.
 - Fixed (security): Services, Scheduled and Files show names, descriptions, schedules and commands from the computer with control characters written out; every action still uses the real name.
+- Fixed (security): on Arch, `checkupdates` gets a new private database folder for each check (removed afterwards) instead of its shared `/tmp/checkup-db-<uid>`, which another local user could create first to fake the update list or redirect root's writes.
+- Fixed (security): Homebrew is checked and installed from only when no other account (bar root and administrators) can change its program, any folder or link on the way to it, or the Homebrew code it runs; before, a link in a folder another user owned could lead SimpleAdmin to run that user's code. It is checked again right before an install.
+- Fixed (security): a system-log search reads at most 1 MB of one journald or `log show` entry and shows a longer one shortened ("Entry too large to show", with a note saying how many), so a local user's huge log entry no longer ties up a CPU core and hundreds of MB, nor stops Logs from paging to older entries.
+- Fixed (security): Processes reads at most 4 KB of each program's command line for the list (256 KB in its details) and ends a longer one with " …", so a local user's process with a huge command line can no longer run SimpleAdmin out of memory.
+- Fixed (security): a local user could hide their account from Users, and make lock, delete and password reset on it fail, by putting a Unicode line separator (U+2028) in their full name with `chfn`. Account lists now end a row only at a line break (a carriage return no longer counts as one either), and SimpleAdmin refuses such characters in a full name.
 
 ## 0.7.3 (2026-12-22)
 

@@ -190,6 +190,45 @@ class FakeProc(unittest.TestCase):
         self.assertEqual([f["fd"] for f in info["files"]], [0, 3, 4])
         self.assertEqual(info["files_total"], 3)
 
+    def test_a_huge_command_line_is_cut_with_a_marker(self):
+        # a local user's argv can be megabytes: the listing reads a few KB of it, the details more
+        self.add(200, "big", 1, 1400, os.getuid(), "/bin/big\x00" + "\x01" * 300_000 + "\x00", {})
+        with mock.patch.object(sa.Processes, "_user", lambda self, uid: ME):
+            rows, _ = sa.Processes(elevated=lambda: False)._linux_read()
+        cmd = rows[200]["command"]
+        self.assertTrue(cmd.startswith("/bin/big \x01"))
+        self.assertTrue(cmd.endswith(" …"), cmd[-10:])
+        self.assertLessEqual(len(cmd.encode()), sa.LIST_COMMAND_MAX + 8)
+        self.assertEqual(rows[100]["command"], "/usr/bin/app --serve")  # short ones: whole
+        info = sa.Processes(elevated=lambda: False)._linux_info(200)["command"]
+        self.assertTrue(info.endswith(" …"))
+        self.assertGreater(len(info), sa.LIST_COMMAND_MAX)
+        self.assertLessEqual(len(info.encode()), sa.INFO_COMMAND_MAX + 8)
+
+    def test_a_command_line_of_exactly_the_cap_is_whole(self):
+        path = os.path.join(self.proc, "cmd")
+        self.write("cmd", "a" * 10 + "\x00")
+        self.assertEqual(sa.read_cmdline(path, 11), "a" * 10)
+        self.assertEqual(sa.read_cmdline(path, 5), "aaaaa …")
+
+    def test_macos_ps_lines_are_cut_while_read(self):
+        # ps -axww writes whole command lines: each one is read up to a cap, the rest dropped
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        script = os.path.join(tmp.name, "ps")
+        with open(script, "w") as f:
+            f.write("#!/bin/sh\nprintf '    7 /bin/big '\n"
+                    "head -c 200000 /dev/zero | tr '\\0' x\necho\necho '    8 /bin/small -y'\n")
+        os.chmod(script, 0o755)
+        with mock.patch.object(sa, "PS", script):
+            text = sa.Processes(elevated=lambda: False)._ps("pid", "args", line_max=1000)
+        lines = text.split("\n")
+        self.assertTrue(lines[0].startswith("    7 /bin/big xxx"))
+        self.assertTrue(lines[0].endswith(" …"))
+        self.assertLessEqual(len(lines[0].encode()), 1008)
+        self.assertEqual(lines[1], "    8 /bin/small -y")
+        self.assertEqual(sa.parse_macos_ps("", text, {}.get), [])  # still parses
+
     def test_open_files_are_capped(self):
         fd = os.path.join(self.proc, "100", "fd")
         for n in range(10, 10 + sa.MAX_OPEN_FILES + 5):

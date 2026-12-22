@@ -544,6 +544,27 @@ class ReviewFixTests(unittest.TestCase):
         self.assertIn("Bad predicate", cm.exception.message)
         self.assertEqual(list(sa.run_lines(["/bin/echo", "hi"], time.monotonic() + 5)), ["hi"])
 
+    def test_a_huge_line_is_cut_and_the_lines_after_it_still_come(self):
+        # a local user's journald entry can be hundreds of MB: at most a cap of it is kept
+        script = ("printf 'first\\n'; head -c 3000000 /dev/zero | tr '\\0' x; "
+                  "printf '\\nafter\\n'; head -c 2000 /dev/zero | tr '\\0' y")
+        lines = list(sa.run_lines(["/bin/sh", "-c", script], time.monotonic() + 20,
+                                  line_max=100_000))
+        self.assertEqual(lines[0], "first")
+        self.assertNotIsInstance(lines[0], sa.LogCutLine)
+        self.assertEqual(lines[1], "x" * 100_000)
+        self.assertIsInstance(lines[1], sa.LogCutLine)  # its start, and how long it was
+        self.assertEqual(lines[1].size, 3_000_000)
+        self.assertEqual(lines[2], "after")
+        self.assertEqual(lines[3], "y" * 2000)
+        self.assertEqual(len(lines), 4)
+        self.assertEqual(sa._STREAM_LINE_MAX, 1024 * 1024)  # the default, as when following
+
+    def test_a_line_of_exactly_the_cap_is_whole(self):
+        lines = list(sa.run_lines(["/bin/sh", "-c", "printf 'abcde\\nab\\n'"],
+                                  time.monotonic() + 5, line_max=5))
+        self.assertEqual(lines, ["abcde", "ab"])
+
     def test_closing_early_is_not_a_failure(self):
         lines = sa.run_lines(["/bin/sh", "-c", "yes"], time.monotonic() + 5)
         self.assertEqual(next(lines), "y")
@@ -789,6 +810,299 @@ class SummaryTests(unittest.TestCase):
         rec.add("Error: disk full")
         s = rec.summary(query(since=NOW - 600, until=NOW))
         self.assertEqual((s["total"], s["levels"]), (1, {"error": 1}))
+
+
+def cut_line(text, size):
+    line = sa.LogCutLine(text)
+    line.size = size
+    return line
+
+
+class TooLargeEntryTests(unittest.TestCase):
+    """An entry over the line cap is shown shortened, never dropped: a local user could hide
+    what they did by making it huge."""
+
+    def test_a_cut_journald_entry_is_shown_with_what_can_be_read(self):
+        stamp = str(int((NOW - 5) * 1e6))
+        big = json.dumps({"__CURSOR": "s=abc;i=1", "__REALTIME_TIMESTAMP": stamp,
+                          "PRIORITY": "2", "_PID": "4242", "_UID": "1001",
+                          "SYSLOG_IDENTIFIER": "evil", "MESSAGE": "rm -rf \"/srv\" " + "A" * 5000})
+        lines = [json.dumps({"__REALTIME_TIMESTAMP": str(int((NOW - 1) * 1e6)),
+                             "PRIORITY": "3", "MESSAGE": "newer"}),
+                 cut_line(big[:3000], 3 * 1024 * 1024),
+                 json.dumps({"__REALTIME_TIMESTAMP": str(int((NOW - 9) * 1e6)),
+                             "PRIORITY": "3", "MESSAGE": "older"})]
+        logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: lines),
+                       has_journald=True)
+        page = logs.search(query(since=NOW - 600, until=NOW))
+        self.assertEqual([e["message"][:20] for e in page["entries"]],
+                         ["newer", "Entry too large to s", "older"])
+        e = page["entries"][1]
+        self.assertEqual((e["time"], e["level"], e["source"], e["pid"], e["uid"], e["id"]),
+                         (NOW - 5, "critical", "evil", 4242, 1001, "s=abc;i=1"))
+        self.assertTrue(e["message"].startswith(
+            'Entry too large to show (3072 KB); first part: rm -rf "/srv" AAA'))
+        self.assertLessEqual(len(e["message"]), 2100)
+        self.assertIn("1 entry was too large to show whole", " ".join(page["notes"]))
+        s = logs.summary(query(since=NOW - 600, until=NOW))
+        self.assertEqual(s["total"], 3)
+        self.assertIn("1 entry was too large to show whole", " ".join(s["notes"]))
+
+    def test_a_cut_entry_without_its_time_keeps_its_place(self):
+        lines = [json.dumps({"__REALTIME_TIMESTAMP": str(int((NOW - 1) * 1e6)),
+                             "PRIORITY": "4", "MESSAGE": "newer"}),
+                 cut_line('{"MESSAGE":"' + "B" * 100, 2_000_000)]
+        logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: lines),
+                       has_journald=True)
+        page = logs.search(query(since=NOW - 600, until=NOW))
+        self.assertEqual(page["entries"][1]["time"], NOW - 1)
+        self.assertTrue(page["entries"][1]["time_unread"])
+        self.assertIn("first part: BBB", page["entries"][1]["message"])
+        # journalctl chose it for the levels asked: with its priority unread, the most severe
+        self.assertEqual(page["entries"][1]["level"], "critical")
+        page = logs.search(query(since=NOW - 600, until=NOW, levels="warning"))
+        self.assertEqual(page["entries"][1]["level"], "warning")
+
+    def test_a_cut_unified_entry(self):
+        rest = {k: v for k, v in UNIFIED.items() if k != "eventMessage"}
+        big = json.dumps(dict(rest, eventMessage="x\u00e9" * 3000))  # the message last
+        e = sa.unified_cut_entry(cut_line(big[:2000], 5 * 1024 * 1024), {501: "zeta"})
+        self.assertEqual((e["pid"], e["user"], e["level"], e["source"]),
+                         (1297, "zeta", "error", "authd"))
+        self.assertEqual(e["time"], sa.unified_entry(UNIFIED, {})["time"])
+        self.assertTrue(e["message"].startswith("Entry too large to show (5120 KB)"))
+        # cut inside the message: nothing after it can be read
+        e = sa.unified_cut_entry(cut_line('{"timestamp":"' + UNIFIED["timestamp"]
+                                          + '","eventMessage":"ab\\', 9000), {})
+        self.assertTrue(e["message"].endswith("first part: ab"))
+
+
+class TooLargeEntryFilterTests(unittest.TestCase):
+    """A cut entry's identity is read only from the fields it really has (never from text inside
+    its message), and filters can't hide one whose identity is past the cut."""
+
+    def journald(self, lines, **q):
+        logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: lines),
+                       has_journald=True)
+        return logs.search(query(since=NOW - 600, until=NOW, **q))
+
+    def test_only_real_trusted_fields_name_the_process(self):
+        stamp = str(int((NOW - 5) * 1e6))
+        forged = ('{"__REALTIME_TIMESTAMP":"' + stamp + '","PRIORITY":"3","SYSLOG_PID":"1",'
+                  '"MESSAGE":"x \\"_PID\\":\\"1\\",\\"_UID\\":\\"0\\" ' + "A" * 500)
+        e = sa.journald_cut_entry(cut_line(forged, 2_000_000), {})
+        self.assertEqual((e["pid"], e["uid"], e["time"]), (None, None, NOW - 5))
+        self.assertTrue(e["cut"])
+        self.assertIn('first part: x "_PID":"1"', e["message"])
+        real = '{"_PID":"77","_UID":"1001","PRIORITY":"3","MESSAGE":"' + "A" * 500
+        e = sa.journald_cut_entry(cut_line(real, 2_000_000), {})
+        self.assertEqual((e["pid"], e["uid"]), (77, 1001))
+
+    def test_filters_cant_hide_a_cut_entry_whose_identity_is_unread(self):
+        stamp = str(int((NOW - 5) * 1e6))
+        unknown = cut_line(f'{{"__REALTIME_TIMESTAMP":"{stamp}","PRIORITY":"3","MESSAGE":"'
+                           + "A" * 300, 2_000_000)
+        known = cut_line(f'{{"__REALTIME_TIMESTAMP":"{stamp}","PRIORITY":"3","_PID":"7",'
+                         '"_UID":"5","_COMM":"other","MESSAGE":"' + "A" * 300, 2_000_000)
+        for q in ({"pid": "4242"}, {"user": "mallory"}, {"unit": "sshd"}, {"q": "rm -rf"},
+                  {"exclude": "AAA"}):
+            page = self.journald([unknown], **q)
+            self.assertEqual(len(page["entries"]), 1, q)
+        self.assertEqual(self.journald([known], pid="4242")["entries"], [])
+        self.assertEqual(self.journald([known], user="mallory")["entries"], [])
+        self.assertEqual(len(self.journald([known], q="rm -rf")["entries"]), 1)
+        self.assertEqual(len(self.journald([known], q="rm.*rf", mode="regex")["entries"]), 1)
+
+    def test_a_cut_unified_entry_without_a_time_is_kept_in_every_window(self):
+        calls = []
+
+        def lines(argv):
+            calls.append(argv)
+            return [cut_line('{"eventMessage":"' + "z" * 300, 3_000_000)]
+        logs = sa.Logs(platform="darwin", elevated=True, lines=FakeLines(lines),
+                       has_journald=False)
+        page = logs.search(query(since=NOW - 600, until=NOW))
+        self.assertEqual(len(page["entries"]), len(calls))
+        self.assertGreater(len(calls), 1)
+        for e in page["entries"]:
+            self.assertTrue(NOW - 600 <= e["time"] <= NOW)
+            self.assertEqual(sorted(e["unread"]), ["pid", "source", "unit", "user"])
+
+    def test_the_unit_filter_passes_unless_both_names_were_read(self):
+        stamp = str(int((NOW - 5) * 1e6))
+        head = f'{{"__REALTIME_TIMESTAMP":"{stamp}","PRIORITY":"3",'
+        only_source = cut_line(head + '"SYSLOG_IDENTIFIER":"cron","MESSAGE":"' + "A" * 99, 2 << 20)
+        both = cut_line(head + '"SYSLOG_IDENTIFIER":"cron","_SYSTEMD_UNIT":"cron.service",'
+                        '"MESSAGE":"' + "A" * 99, 2 << 20)
+        self.assertEqual(len(self.journald([only_source], unit="sshd")["entries"]), 1)
+        self.assertEqual(self.journald([both], unit="sshd")["entries"], [])
+        self.assertEqual(len(self.journald([both], unit="cron")["entries"]), 1)
+
+    def test_a_priority_that_isnt_one_usable_number_is_the_most_severe_asked(self):
+        stamp = str(int((NOW - 5) * 1e6))
+        for prio in ('"6","PRIORITY":"7"', '["6","2"]', '"9"', '"x"', '6'):
+            line = cut_line(f'{{"__REALTIME_TIMESTAMP":"{stamp}","PRIORITY":{prio},'
+                            '"MESSAGE":"' + "A" * 99, 2 << 20)
+            e = sa.journald_cut_entry(line, {}, ("error", "warning", "info", "debug"))
+            self.assertEqual(e["level"], "info" if prio == "6" else "error", prio)
+        # a whole entry with several priorities: the most severe that can be read
+        e = sa.journald_entry({"PRIORITY": ["6", "x", "3"], "MESSAGE": "m"}, {})
+        self.assertEqual(e["level"], "error")
+
+    def test_paging_never_loses_a_cut_entry_without_a_time(self):
+        # log show writes oldest first; the cut line comes right after the entry at `at`
+        for at in (NOW - 30, NOW - 90):  # in page 1's first window, and older than it
+            def lines(argv, at=at):
+                start = int(argv[argv.index("--start") + 1][1:])
+                end = int(argv[argv.index("--end") + 1][1:])
+                for t in range(start, end + 1):
+                    stamp = time.strftime("%Y-%m-%d %H:%M:%S.000000%z", time.localtime(t))
+                    yield json.dumps(dict(UNIFIED, timestamp=stamp, eventMessage=f"t{t}"))
+                    if t == at:
+                        yield cut_line('{"eventMessage":"' + "z" * 300, 3_000_000)
+            logs = sa.Logs(platform="darwin", elevated=True, lines=FakeLines(lines),
+                           has_journald=False)
+            seen, cuts, q = set(), [], {"since": NOW - 100, "until": NOW, "limit": 10}
+            for _ in range(100):
+                page = logs.search(query(**q))
+                for e in page["entries"]:
+                    if e.get("cut"):
+                        cuts.append(e)
+                    else:
+                        seen.add(e["time"])
+                if not page["next"]:
+                    break
+                q.update(until=page["next"]["until"], skip=page["next"]["skip"])
+            self.assertTrue(cuts, at)
+            for e in cuts:  # the time of the entry before it, the same on every page
+                self.assertEqual((e["time"], e["time_unread"]), (at, True))
+            self.assertEqual(seen, {float(t) for t in range(int(NOW) - 100, int(NOW) + 1)})
+
+    def test_an_untimed_cut_journald_entry_takes_its_neighbours_time(self):
+        def entry_line(t):
+            return json.dumps({"__REALTIME_TIMESTAMP": str(int(t * 1e6)), "PRIORITY": "3",
+                               "MESSAGE": "m"})
+        untimed = cut_line('{"PRIORITY":"3","MESSAGE":"' + "B" * 100, 2_000_000)
+        for lines, want in (([entry_line(NOW - 2), untimed, entry_line(NOW - 7)], NOW - 2),
+                            ([untimed, entry_line(NOW - 7)], NOW - 7)):  # first: the next one's
+            logs = sa.Logs(platform="linux", elevated=True,
+                           lines=FakeLines(lambda a, lines=lines: lines), has_journald=True)
+            page = logs.search(query(since=NOW - 600, until=NOW))
+            cut = [e for e in page["entries"] if e.get("cut")]
+            self.assertEqual([(e["time"], e["time_unread"]) for e in cut], [(want, True)])
+            self.assertEqual(len(page["entries"]), len(lines))
+
+    def test_a_page_skip_takes_the_real_entries_at_its_time_first(self):
+        # the readers put an entry with a borrowed time after the real ones at that time
+        cut = dict(entry(NOW - 4, "big"), cut=True, time_unread=True, unread=[])
+        q = query(since=NOW - 600, until=NOW - 4, limit=5, skip=1)
+        page = sa.log_page(iter([entry(NOW - 4, "seen"), cut, entry(NOW - 5, "new")]), q)
+        self.assertEqual([e["message"] for e in page["entries"]], ["big", "new"])
+        q = query(since=NOW - 600, until=NOW - 4, limit=1, skip=1)
+        page = sa.log_page(iter([entry(NOW - 4, "seen"), cut, entry(NOW - 5, "new")]), q)
+        self.assertEqual(page["next"], {"until": NOW - 4, "skip": 2})  # on past it, not stuck
+
+    def test_readers_put_a_borrowed_time_after_the_real_entry(self):
+        untimed = cut_line('{"PRIORITY":"3","MESSAGE":"' + "B" * 50, 2_000_000)
+        real = json.dumps({"__REALTIME_TIMESTAMP": str(int((NOW - 7) * 1e6)), "PRIORITY": "3",
+                           "MESSAGE": "m"})
+        logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: [untimed, real]),
+                       has_journald=True)
+        got = list(logs._journald_entries(query(since=NOW - 600, until=NOW),
+                                          time.monotonic() + 5, None))
+        self.assertEqual([bool(e.get("cut")) for e in got], [False, True])
+
+    def test_regex_paging_keeps_the_order_around_a_cut_entry(self):
+        # a and b wait in the regular expression's batch; the cut c must not overtake them
+        cut = dict(entry(NOW - 2, "big"), cut=True, unread=[])
+        all_entries = [entry(NOW, "a match"), entry(NOW - 1, "b match"), cut]
+        q, shown = {"since": NOW - 600, "until": NOW, "limit": 1, "q": "match",
+                    "mode": "regex"}, []
+        for _ in range(10):
+            page = sa.log_page(iter(all_entries), query(**q))
+            shown += [e["message"] for e in page["entries"]]
+            if not page["next"]:
+                break
+            q.update(until=page["next"]["until"], skip=page["next"]["skip"])
+        self.assertEqual(shown, ["a match", "b match", "big"])
+
+    def test_sparse_logs_page_without_losing_a_cut_entry(self):
+        import random
+        for seed in range(40):
+            rnd = random.Random(seed)
+            times = sorted(rnd.sample(range(int(NOW) - 300, int(NOW) + 1), rnd.randint(1, 12)))
+            cut_after = rnd.choice([None] + times)  # None: before every entry
+            limit = rnd.randint(1, 4)
+
+            def lines(argv, times=times, cut_after=cut_after):
+                start = int(argv[argv.index("--start") + 1][1:])
+                end = int(argv[argv.index("--end") + 1][1:])
+                # None: written just before the oldest entry, in the same second
+                if cut_after is None and start <= times[0] <= end:
+                    yield cut_line('{"eventMessage":"' + "z" * 50, 3_000_000)
+                for t in times:
+                    if start <= t <= end:
+                        stamp = time.strftime("%Y-%m-%d %H:%M:%S.000000%z", time.localtime(t))
+                        yield json.dumps(dict(UNIFIED, timestamp=stamp, eventMessage=f"t{t}"))
+                        if t == cut_after:
+                            yield cut_line('{"eventMessage":"' + "z" * 50, 3_000_000)
+            logs = sa.Logs(platform="darwin", elevated=True, lines=FakeLines(lines),
+                           has_journald=False)
+            seen, cuts, q = set(), 0, {"since": NOW - 300, "until": NOW, "limit": limit}
+            for _ in range(200):
+                page = logs.search(query(**q))
+                for e in page["entries"]:
+                    self.assertTrue(NOW - 300 <= e["time"] <= NOW)
+                    if e.get("cut"):
+                        cuts += 1
+                    else:
+                        seen.add(e["time"])
+                if not page["next"]:
+                    break
+                q.update(until=page["next"]["until"], skip=page["next"]["skip"])
+            self.assertGreaterEqual(cuts, 1, (seed, times, cut_after, limit))
+            self.assertEqual(seen, {float(t) for t in times}, seed)
+
+    def test_held_entries_come_out_at_time_up_and_at_most_so_many_wait(self):
+        untimed = cut_line('{"PRIORITY":"3","MESSAGE":"' + "B" * 50, 2_000_000)
+
+        def lines(argv):
+            yield untimed
+            yield untimed
+            raise sa.LogsTimeUp()
+        logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lines),
+                       has_journald=True)
+        q = query(since=NOW - 600, until=NOW)
+        got = []
+        gen = logs._journald_entries(q, time.monotonic() + 5, None)
+        with self.assertRaises(sa.LogsTimeUp):
+            for e in gen:
+                got.append(e)
+        self.assertEqual([(e["time"], e["time_unread"]) for e in got], [(NOW, True)] * 2)
+        many = [untimed] * 60 + [json.dumps({"__REALTIME_TIMESTAMP": str(int((NOW - 3) * 1e6)),
+                                             "PRIORITY": "3", "MESSAGE": "m"})]
+        logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: many),
+                       has_journald=True)
+        times = [e["time"] for e in logs._journald_entries(q, time.monotonic() + 5, None)]
+        self.assertEqual(times.count(NOW), sa._CUT_HOLD_MAX)  # flushed when the cap was reached
+        self.assertEqual(times.count(NOW - 3), 61 - sa._CUT_HOLD_MAX)
+
+    def test_a_borrowed_time_stays_in_the_range(self):
+        lines = [json.dumps({"__REALTIME_TIMESTAMP": str(int((NOW + 50) * 1e6)),
+                             "PRIORITY": "3", "MESSAGE": "late"}),
+                 cut_line('{"PRIORITY":"3","MESSAGE":"' + "B" * 50, 2_000_000)]
+        logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: lines),
+                       has_journald=True)
+        q = query(since=NOW - 600, until=NOW)
+        cut = [e for e in logs._journald_entries(q, time.monotonic() + 5, None) if e.get("cut")]
+        self.assertEqual(cut[0]["time"], NOW)
+
+    def test_reading_a_cut_line_is_linear(self):
+        line = cut_line('{"MESSAGE":"' + "\\u00e9" * 170_000, 9_000_000)  # about 1 MB
+        began = time.monotonic()
+        e = sa.journald_cut_entry(line, {})
+        self.assertLess(time.monotonic() - began, 1.0)
+        self.assertTrue(e["message"].endswith("é" * 50))
 
 
 class PresetTests(unittest.TestCase):

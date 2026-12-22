@@ -559,8 +559,9 @@ system actions are built (contract tests skip for `ps` until then). `me` is the 
 runs as and `elevated` whether it has administrator rights. Each process: `name` (Linux: the kernel's
 short name; macOS: the program's file name), `user`, `cpu_pct` (percent of one core, so a busy
 multi-threaded program can pass 100; Linux measures it between this listing and the last one, or
-over 0.25 s on the first; macOS takes `ps`'s figure), `mem` (resident bytes), `command` (the full
-command line; a Linux kernel thread's is its name in brackets) and `start`, a token of when it
+over 0.25 s on the first; macOS takes `ps`'s figure), `mem` (resident bytes), `command` (the
+command line, at most its first 4096 bytes: a longer one ends in ` …`; a Linux kernel thread's is
+its name in brackets) and `start`, a token of when it
 started (Linux: clock ticks after boot; macOS: `ps`'s `lstart`).
 
 `path` is the full path of the process's program (macOS: `proc_pidpath`, else `ps`'s `comm`
@@ -610,7 +611,7 @@ not_found`, a `pid` that isn't a whole number or a missing `start` `400 bad_requ
 
 - `ppid`, and `parent` `{pid, name}` (`null` when there is none or it can't be read), `children`
   `[{pid, name}]` in PID order.
-- `command`: the full command line; `user`; `threads` (or `null`); `started`: when it started, in
+- `command`: the command line, at most its first 256 KB (a longer one ends in ` …`); `user`; `threads` (or `null`); `started`: when it started, in
   seconds since 1970 (UTC).
 - `cwd`: its working folder, or `null` when it can't be read. `cwd_files_path`: that folder relative
   to `FILE_ROOT` as Files names it, or `null` when outside `FILE_ROOT`, in another root (a Linux
@@ -799,6 +800,18 @@ fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
   further one, or one still waiting after 30 s, gets `503 busy`.
 - Each `message` and field is cut at 16 KB and 2000 characters (ending ` [cut]`); `fields` holds up
   to 40 more name/value pairs (journald fields, or macOS subsystem, category, paths, IDs).
+  An entry the log tool writes as more than 1 MB (journald, `log show`) is read up to 1 MB and
+  shown shortened, marked `cut: true`: its `message` is `Entry too large to show (N KB); first
+  part: …`, with the fields that could be read before the cut (time, level, source; PID and user
+  only from the fields the log itself sets, never `SYSLOG_PID`; a field given twice is not read),
+  and `unread`, the names among `pid`, `user`, `source` and `unit` that weren't. A level that isn't
+  one usable value is the most severe one asked for. A time that can't be read is the time of the
+  entry before it in the tool's output (for the first, the one after it; with neither, the range's
+  or `log show` window's end), kept within the range, with `time_unread: true`. It comes after the
+  real entries at that time, so a page's `skip` takes those first; it may show again on the next
+  page, but is never skipped unseen. Filters can't hide one: it passes the
+  search text, and a PID, user or name filter on a field in `unread`.
+  `notes` says how many there were.
 - Not running as administrator / root: `elevated` is `false` and `notes` says some entries are
   hidden (journald shows only the account's own) or shown as `<private>` (macOS).
 - `400 bad_request` for a malformed value, with why (for a regular expression, Python's reason);
@@ -975,10 +988,10 @@ Homebrew's check runs `brew update`, which updates Homebrew itself (not the pack
 | source | lists with | refreshes first |
 | --- | --- | --- |
 | `softwareupdate` (macOS) | `softwareupdate -l` (`Action: restart` → `restart`) | — |
-| `brew` (macOS, Linux) | `brew outdated --json=v2` as the user, pinned left out | `brew update`; the first `brew` this user owns; `skipped` as root (Homebrew refuses) or when every `brew` belongs to another user (it would run their code) |
+| `brew` (macOS, Linux) | `brew outdated --json=v2` as the user, pinned left out | `brew update`; the first `brew` that only this user, root or an administrator can change (every folder and link on the way to the program, the program, Homebrew's `Library`, `Library/Homebrew` and `Library/Homebrew/brew.sh` beside its `bin` folder, and, when there (else the nearest folder above that is), `Library/Taps` and the prefix's `etc/homebrew/brew.env` (the prefix of both the path as given and the real one); links followed one at a time by SimpleAdmin; each owned by this user or root, writable by group only for an administrators' group or, on Linux, the user's private group, only when accounts are local (`/etc/nsswitch.conf` has exactly one `passwd` and one `group` line, and at most one `initgroups` line, each naming only `files` or `files systemd` in that order, `[...]` actions aside; with `systemd` listed, the system's full account lists, userdb included, must also show no other account with that primary group and one group with that number, the user's, with no other member) and the local files themselves show it: every line of `/etc/passwd` and `/etc/group` readable (no NIS `+`/`-` lines, no short lines, user and group numbers ASCII digits from 0 to 4294967294), the user's one line in `/etc/passwd` has that group as primary; `/etc/group` has exactly one line with that number, named after the user, with no other member (a missing members field is none); no other `/etc/passwd` line has it as primary; and the system's lookup (`getgrgid`) gives the same name and no other member. LDAP, sssd, NIS or compat accounts, a missing file or any error get the strict rule (an error in the check never stops the other sources), never by others); `skipped` as root (Homebrew refuses) or when no `brew` passes (it would run another user's code) |
 | `apt` | `apt list --upgradable` (`-security` suite → `security`) | `apt-get update` as root; otherwise `note` says the lists weren't refreshed |
 | `dnf` | `dnf -q check-update` (exit 100: updates) | dnf refreshes by itself |
-| `pacman` | `checkupdates` (pacman-contrib; exit 2: none, 1: failed), else `pacman -Qu` with a `note` | — |
+| `pacman` | `checkupdates` (pacman-contrib; exit 2: none, 1: failed), with `CHECKUPDATES_DB` a new private folder (0700) removed afterwards, else `pacman -Qu` with a `note` | — |
 | `zypper` | `zypper --non-interactive --quiet list-updates` (exit 100–104 and 106 are information; 105, a signal, is a failure) | — |
 
 A refresh that fails, hangs or can't start is a `note` and the listing still runs; a failed
@@ -992,7 +1005,8 @@ or a timeout after 300 s). `restart_needed` is true when installed updates wait 
 listing of that source) or, with `ids` empty, all of its updates. It is one job at a time on
 the server; the answer is `202 {job}` with `job: {id, source, name, ids, state: "running" |
 "done" | "failed", started, ended, code}` (Unix seconds; `code` the tool's exit code, `null`
-when it couldn't start). Refused: `409 not_checked` before a check, `409 busy` while a job or a
+when it couldn't start). Refused: `409 not_checked` before a check (or when Homebrew no longer
+passes the ownership rule below since it), `409 busy` while a job or a
 check runs, `400 unknown_source` for a source that isn't in the last check, was skipped or
 failed, `400 unknown_update` for an id not in its listing (or starting with `-`), `400
 select_not_supported` for a selection from pacman (`can_select: false`: a partial upgrade isn't

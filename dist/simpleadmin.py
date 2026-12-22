@@ -22166,6 +22166,7 @@ ADMIN_GROUPS: Dict[str, Tuple[str, ...]] = {
 }
 _NAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 _FULL_NAME_MAX = 64
+_LINE_SEPARATORS = "\x85\u2028\u2029"  # Unicode line breaks: str.splitlines() splits at them
 _PASSWORD_MAX = 256
 _PASSWORD_MAX_BYTES = 512  # the terminal line buffer holds 1024; stay well inside it
 
@@ -22227,7 +22228,8 @@ def validate_name(s) -> str:
 def validate_full_name(s) -> str:
     if not isinstance(s, str) or len(s) > _FULL_NAME_MAX:
         raise AccountError(400, "bad_request", "The full name must be at most 64 characters.")
-    if ":" in s or "," in s or any(ord(c) < 32 or ord(c) == 127 for c in s):
+    if ":" in s or "," in s or any(ord(c) < 32 or ord(c) == 127 or c in _LINE_SEPARATORS
+                                   for c in s):
         raise AccountError(
             400, "bad_request", "The full name must not contain control characters, : or ,.")
     if s.startswith("-"):  # a system tool would read it as an option
@@ -22427,10 +22429,13 @@ class Runner:
     def __call__(self, argv: List[str], input: Optional[str] = None,
                  timeout: float = 30) -> Tuple[int, str, str]:
         env = {"LC_ALL": "C", "PATH": ":".join(_TOOL_DIRS)}
-        kw = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
-        p = subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace",
-                           timeout=timeout, env=env, shell=False, **kw)
-        return p.returncode, p.stdout, p.stderr
+        kw = {"input": input.encode("utf-8")} if input is not None \
+            else {"stdin": subprocess.DEVNULL}
+        # bytes, decoded here: text mode's universal newlines would turn a \r in a field
+        # (a user's own GECOS) into a line break
+        p = subprocess.run(argv, capture_output=True, timeout=timeout, env=env, shell=False, **kw)
+        return (p.returncode, p.stdout.decode("utf-8", "replace"),
+                p.stderr.decode("utf-8", "replace"))
 
 
 def find_tool(name: str) -> Optional[str]:
@@ -22455,7 +22460,9 @@ def read_uid_min(text: str) -> int:
 
 
 def _passwd_rows(text: str):
-    for line in text.splitlines():
+    # Rows end at \n only: splitlines() also breaks at U+2028 and friends, which a user can put
+    # in their own GECOS field with chfn to split their row and hide the account.
+    for line in text.split("\n"):
         f = line.split(":")
         if len(f) < 7 or not f[0]:
             continue
@@ -22482,7 +22489,7 @@ def parse_passwd_gids(text: str) -> Dict[str, int]:
 
 def parse_getent_group(text: str, uid_min: int = 1000) -> List[Group]:
     groups = []
-    for line in text.splitlines():
+    for line in text.split("\n"):
         f = line.split(":")
         if len(f) < 4 or not f[0]:
             continue
@@ -22497,7 +22504,7 @@ def parse_getent_group(text: str, uid_min: int = 1000) -> List[Group]:
 
 
 def _shadow_rows(text: str):
-    for line in text.splitlines():
+    for line in text.split("\n"):
         f = line.split(":")
         if f[0]:
             yield f
@@ -22898,7 +22905,7 @@ def parse_dscl_names(text: str) -> Dict[str, str]:
     """Rows of `dscl . -list /Users RealName`; a value may sit on the next, indented line."""
     names: Dict[str, str] = {}
     last = None
-    for line in text.splitlines():
+    for line in text.split("\n"):  # \n only: a real name may hold U+2028 and the like
         if not line.strip():
             continue
         if line[0].isspace():
@@ -23698,7 +23705,7 @@ def _linux_checks(system):
 def parse_passwd_uid0(text):
     """Account names other than root with user ID 0 in /etc/passwd."""
     names = []
-    for line in (text or "").splitlines():
+    for line in (text or "").split("\n"):  # \n only, as the C library reads it
         if line.lstrip().startswith(("#", "+", "-")):
             continue
         fields = line.split(":")
@@ -23715,7 +23722,7 @@ def parse_passwd_uid0(text):
 
 def parse_shadow_empty(text):
     """Accounts whose password field in /etc/shadow is empty: they sign in with none."""
-    return [f[0] for f in (line.split(":") for line in (text or "").splitlines())
+    return [f[0] for f in (line.split(":") for line in (text or "").split("\n"))
             if len(f) >= 2 and f[0] and not f[0].startswith(("#", "+", "-")) and f[1] == ""]
 
 
@@ -26664,6 +26671,11 @@ LSOF = "/usr/sbin/lsof"     # ships with macOS
 LSOF_TIMEOUT_S = 15
 PROC = "/proc"
 MAX_OPEN_FILES = 200        # open files listed in a process's details
+# A command line is a local user's argv, up to megabytes: read at most this many bytes of it,
+# and end a longer one with CUT_MARK
+LIST_COMMAND_MAX = 4096     # in the listing
+INFO_COMMAND_MAX = 256 * 1024  # in a process's details
+CUT_MARK = " …"
 NO_FILES_NOTE = "Run as root to see this program's open files."
 # /proc/net/tcp's st column
 TCP_STATES = {"01": "established", "02": "syn_sent", "03": "syn_recv", "04": "fin_wait1",
@@ -26704,6 +26716,17 @@ def parse_linux_status(text):
         elif key == "Uid" and value.split():
             out["uid"] = int(value.split()[0])
     return out
+
+
+def read_cmdline(path, limit):
+    """/proc/<pid>/cmdline as one line, at most limit bytes of it read; a longer one ends
+    in CUT_MARK."""
+    with open(path, "rb") as f:
+        data = f.read(limit + 1)
+    cut = len(data) > limit
+    argv = data[:limit].rstrip(b"\x00").split(b"\x00")
+    command = " ".join(a.decode("utf-8", "replace") for a in argv if a)
+    return command + CUT_MARK if cut else command
 
 
 def parse_macos_ps(main, args, user_of):
@@ -26982,25 +27005,25 @@ class Processes:
         out = {}
         st = os.stat("/")
         own_root = (st.st_dev, st.st_ino)
-        for entry in os.listdir("/proc"):
+        for entry in os.listdir(PROC):
             if not entry.isdigit():
                 continue
+            base = "%s/%s" % (PROC, entry)
             try:
-                with open("/proc/%s/stat" % entry, encoding="utf-8", errors="replace") as f:
+                with open(base + "/stat", encoding="utf-8", errors="replace") as f:
                     row = parse_linux_stat(f.read())
-                with open("/proc/%s/status" % entry, encoding="utf-8", errors="replace") as f:
+                with open(base + "/status", encoding="utf-8", errors="replace") as f:
                     uid = parse_linux_status(f.read())["uid"]
                 if uid is None:
-                    uid = os.stat("/proc/" + entry).st_uid
-                with open("/proc/%s/cmdline" % entry, "rb") as f:
-                    argv = f.read().rstrip(b"\x00").split(b"\x00")
+                    uid = os.stat(base).st_uid
+                command = read_cmdline(base + "/cmdline", LIST_COMMAND_MAX)
             except (OSError, ValueError, IndexError):
                 continue  # gone meanwhile, or unreadable
             row["uid"] = uid
-            row["command"] = " ".join(a.decode("utf-8", "replace") for a in argv if a)
+            row["command"] = command
             try:
-                exe = os.readlink("/proc/%s/exe" % entry)  # another user's: only as root
-                st = os.stat("/proc/%s/root" % entry)
+                exe = os.readlink(base + "/exe")  # another user's: only as root
+                st = os.stat(base + "/root")
                 its_root = (st.st_dev, st.st_ino)
             except OSError:
                 exe = its_root = None
@@ -27031,11 +27054,43 @@ class Processes:
                          "path": r["path"]})
         return rows
 
-    def _ps(self, *columns):
-        proc = subprocess.run([PS, "-axww", "-o", ",".join(c + "=" for c in columns)],
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              timeout=PS_TIMEOUT_S, env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"})
-        return proc.stdout.decode("utf-8", "replace")
+    def _ps(self, *columns, line_max=LIST_COMMAND_MAX + 32):
+        """ps's row for every process, each read up to line_max bytes: a longer one (a local
+        user's huge command line) ends in CUT_MARK, and the rest is skipped, never kept."""
+        proc = subprocess.Popen([PS, "-axww", "-o", ",".join(c + "=" for c in columns)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL,
+                                env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"})
+        timed_out = []
+
+        def stop():
+            timed_out.append(True)
+            proc.kill()
+        timer = threading.Timer(PS_TIMEOUT_S, stop)
+        timer.start()
+        lines = []
+        try:
+            while True:
+                line = proc.stdout.readline(line_max + 1)
+                if not line:
+                    break
+                if len(line) > line_max and not line.endswith(b"\n"):
+                    while True:  # skip the rest of this row
+                        rest = proc.stdout.readline(65536)
+                        if not rest or rest.endswith(b"\n"):
+                            break
+                    line = line[:line_max] + CUT_MARK.encode() + b"\n"
+                lines.append(line)
+            proc.wait()
+        finally:
+            timer.cancel()
+            proc.stdout.close()
+            if proc.poll() is None:  # only when reading failed
+                proc.kill()
+                proc.wait()
+        if timed_out:
+            raise subprocess.TimeoutExpired(PS, PS_TIMEOUT_S)
+        return b"".join(lines).decode("utf-8", "replace")
 
     def _macos(self):
         main = self._ps("pid", "ppid", "uid", "pcpu", "rss", "lstart", "comm")
@@ -27140,8 +27195,7 @@ class Processes:
                 stat = parse_linux_stat(f.read())
             with open(base + "/status", encoding="utf-8", errors="replace") as f:
                 status = f.read()
-            with open(base + "/cmdline", "rb") as f:
-                argv = f.read().rstrip(b"\x00").split(b"\x00")
+            command = read_cmdline(base + "/cmdline", INFO_COMMAND_MAX)
         except (OSError, ValueError, IndexError):
             raise ProcessError(404, "not_found", "That process has already ended.") from None
         uid = parse_linux_status(status)["uid"]
@@ -27191,8 +27245,7 @@ class Processes:
         return {"pid": pid, "ppid": stat["ppid"],
                 "parent": {"pid": stat["ppid"], "name": parent_name} if parent_name else None,
                 "children": children,
-                "command": " ".join(a.decode("utf-8", "replace") for a in argv if a)
-                or "[%s]" % stat["name"],
+                "command": command or "[%s]" % stat["name"],
                 "cwd": cwd, "cwd_here": cwd_here, "started": started,
                 "user": self._user(uid) if uid is not None else None,
                 "threads": int(threads) if threads and threads.isdigit() else None,
@@ -27201,7 +27254,8 @@ class Processes:
 
     def _macos_info(self, pid):
         rows = parse_macos_ps(self._ps("pid", "ppid", "uid", "pcpu", "rss", "lstart", "comm"),
-                              self._ps("pid", "args"), self._user)
+                              self._ps("pid", "args", line_max=INFO_COMMAND_MAX + 32),
+                              self._user)
         me = next((r for r in rows if r["pid"] == pid), None)
         if me is None:
             raise ProcessError(404, "not_found", "That process has already ended.")
@@ -27308,10 +27362,13 @@ def _total_mem():
 # Tools run as argument lists, never through a shell.
 import codecs
 import collections
+import grp
 import json
 import os
+import pwd
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -27477,8 +27534,229 @@ def _first_line(*texts):
     return ""
 
 
-def update_sources(platform, elevated, which, home, owner=lambda path: os.stat(path).st_uid,
-                   uid=None):
+def brew_admin_gids(platform=None):
+    """Groups whose members can become root anyway (root's group and the administrators'), so
+    a folder they may write to is no way in for them."""
+    names = ADMIN_GROUPS["darwin" if (platform or sys.platform) == "darwin" else "linux"]
+    gids = {0}
+    for name in names:
+        try:
+            gids.add(grp.getgrnam(name).gr_gid)
+        except KeyError:
+            pass
+    return gids
+
+
+_BREW_MAX_LINKS = 40
+_BREW_CODE = ("Library", "Library/Homebrew", "Library/Homebrew/brew.sh")  # what bin/brew runs
+# read by brew when there: under the repository, and under the prefix of both the path as given
+# and the real one
+_BREW_OPTIONAL = ("Library/Taps", "etc/homebrew/brew.env")
+
+
+def _walk(path, lstat, readlink, check):
+    """The real path of path, found one name at a time from / with every link followed by
+    hand, and every entry visited on the way (/, each folder, each link) passed to check(path,
+    stat), which returns False to refuse. None when refused, missing or looping."""
+    parts = [p for p in path.split("/") if p]
+    current, hops = "/", 0
+    if not check("/", lstat("/")):
+        return None
+    while parts:
+        name = parts.pop(0)
+        if name == ".":
+            continue
+        if name == "..":
+            current = os.path.dirname(current)
+            continue
+        entry = os.path.join(current, name)
+        st = lstat(entry)
+        if not check(entry, st):
+            return None
+        if stat.S_ISLNK(st.st_mode):
+            hops += 1
+            if hops > _BREW_MAX_LINKS:
+                return None
+            target = readlink(entry)
+            if target.startswith("/"):
+                current = "/"
+            parts = [p for p in target.split("/") if p] + parts
+        else:
+            current = entry
+    return current
+
+
+def _read_text(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+_ACCOUNT_ID = re.compile(r"[0-9]+")
+_ACCOUNT_ID_MAX = 4294967294  # (uid_t) -1 is "none"
+
+
+def _account_id(text):
+    """A user or group number: ASCII digits only, 0 to _ACCOUNT_ID_MAX; else ValueError."""
+    if not _ACCOUNT_ID.fullmatch(text) or int(text) > _ACCOUNT_ID_MAX:
+        raise ValueError("not an account number")
+    return int(text)
+
+
+def _colon_rows(text, fields, ids):
+    """The rows of an /etc/passwd or /etc/group text, lines ended at \n only (str.splitlines
+    would also break at U+2028 inside a field), with the fields at `ids` as numbers. Blank and
+    # lines are skipped; a line with fewer than `fields` fields, a NIS +/- line or a number
+    that can't be read is a ValueError: fail closed."""
+    rows = []
+    for line in text.split("\n"):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        f = line.split(":")
+        if len(f) < fields or not f[0] or f[0].startswith(("+", "-")):
+            raise ValueError("unreadable line")
+        for i in ids:
+            f[i] = _account_id(f[i])
+        rows.append(f)
+    return rows
+
+
+def _nss_local_only(text):
+    """"files" when nsswitch.conf has one passwd and one group line (and at most one
+    initgroups line), each naming only files (actions in [...] aside); "systemd" when some
+    name files then systemd (stock Debian, Ubuntu and Arch: systemd's userdb, which
+    /etc/passwd doesn't show, must then be enumerated too); None for anything else (sss, ldap,
+    nis, compat: a directory)."""
+    found = {}
+    for line in text.split("\n"):
+        line = line.split("#", 1)[0]
+        key, sep, rest = line.partition(":")
+        key = key.strip()
+        if sep and key in ("passwd", "group", "initgroups"):
+            if key in found:
+                return None  # which line counts isn't ours to guess
+            found[key] = re.sub(r"\[[^\]]*\]", " ", rest).split()
+    if not {"passwd", "group"} <= set(found):
+        return None
+    if not all(names in (["files"], ["files", "systemd"]) for names in found.values()):
+        return None
+    return "systemd" if any("systemd" in names for names in found.values()) else "files"
+
+
+def brew_own_gids(uid, read=_read_text, platform=None, getgrgid=grp.getgrgid,
+                  getpwall=pwd.getpwall, getgrall=grp.getgrall):
+    """{uid's primary group} when it is the user's private group, as Linuxbrew's installer
+    gives its folders (ug=rwx), and accounts are local only: /etc/nsswitch.conf names only
+    files (or files then systemd) for passwd, group and initgroups, once each; every line of
+    /etc/passwd and /etc/group can be read (no NIS +/- lines, numbers ASCII digits up to
+    4294967294); the user has one line in /etc/passwd, which names the group; /etc/group has
+    exactly one line with that number, named after the user, with no other member; no other
+    /etc/passwd line has it as primary group; and the system's own lookup gives that group the
+    same name and no other member. With systemd listed, the system's full account lists (with
+    userdb) must show no other account with that primary group and one group with that
+    number, the user's, with no other member. Otherwise (a directory account, a missing file,
+    any error) and on macOS, empty."""
+    if (platform or sys.platform) == "darwin":
+        return set()
+    try:
+        sources = _nss_local_only(read("/etc/nsswitch.conf"))
+        if sources is None:
+            return set()
+        users = _colon_rows(read("/etc/passwd"), 4, (2, 3))
+        groups = _colon_rows(read("/etc/group"), 3, (2,))
+        mine = [u for u in users if u[2] == uid]
+        if len(mine) != 1:
+            return set()
+        name, gid = mine[0][0], mine[0][3]
+        lines = [g for g in groups if g[2] == gid]
+        members = {m for m in (lines[0][3] if len(lines) == 1 and len(lines[0]) > 3 else "")
+                   .split(",") if m}
+        if len(lines) != 1 or lines[0][0] != name or members - {name}:
+            return set()
+        if any(u is not mine[0] and u[3] == gid for u in users):
+            return set()
+        group = getgrgid(gid)
+        if group.gr_name != name or set(group.gr_mem) - {name}:
+            return set()
+        if sources == "systemd":
+            if any(p.pw_gid == gid and p.pw_uid != uid for p in getpwall()):
+                return set()
+            same = [g for g in getgrall() if g.gr_gid == gid]
+            if len(same) != 1 or same[0].gr_name != name or set(same[0].gr_mem) - {name}:
+                return set()
+    except Exception:  # noqa: BLE001 - any surprise: the rule doesn't apply
+        return set()
+    return {gid}
+
+
+def brew_trusted(path, uid, lstat=os.lstat, readlink=os.readlink, admin_gids=None,
+                 own_gids=None):
+    """_brew_trusted, False on any error: a check that breaks never runs brew, nor stops the
+    other sources."""
+    try:
+        return _brew_trusted(path, uid, lstat, readlink, admin_gids, own_gids)
+    except Exception:  # noqa: BLE001 - a broken check means "not trusted"
+        return False
+
+
+def _brew_trusted(path, uid, lstat, readlink, admin_gids, own_gids):
+    """True when no account but uid, root and administrators can change what running `path`
+    runs: every entry on the way from / to the program (each folder, and each link, whose own
+    mode means nothing but whose owner does), the program (a regular, executable file), and the
+    Homebrew code it runs (_BREW_CODE in the folder above its bin folder). Each is owned by uid
+    or root, not writable by others, and writable by its group only when that is an
+    administrators' group or uid's own private group (brew_own_gids). Links are followed by
+    hand, never by the system, so nobody else can swap one in between this check and the run."""
+    if admin_gids is None:
+        admin_gids = brew_admin_gids()
+    if own_gids is None:
+        own_gids = brew_own_gids(uid)
+    writers = set(admin_gids) | set(own_gids)  # groups that may write
+
+    def check(_entry, st):
+        if st.st_uid not in (uid, 0):
+            return False
+        if stat.S_ISLNK(st.st_mode):
+            return True
+        return not (st.st_mode & 0o002 or (st.st_mode & 0o020 and st.st_gid not in writers))
+
+    def regular(where, executable):
+        real = _walk(where, lstat, readlink, check)
+        if real is None:
+            return None
+        st = lstat(real)
+        if not stat.S_ISREG(st.st_mode) or (executable and not st.st_mode & 0o111):
+            return None
+        return real
+    try:
+        real = regular(path, True)
+        if real is None:
+            return False
+        repo = os.path.dirname(os.path.dirname(real))
+        for rel in _BREW_CODE:
+            where = os.path.join(repo, rel)
+            if rel.endswith(".sh"):
+                if regular(where, False) is None:
+                    return False
+            elif _walk(where, lstat, readlink, check) is None:
+                return False
+        given = os.path.dirname(os.path.dirname(os.path.normpath(path)))
+        for where in dict.fromkeys(os.path.join(prefix, rel) for prefix in (repo, given)
+                                   for rel in _BREW_OPTIONAL):
+            while True:  # missing is fine when the nearest folder that is there passes
+                try:
+                    if _walk(where, lstat, readlink, check) is None:
+                        return False
+                    break
+                except FileNotFoundError:
+                    if where == os.path.dirname(where):
+                        return False
+                    where = os.path.dirname(where)
+    except OSError:
+        return False
+    return True
+
+
+def update_sources(platform, elevated, which, home, trusted=brew_trusted, uid=None):
     """The sources on this computer: [{id, name, refresh, list, ok, parse, env, note}], in
     the order they're checked. refresh runs first when not None (and its failure is noted, not
     fatal); list's exit code must be in ok."""
@@ -27518,7 +27796,7 @@ def update_sources(platform, elevated, which, home, owner=lambda path: os.stat(p
             out.append({"id": "pacman", "name": "pacman packages", "refresh": None,
                         "list": ["checkupdates"] if checkupdates else ["pacman", "-Qu"],
                         "ok": (0, 2) if checkupdates else (0, 1), "parse": parse_pacman,
-                        "env": env,
+                        "env": env, "private_db": checkupdates,
                         "note": None if checkupdates else "The package database wasn't "
                         "refreshed: install pacman-contrib for checkupdates.",
                         # a selection would be a partial upgrade, which Arch doesn't support
@@ -27538,11 +27816,11 @@ def update_sources(platform, elevated, which, home, owner=lambda path: os.stat(p
 
     def mine(path):
         try:
-            return owner(path) == me
-        except OSError:
+            return bool(trusted(path, me))
+        except Exception:  # noqa: BLE001 - a broken check never stops the other sources
             return False
     # Running another user's brew would run their code (its Ruby) as this user: the first one
-    # this user owns, or none.
+    # that only this user (or root, or an administrator) can change, or none.
     brew = next((path for path in brews if mine(path)), brews[0] if brews else None)
     if brew:
         note, skip = None, elevated
@@ -27551,8 +27829,9 @@ def update_sources(platform, elevated, which, home, owner=lambda path: os.stat(p
                     "runs as root.")
         elif not mine(brew):
             skip = True
-            note = ("Homebrew here belongs to another user, so it isn't checked: run "
-                    "SimpleAdmin as that user to see its updates.")
+            note = ("Homebrew here belongs to another user (or sits in a folder another user "
+                    "can change), so it isn't checked: run SimpleAdmin as that user to see its "
+                    "updates.")
         brew_env = {"LC_ALL": "C", "PATH": os.path.dirname(brew) + ":" + UPDATES_PATH,
                     "HOME": home or "/", "HOMEBREW_NO_AUTO_UPDATE": "1",
                     "HOMEBREW_NO_ENV_HINTS": "1", "HOMEBREW_NO_ANALYTICS": "1",
@@ -27562,7 +27841,9 @@ def update_sources(platform, elevated, which, home, owner=lambda path: os.stat(p
                     "list": [brew, "outdated", "--json=v2"], "ok": (0, 1),
                     "parse": parse_brew_outdated, "env": brew_env, "note": note,
                     "install_all": [brew, "upgrade"], "install_some": [brew, "upgrade"],
-                    "needs_root": False})
+                    "needs_root": False,
+                    # checked again right before an install: time has passed since the check
+                    "still_trusted": lambda: mine(brew)})
     for source in out:
         source.setdefault("needs_root", True)
         source["can_select"] = source.get("install_some") is not None
@@ -27631,8 +27912,14 @@ def check_source(source, run):
                                                   exc.strerror or exc)
         if why:
             notes.append("Refreshing the list failed (%s), so it may be out of date." % why)
+    env, private = source["env"], None
     try:
-        code, out, err = run(source["list"], source["env"], UPDATES_LIST_TIMEOUT_S)
+        if source.get("private_db"):
+            # checkupdates' own default, /tmp/checkup-db-<uid>, is a name another local user
+            # can take first and fill with links: a new folder only this account can open
+            private = tempfile.mkdtemp(prefix="simpleadmin-checkup-")
+            env = dict(env, CHECKUPDATES_DB=private)
+        code, out, err = run(source["list"], env, UPDATES_LIST_TIMEOUT_S)
         if code not in source["ok"]:
             raise UpdatesError(_first_line(err, out) or "%s ended with code %d"
                                % (os.path.basename(source["list"][0]), code))
@@ -27645,6 +27932,9 @@ def check_source(source, run):
     except OSError as exc:
         result["error"] = "%s couldn't be started: %s" % (
             os.path.basename(source["list"][0]), exc.strerror or exc)
+    finally:
+        if private:
+            shutil.rmtree(private, ignore_errors=True)  # never follows the links in it
     result["note"] = " ".join(notes) or None
     return result
 
@@ -27655,8 +27945,10 @@ class Updates:
 
     def __init__(self, elevated, run=_run_tool, which=_which, platform=None,
                  exists=os.path.exists, home=None, clock=time.time, thread=threading.Thread,
-                 spawn=_spawn_install, sleep=time.sleep, say=None, power_pending=lambda: None):
+                 spawn=_spawn_install, sleep=time.sleep, say=None, power_pending=lambda: None,
+                 brew_trusted=brew_trusted):
         self._elevated = elevated
+        self._brew_trusted = brew_trusted
         self._run = run
         self._which = which
         self._platform = platform or sys.platform
@@ -27721,7 +28013,7 @@ class Updates:
         results, defs = [], {}
         try:
             sources = update_sources(self._platform, bool(self._elevated()), self._which,
-                                     self._home)
+                                     self._home, trusted=self._brew_trusted)
             defs = {s["id"]: s for s in sources if not s.get("skip")}
             for source in sources:
                 result = check_source(source, self._run)
@@ -27795,6 +28087,9 @@ class Updates:
             if ids and not source["can_select"]:
                 raise UpdatesError("%s installs all its updates at once, not a selection."
                                    % source["name"], 400, "select_not_supported")
+            if source.get("still_trusted") and not source["still_trusted"]():
+                raise UpdatesError("%s here has changed hands since the check: check again."
+                                   % source["name"], 409, "not_checked")
             listed = {u["id"] for u in result["updates"]}
             if any(i not in listed or i.startswith("-") for i in ids):
                 raise UpdatesError("An update asked for isn't in the last check: check "
@@ -29987,13 +30282,20 @@ def log_matcher(q, text=True):
         if e["level"] not in levels or (e["time"] is not None
                                         and not since <= e["time"] <= until):
             return False
-        if pid is not None and e.get("pid") != pid:
+        # An entry too large to read whole (cut) passes a filter on what couldn't be read: its
+        # process, account, name or text past the cut, so a filter can't hide it.
+        unread = e.get("unread") or ()
+        if pid is not None and e.get("pid") != pid and "pid" not in unread:
             return False
         if unit and unit not in ((e.get("source") or "").casefold(),
-                                 (e.get("unit") or "").casefold()):
+                                 (e.get("unit") or "").casefold()) \
+                and "source" not in unread and "unit" not in unread:
             return False
-        if user and user != (e.get("user") or "") and user != str(e.get("uid", "")):
+        if user and user != (e.get("user") or "") and user != str(e.get("uid", "")) \
+                and "user" not in unread:
             return False
+        if e.get("cut"):
+            return True
         message = e["message"]
         if check_text and not (found(message) or found(e.get("source") or "")):
             return False
@@ -30034,6 +30336,10 @@ def _matches(entries, q, helper, deadline, stop=None):
             if match(e):
                 if helper is None:
                     yield e
+                elif e.get("cut"):  # its text can't be searched; after the newer ones waiting
+                    if batch:
+                        yield from verdicts()
+                    yield e
                 else:
                     batch.append(e)
                     if len(batch) >= _REGEX_BATCH:
@@ -30058,6 +30364,8 @@ def log_page(entries, q, regex_entry_s=LOG_REGEX_ENTRY_S, deadline=None):
             helper = RegexHelper(q["pattern"], regex_entry_s)
         matches = _matches(entries, q, helper, deadline)
         for e in matches:
+            # entries with a borrowed time come after the real ones at that time (the readers
+            # see to it), so a skip takes the real ones, shown last page, first
             if skip and e["time"] == q["until"]:
                 skip -= 1
                 continue
@@ -30202,10 +30510,18 @@ def _journal_text(value):
     return value if isinstance(value, str) else ""
 
 
+def _journal_priority(value):
+    """A PRIORITY as 0-7, or None; of several (a list), the most severe that can be read."""
+    values = value if isinstance(value, list) else [value]
+    found = [p for p in (_int_or_none(v) if isinstance(v, (str, int)) else None for v in values)
+             if p is not None and 0 <= p <= 7]
+    return min(found) if found else None
+
+
 def journald_entry(obj, users):
     """One `journalctl -o json` object as a log entry."""
-    priority = _int_or_none(obj.get("PRIORITY"))
-    level = _JOURNAL_LEVELS[priority] if priority is not None and 0 <= priority <= 7 else "info"
+    priority = _journal_priority(obj.get("PRIORITY"))
+    level = _JOURNAL_LEVELS[priority] if priority is not None else "info"
     stamp = _int_or_none(obj.get("__REALTIME_TIMESTAMP")) or 0
     fields = {}
     for key, value in obj.items():
@@ -30607,15 +30923,149 @@ def open_log_file(root, rel):
     return os.fdopen(file_fd, "rb")
 
 
-def run_lines(argv, deadline, stop=None):
+def _in_range(t, q):
+    return min(max(t, q["since"]), q["until"])
+
+
+def _borrow_time(waiting, t, q):
+    """Empties `waiting` (untimed cut entries), each given the time t within q's range."""
+    held = list(waiting)
+    waiting.clear()
+    for e in held:
+        e["time"] = _in_range(t, q)
+        yield e
+
+
+class LogCutLine(str):
+    """The start of a line longer than run_lines keeps; size is its whole length in bytes."""
+    size = 0
+
+
+_CUT_FIRST_PART = 2000  # characters of a too-large entry's message shown
+_CUT_HOLD_MAX = 50  # untimed cut entries held for the next entry's time at most
+LOG_CUT_NOTE = ("%d %s too large to show whole: shown with the start of the message, and "
+                "what else could be read.")
+_JSON_DECODER = json.JSONDecoder()
+_JSON_SPACE = re.compile(r"[ \t\r\n]*")
+
+
+def _cut_string(text, pos):
+    """The start of a JSON string that begins at text[pos] and is cut short: at most
+    _CUT_FIRST_PART characters, read from a bounded slice."""
+    part = text[pos:pos + 6 * _CUT_FIRST_PART]
+    for end in range(len(part), max(len(part) - 6, -1), -1):  # an escape cut in two
+        try:
+            return json.loads('"%s"' % part[:end])[:_CUT_FIRST_PART]
+        except ValueError:
+            continue
+    return ""
+
+
+def _cut_json(text, keys, message_key):
+    """What can be read from the start of a JSON object cut short: its top-level `keys` that
+    are whole (read in order, as a JSON reader would, so text inside a value can never pass for
+    a field), and message_key's value as far as it goes. Each value is read once: linear."""
+    obj, first, seen = {}, "", set()
+    pos = _JSON_SPACE.match(text).end()
+    if text[pos:pos + 1] == "{":
+        pos += 1
+        while True:
+            pos = _JSON_SPACE.match(text, pos).end()
+            if text[pos:pos + 1] == ",":
+                pos = _JSON_SPACE.match(text, pos + 1).end()
+            try:
+                key, pos = _JSON_DECODER.raw_decode(text, pos)
+            except ValueError:
+                break
+            pos = _JSON_SPACE.match(text, pos).end()
+            if not isinstance(key, str) or text[pos:pos + 1] != ":":
+                break
+            pos = _JSON_SPACE.match(text, pos + 1).end()
+            try:
+                value, pos = _JSON_DECODER.raw_decode(text, pos)
+            except ValueError:  # cut inside this value: nothing after it can be read
+                if key == message_key and text[pos:pos + 1] == '"':
+                    first = _cut_string(text, pos + 1)
+                break
+            if key == message_key:
+                first = value[:_CUT_FIRST_PART] if isinstance(value, str) else ""
+            elif key in seen:  # twice: neither can be trusted
+                obj.pop(key, None)
+            elif key in keys:
+                obj[key] = value
+            seen.add(key)
+    obj[message_key] = first
+    return obj
+
+
+def _cut_message(line, first):
+    text = "Entry too large to show (%d KB)" % (line.size // 1024)
+    return text + "; first part: " + first if first else text
+
+
+# journald sets the _ and __ fields itself (a program can't); SYSLOG_PID is the program's say,
+# so it never names a cut entry's process
+_JOURNAL_CUT_KEYS = ("__CURSOR", "__REALTIME_TIMESTAMP", "PRIORITY", "_PID", "_UID",
+                     "SYSLOG_IDENTIFIER", "_COMM", "_SYSTEMD_UNIT")
+_UNIFIED_CUT_KEYS = ("timestamp", "messageType", "processImagePath", "processID", "userID",
+                     "subsystem", "category", "machTimestamp", "eventType")
+
+
+def _most_severe(levels):
+    return next((level for level in LOG_LEVELS if level in levels), "info")
+
+
+def journald_cut_entry(line, users, levels=LOG_LEVELS):
+    """A placeholder entry for a journalctl JSON line cut short (a LogCutLine). journalctl
+    chose it for one of `levels`: with its PRIORITY past the cut, it gets the most severe."""
+    obj = _cut_json(line, _JOURNAL_CUT_KEYS, "MESSAGE")
+    e = journald_entry(obj, users)
+    priority = obj.get("PRIORITY")
+    if not isinstance(priority, (str, int)) or _journal_priority(priority) is None:
+        e["level"] = _most_severe(levels)  # missing, several or unusable
+    e["message"] = _cut_message(line, obj["MESSAGE"])
+    e["cut"] = True
+    e["unread"] = [name for name, key in (("pid", "_PID"), ("user", "_UID"),
+                                          ("source", "SYSLOG_IDENTIFIER"),
+                                          ("unit", "_SYSTEMD_UNIT")) if key not in obj]
+    return e
+
+
+def unified_cut_entry(line, users, levels=LOG_LEVELS):
+    """A placeholder entry for a `log show` JSON line cut short (a LogCutLine), as above."""
+    obj = _cut_json(line, _UNIFIED_CUT_KEYS, "eventMessage")
+    e = unified_entry(obj, users)
+    kind = obj.get("messageType")
+    if not isinstance(kind, str) or kind.lower() not in _UNIFIED_LEVELS:
+        e["level"] = _most_severe(levels)
+    e["message"] = _cut_message(line, obj["eventMessage"])
+    e["cut"] = True
+    e["unread"] = [name for name, key in (("pid", "processID"), ("user", "userID"),
+                                          ("source", "processImagePath"),
+                                          ("unit", "subsystem")) if key not in obj]
+    return e
+
+
+def run_lines(argv, deadline, stop=None, line_max=_STREAM_LINE_MAX):
     """The lines a tool prints, read as they come; LogsTimeUp at the deadline, or within about a
     second of the `stop` event being set (even while the tool prints nothing). Closing the
     generator (enough found) ends the tool. A tool that prints nothing and fails is a LogsError
-    (502) with what it said, not an empty log."""
+    (502) with what it said, not an empty log. At most line_max bytes of a line are kept (a local
+    user can write a journald entry of hundreds of MB): the rest is skipped, and that line comes
+    as a LogCutLine, so the lines after it still come."""
     errors = tempfile.TemporaryFile()
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=errors, env=_TOOL_ENV, close_fds=True)
-    buf = b""
+    buf = bytearray()
+    size = 0  # bytes of the current line, kept or not
+
+    def line():
+        text = buf.decode("utf-8", "replace")
+        if size <= line_max:
+            return text
+        text = LogCutLine(text)
+        text.size = size
+        return text
     printed = False
     try:
         fd = proc.stdout.fileno()
@@ -30629,13 +31079,19 @@ def run_lines(argv, deadline, stop=None):
             chunk = os.read(fd, 65536)
             if not chunk:
                 break
-            buf += chunk
             printed = True
-            *lines, buf = buf.split(b"\n")
-            for line in lines:
-                yield line.decode("utf-8", "replace")
-        if buf:
-            yield buf.decode("utf-8", "replace")
+            start = 0
+            while True:  # newlines are looked for in the new chunk only
+                nl = chunk.find(b"\n", start)
+                piece = chunk[start:] if nl < 0 else chunk[start:nl]
+                size += len(piece)
+                buf += piece[:max(line_max - len(buf), 0)]
+                if nl < 0:
+                    break
+                yield line()
+                buf, size, start = bytearray(), 0, nl + 1
+        if size:
+            yield line()
         if proc.wait() != 0 and not printed:
             errors.seek(0)
             said = " ".join(errors.read(400).decode("utf-8", "replace").split())
@@ -30798,9 +31254,14 @@ class Logs:
                 deadline = self._clock() + LOG_READ_LIMIT_S
                 source = {"journald": self._journald_entries, "unified": self._unified_entries,
                           "file": self._file_entries}[kind]
-                page = use(source(q, deadline, path, stop), time.monotonic() + LOG_READ_LIMIT_S)
+                cut = {"n": 0}
+                page = use(source(q, deadline, path, stop, cut),
+                           time.monotonic() + LOG_READ_LIMIT_S)
             finally:
                 slots.release()
+            if cut["n"]:
+                notes.append(LOG_CUT_NOTE % (cut["n"], "entry was" if cut["n"] == 1
+                                             else "entries were"))
         page.update(source="system", kind=kind, elevated=bool(elevated), notes=notes)
         return page
 
@@ -30983,27 +31444,48 @@ class Logs:
                 return True
         return None
 
-    def _journald_entries(self, q, deadline, _path, stop=None):
+    def _journald_entries(self, q, deadline, _path, stop=None, cut=None):
         lines = self._lines(journalctl_argv(q), deadline, stop)
         reached = q["until"]
+        prev, waiting = None, []  # untimed cut entries waiting for the next entry's time
         try:
             for line in lines:
+                if isinstance(line, LogCutLine):  # shown shortened, never dropped
+                    e = journald_cut_entry(line, self._users, q["levels"])
+                    if cut is not None:
+                        cut["n"] += 1
+                    if not e["time"]:
+                        # its time was past the cut: the time of the entry before it (or, for
+                        # the first, after it), within the range
+                        e["time_unread"] = True
+                        if prev is None:
+                            waiting.append(e)
+                            if len(waiting) >= _CUT_HOLD_MAX:
+                                yield from _borrow_time(waiting, q["until"], q)
+                            continue
+                        e["time"] = _in_range(prev, q)
+                    yield e
+                    continue
                 try:
                     obj = json.loads(line)
                 except ValueError:
                     continue
                 if isinstance(obj, dict):
                     e = journald_entry(obj, self._users)
+                    prev = e["time"]
                     reached = min(reached, e["time"])
-                    yield e
+                    yield e  # first: the held ones come after the real entry at their time
+                    yield from _borrow_time(waiting, prev, q)
+            yield from _borrow_time(waiting, q["until"], q)  # nothing with a time came
         except LogsTimeUp:
+            yield from _borrow_time(waiting, q["until"], q)
             raise LogsTimeUp(reached=reached) from None
         finally:
             close = getattr(lines, "close", None)
             if close:
                 close()
 
-    def _unified_entries(self, q, deadline, _path, stop=None):
+    def _unified_entries(self, q, deadline, _path, stop=None, cut=None):
         end = math.ceil(q["until"])
         floor = math.floor(q["since"])
         if not unified_types(q):
@@ -31022,7 +31504,26 @@ class Logs:
             if window is None:  # too much in this window: read it again in smaller pieces
                 ceiling = span = max(1, span // 2)
                 continue
+            prev, waiting = None, []  # as in _journald_entries, in log show's (oldest first) order
             for line in window:
+                if isinstance(line, LogCutLine) and line.startswith("{"):
+                    e = unified_cut_entry(line, self._users, q["levels"])
+                    if cut is not None:
+                        cut["n"] += 1
+                    if not e["time"]:
+                        e["time_unread"] = True
+                        if prev is None:
+                            waiting.append(e)
+                            if len(waiting) >= _CUT_HOLD_MAX:
+                                found.extend(_borrow_time(waiting, min(end, q["until"]), q))
+                        else:
+                            e["time"] = _in_range(prev, q)
+                            found.append(e)
+                        continue
+                    if upper is not None and e["time"] >= upper:
+                        continue  # came in the previous window
+                    found.append(e)
+                    continue
                 if not line.startswith("{"):
                     continue
                 try:
@@ -31034,10 +31535,15 @@ class Logs:
                         or obj.get("eventType", "logEvent") != "logEvent":
                     continue
                 e = unified_entry(obj, self._users)
+                prev = e["time"]
+                # untimed: never taken for a repeat of the last window's
+                found.extend(_borrow_time(waiting, prev, q))
                 if upper is not None and e["time"] >= upper:
                     continue
                 found.append(e)
-            found.sort(key=lambda e: e["time"], reverse=True)  # stable: same-time order kept
+            found.extend(_borrow_time(waiting, min(end, q["until"]), q))
+            # newest first, real entries before borrowed times at the same time; stable
+            found.sort(key=lambda e: (e["time"], not e.get("time_unread")), reverse=True)
             yield from found
             if self._clock() > deadline or (stop is not None and stop.is_set()):
                 raise LogsTimeUp(reached=start)
@@ -31066,7 +31572,7 @@ class Logs:
                 close()
         return out
 
-    def _file_entries(self, q, deadline, path, stop=None):
+    def _file_entries(self, q, deadline, path, stop=None, cut=None):
         now = time.time()
         reached = q["until"]
         for offset, line in _lines_backwards(path, below=q["before"]):

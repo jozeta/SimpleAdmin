@@ -105,7 +105,18 @@ The design limits who can reach the login, protects the session, and keeps each 
    Updates: an install takes ids from the last check's listing of one tool (none starting with
    `-`), as one job at a time, with no input and in its own session, so it keeps going if the page
    or SimpleAdmin goes away (stopping `apt` halfway can break the system). Homebrew is never run
-   as root, nor when it belongs to another account (that would run their code). Nothing is
+   as root, nor when another account or group could change the program, any folder or link on
+   the way to it, or the Homebrew code and settings it reads (`Library/Homebrew/brew.sh` and its
+   folders, `Library/Taps`, `etc/homebrew/brew.env`): that would run their code. Root,
+   administrators and, on Linux, the user's private group may; that group only when accounts
+   are local: `/etc/nsswitch.conf` names only `files` or `files systemd` for passwd and group
+   (and initgroups when set), one line each (with systemd, the full account lists, userdb
+   included, must agree too); every line of `/etc/passwd` and `/etc/group` can be read (no NIS
+   `+`/`-` lines, numbers ASCII digits up to 4294967294); the group is the user's primary group
+   there, with exactly one `/etc/group` line, named after them, no other member, nobody else's
+   primary group; and the system's own lookup agrees. Directory (LDAP, sssd, NIS) accounts, a
+   missing file or any error get the strict rule. Links are followed one at a time and each is
+   checked; this is checked again right before an install. Nothing is
    accepted on the owner's behalf (licences, passwords). Restart, shut down and Stop wait for an
    install, and an install waits for a restart or shutdown that has been asked for.
    Power: restart and shut down run a second after the answer, as root only, behind a confirmation

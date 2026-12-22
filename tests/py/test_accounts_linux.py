@@ -111,6 +111,29 @@ class ParserTests(unittest.TestCase):
         self.assertIsNone(sa.parse_shadow_locked("x:*:1", today=20000)["x"])
         self.assertEqual(sa.parse_shadow_locked("", today=20000), {})
 
+    def test_line_separators_in_a_field_do_not_hide_an_account(self):
+        # chfn lets a user put U+2028 (or U+0085, U+2029) in their GECOS: only \n ends a row
+        for sep in ("\u2028", "\u2029", "\x85", "\x1c", "\x0b", "\x0c"):
+            text = ("root:x:0:0:root:/root:/bin/bash\n"
+                    "mallory:x:1002:1002:a" + sep + "b,room:/home/mallory:/bin/bash\n")
+            users = {u.name: u for u in sa.parse_getent_passwd(text, 1000)}
+            self.assertIn("mallory", users, repr(sep))
+            self.assertEqual(users["mallory"].full_name, "a" + sep + "b")
+            self.assertEqual(sa.parse_passwd_gids(text)["mallory"], 1002)
+            groups = {g.name: g for g in sa.parse_getent_group(
+                "staff" + sep + "x:x:50:mallory\nusers:x:100:a" + sep + "b,mallory\n")}
+            self.assertEqual(groups["users"].members, ["a" + sep + "b", "mallory"])
+            shadow = sa.parse_shadow_locked("mallory" + sep + "x:*:1:0:99999:7::1:\n", 20000)
+            self.assertEqual(list(shadow), ["mallory" + sep + "x"])
+
+    def test_a_carriage_return_in_a_field_does_not_hide_an_account(self):
+        # the real Runner: text-mode pipes would turn the \r into a line break before parsing
+        code, out, _err = sa.Runner()(
+            ["/usr/bin/printf", "mallory:x:1002:1002:a\\rb:/home/mallory:/bin/bash\\n"])
+        self.assertEqual((code, out), (0, "mallory:x:1002:1002:a\rb:/home/mallory:/bin/bash\n"))
+        users = {u.name: u for u in sa.parse_getent_passwd(out, 1000)}
+        self.assertEqual(users["mallory"].full_name, "a\rb")
+
     def test_negative_expiry_means_never(self):
         locked = sa.parse_shadow_locked(fixture("getent_shadow.txt"), today=20000)
         self.assertIs(locked["dan"], False)       # expire -1: never, per glibc and pam_unix
@@ -599,13 +622,12 @@ class RunnerTests(unittest.TestCase):
         from unittest import mock
         with mock.patch.object(sa.subprocess, "run") as run:
             run.return_value.returncode = 0
-            run.return_value.stdout = ""
-            run.return_value.stderr = ""
-            sa.Runner()(["/bin/true"])
+            run.return_value.stdout = b"\xc3\xa5\xff\r\n"
+            run.return_value.stderr = b"err"
+            self.assertEqual(sa.Runner()(["/bin/true"]), (0, "\u00e5\ufffd\r\n", "err"))
         kw = run.call_args.kwargs
-        self.assertEqual(kw["encoding"], "utf-8")
-        self.assertEqual(kw["errors"], "replace")
-        self.assertNotIn("text", kw)
+        for text_mode in ("encoding", "errors", "text", "universal_newlines"):
+            self.assertNotIn(text_mode, kw)  # bytes: a \r stays a \r
         self.assertFalse(kw["shell"])
 
 

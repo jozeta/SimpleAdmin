@@ -4,10 +4,13 @@
 # Tools run as argument lists, never through a shell.
 import codecs
 import collections
+import grp
 import json
 import os
+import pwd
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -173,8 +176,229 @@ def _first_line(*texts):
     return ""
 
 
-def update_sources(platform, elevated, which, home, owner=lambda path: os.stat(path).st_uid,
-                   uid=None):
+def brew_admin_gids(platform=None):
+    """Groups whose members can become root anyway (root's group and the administrators'), so
+    a folder they may write to is no way in for them."""
+    names = ADMIN_GROUPS["darwin" if (platform or sys.platform) == "darwin" else "linux"]
+    gids = {0}
+    for name in names:
+        try:
+            gids.add(grp.getgrnam(name).gr_gid)
+        except KeyError:
+            pass
+    return gids
+
+
+_BREW_MAX_LINKS = 40
+_BREW_CODE = ("Library", "Library/Homebrew", "Library/Homebrew/brew.sh")  # what bin/brew runs
+# read by brew when there: under the repository, and under the prefix of both the path as given
+# and the real one
+_BREW_OPTIONAL = ("Library/Taps", "etc/homebrew/brew.env")
+
+
+def _walk(path, lstat, readlink, check):
+    """The real path of path, found one name at a time from / with every link followed by
+    hand, and every entry visited on the way (/, each folder, each link) passed to check(path,
+    stat), which returns False to refuse. None when refused, missing or looping."""
+    parts = [p for p in path.split("/") if p]
+    current, hops = "/", 0
+    if not check("/", lstat("/")):
+        return None
+    while parts:
+        name = parts.pop(0)
+        if name == ".":
+            continue
+        if name == "..":
+            current = os.path.dirname(current)
+            continue
+        entry = os.path.join(current, name)
+        st = lstat(entry)
+        if not check(entry, st):
+            return None
+        if stat.S_ISLNK(st.st_mode):
+            hops += 1
+            if hops > _BREW_MAX_LINKS:
+                return None
+            target = readlink(entry)
+            if target.startswith("/"):
+                current = "/"
+            parts = [p for p in target.split("/") if p] + parts
+        else:
+            current = entry
+    return current
+
+
+def _read_text(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+_ACCOUNT_ID = re.compile(r"[0-9]+")
+_ACCOUNT_ID_MAX = 4294967294  # (uid_t) -1 is "none"
+
+
+def _account_id(text):
+    """A user or group number: ASCII digits only, 0 to _ACCOUNT_ID_MAX; else ValueError."""
+    if not _ACCOUNT_ID.fullmatch(text) or int(text) > _ACCOUNT_ID_MAX:
+        raise ValueError("not an account number")
+    return int(text)
+
+
+def _colon_rows(text, fields, ids):
+    """The rows of an /etc/passwd or /etc/group text, lines ended at \n only (str.splitlines
+    would also break at U+2028 inside a field), with the fields at `ids` as numbers. Blank and
+    # lines are skipped; a line with fewer than `fields` fields, a NIS +/- line or a number
+    that can't be read is a ValueError: fail closed."""
+    rows = []
+    for line in text.split("\n"):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        f = line.split(":")
+        if len(f) < fields or not f[0] or f[0].startswith(("+", "-")):
+            raise ValueError("unreadable line")
+        for i in ids:
+            f[i] = _account_id(f[i])
+        rows.append(f)
+    return rows
+
+
+def _nss_local_only(text):
+    """"files" when nsswitch.conf has one passwd and one group line (and at most one
+    initgroups line), each naming only files (actions in [...] aside); "systemd" when some
+    name files then systemd (stock Debian, Ubuntu and Arch: systemd's userdb, which
+    /etc/passwd doesn't show, must then be enumerated too); None for anything else (sss, ldap,
+    nis, compat: a directory)."""
+    found = {}
+    for line in text.split("\n"):
+        line = line.split("#", 1)[0]
+        key, sep, rest = line.partition(":")
+        key = key.strip()
+        if sep and key in ("passwd", "group", "initgroups"):
+            if key in found:
+                return None  # which line counts isn't ours to guess
+            found[key] = re.sub(r"\[[^\]]*\]", " ", rest).split()
+    if not {"passwd", "group"} <= set(found):
+        return None
+    if not all(names in (["files"], ["files", "systemd"]) for names in found.values()):
+        return None
+    return "systemd" if any("systemd" in names for names in found.values()) else "files"
+
+
+def brew_own_gids(uid, read=_read_text, platform=None, getgrgid=grp.getgrgid,
+                  getpwall=pwd.getpwall, getgrall=grp.getgrall):
+    """{uid's primary group} when it is the user's private group, as Linuxbrew's installer
+    gives its folders (ug=rwx), and accounts are local only: /etc/nsswitch.conf names only
+    files (or files then systemd) for passwd, group and initgroups, once each; every line of
+    /etc/passwd and /etc/group can be read (no NIS +/- lines, numbers ASCII digits up to
+    4294967294); the user has one line in /etc/passwd, which names the group; /etc/group has
+    exactly one line with that number, named after the user, with no other member; no other
+    /etc/passwd line has it as primary group; and the system's own lookup gives that group the
+    same name and no other member. With systemd listed, the system's full account lists (with
+    userdb) must show no other account with that primary group and one group with that
+    number, the user's, with no other member. Otherwise (a directory account, a missing file,
+    any error) and on macOS, empty."""
+    if (platform or sys.platform) == "darwin":
+        return set()
+    try:
+        sources = _nss_local_only(read("/etc/nsswitch.conf"))
+        if sources is None:
+            return set()
+        users = _colon_rows(read("/etc/passwd"), 4, (2, 3))
+        groups = _colon_rows(read("/etc/group"), 3, (2,))
+        mine = [u for u in users if u[2] == uid]
+        if len(mine) != 1:
+            return set()
+        name, gid = mine[0][0], mine[0][3]
+        lines = [g for g in groups if g[2] == gid]
+        members = {m for m in (lines[0][3] if len(lines) == 1 and len(lines[0]) > 3 else "")
+                   .split(",") if m}
+        if len(lines) != 1 or lines[0][0] != name or members - {name}:
+            return set()
+        if any(u is not mine[0] and u[3] == gid for u in users):
+            return set()
+        group = getgrgid(gid)
+        if group.gr_name != name or set(group.gr_mem) - {name}:
+            return set()
+        if sources == "systemd":
+            if any(p.pw_gid == gid and p.pw_uid != uid for p in getpwall()):
+                return set()
+            same = [g for g in getgrall() if g.gr_gid == gid]
+            if len(same) != 1 or same[0].gr_name != name or set(same[0].gr_mem) - {name}:
+                return set()
+    except Exception:  # noqa: BLE001 - any surprise: the rule doesn't apply
+        return set()
+    return {gid}
+
+
+def brew_trusted(path, uid, lstat=os.lstat, readlink=os.readlink, admin_gids=None,
+                 own_gids=None):
+    """_brew_trusted, False on any error: a check that breaks never runs brew, nor stops the
+    other sources."""
+    try:
+        return _brew_trusted(path, uid, lstat, readlink, admin_gids, own_gids)
+    except Exception:  # noqa: BLE001 - a broken check means "not trusted"
+        return False
+
+
+def _brew_trusted(path, uid, lstat, readlink, admin_gids, own_gids):
+    """True when no account but uid, root and administrators can change what running `path`
+    runs: every entry on the way from / to the program (each folder, and each link, whose own
+    mode means nothing but whose owner does), the program (a regular, executable file), and the
+    Homebrew code it runs (_BREW_CODE in the folder above its bin folder). Each is owned by uid
+    or root, not writable by others, and writable by its group only when that is an
+    administrators' group or uid's own private group (brew_own_gids). Links are followed by
+    hand, never by the system, so nobody else can swap one in between this check and the run."""
+    if admin_gids is None:
+        admin_gids = brew_admin_gids()
+    if own_gids is None:
+        own_gids = brew_own_gids(uid)
+    writers = set(admin_gids) | set(own_gids)  # groups that may write
+
+    def check(_entry, st):
+        if st.st_uid not in (uid, 0):
+            return False
+        if stat.S_ISLNK(st.st_mode):
+            return True
+        return not (st.st_mode & 0o002 or (st.st_mode & 0o020 and st.st_gid not in writers))
+
+    def regular(where, executable):
+        real = _walk(where, lstat, readlink, check)
+        if real is None:
+            return None
+        st = lstat(real)
+        if not stat.S_ISREG(st.st_mode) or (executable and not st.st_mode & 0o111):
+            return None
+        return real
+    try:
+        real = regular(path, True)
+        if real is None:
+            return False
+        repo = os.path.dirname(os.path.dirname(real))
+        for rel in _BREW_CODE:
+            where = os.path.join(repo, rel)
+            if rel.endswith(".sh"):
+                if regular(where, False) is None:
+                    return False
+            elif _walk(where, lstat, readlink, check) is None:
+                return False
+        given = os.path.dirname(os.path.dirname(os.path.normpath(path)))
+        for where in dict.fromkeys(os.path.join(prefix, rel) for prefix in (repo, given)
+                                   for rel in _BREW_OPTIONAL):
+            while True:  # missing is fine when the nearest folder that is there passes
+                try:
+                    if _walk(where, lstat, readlink, check) is None:
+                        return False
+                    break
+                except FileNotFoundError:
+                    if where == os.path.dirname(where):
+                        return False
+                    where = os.path.dirname(where)
+    except OSError:
+        return False
+    return True
+
+
+def update_sources(platform, elevated, which, home, trusted=brew_trusted, uid=None):
     """The sources on this computer: [{id, name, refresh, list, ok, parse, env, note}], in
     the order they're checked. refresh runs first when not None (and its failure is noted, not
     fatal); list's exit code must be in ok."""
@@ -214,7 +438,7 @@ def update_sources(platform, elevated, which, home, owner=lambda path: os.stat(p
             out.append({"id": "pacman", "name": "pacman packages", "refresh": None,
                         "list": ["checkupdates"] if checkupdates else ["pacman", "-Qu"],
                         "ok": (0, 2) if checkupdates else (0, 1), "parse": parse_pacman,
-                        "env": env,
+                        "env": env, "private_db": checkupdates,
                         "note": None if checkupdates else "The package database wasn't "
                         "refreshed: install pacman-contrib for checkupdates.",
                         # a selection would be a partial upgrade, which Arch doesn't support
@@ -234,11 +458,11 @@ def update_sources(platform, elevated, which, home, owner=lambda path: os.stat(p
 
     def mine(path):
         try:
-            return owner(path) == me
-        except OSError:
+            return bool(trusted(path, me))
+        except Exception:  # noqa: BLE001 - a broken check never stops the other sources
             return False
     # Running another user's brew would run their code (its Ruby) as this user: the first one
-    # this user owns, or none.
+    # that only this user (or root, or an administrator) can change, or none.
     brew = next((path for path in brews if mine(path)), brews[0] if brews else None)
     if brew:
         note, skip = None, elevated
@@ -247,8 +471,9 @@ def update_sources(platform, elevated, which, home, owner=lambda path: os.stat(p
                     "runs as root.")
         elif not mine(brew):
             skip = True
-            note = ("Homebrew here belongs to another user, so it isn't checked: run "
-                    "SimpleAdmin as that user to see its updates.")
+            note = ("Homebrew here belongs to another user (or sits in a folder another user "
+                    "can change), so it isn't checked: run SimpleAdmin as that user to see its "
+                    "updates.")
         brew_env = {"LC_ALL": "C", "PATH": os.path.dirname(brew) + ":" + UPDATES_PATH,
                     "HOME": home or "/", "HOMEBREW_NO_AUTO_UPDATE": "1",
                     "HOMEBREW_NO_ENV_HINTS": "1", "HOMEBREW_NO_ANALYTICS": "1",
@@ -258,7 +483,9 @@ def update_sources(platform, elevated, which, home, owner=lambda path: os.stat(p
                     "list": [brew, "outdated", "--json=v2"], "ok": (0, 1),
                     "parse": parse_brew_outdated, "env": brew_env, "note": note,
                     "install_all": [brew, "upgrade"], "install_some": [brew, "upgrade"],
-                    "needs_root": False})
+                    "needs_root": False,
+                    # checked again right before an install: time has passed since the check
+                    "still_trusted": lambda: mine(brew)})
     for source in out:
         source.setdefault("needs_root", True)
         source["can_select"] = source.get("install_some") is not None
@@ -327,8 +554,14 @@ def check_source(source, run):
                                                   exc.strerror or exc)
         if why:
             notes.append("Refreshing the list failed (%s), so it may be out of date." % why)
+    env, private = source["env"], None
     try:
-        code, out, err = run(source["list"], source["env"], UPDATES_LIST_TIMEOUT_S)
+        if source.get("private_db"):
+            # checkupdates' own default, /tmp/checkup-db-<uid>, is a name another local user
+            # can take first and fill with links: a new folder only this account can open
+            private = tempfile.mkdtemp(prefix="simpleadmin-checkup-")
+            env = dict(env, CHECKUPDATES_DB=private)
+        code, out, err = run(source["list"], env, UPDATES_LIST_TIMEOUT_S)
         if code not in source["ok"]:
             raise UpdatesError(_first_line(err, out) or "%s ended with code %d"
                                % (os.path.basename(source["list"][0]), code))
@@ -341,6 +574,9 @@ def check_source(source, run):
     except OSError as exc:
         result["error"] = "%s couldn't be started: %s" % (
             os.path.basename(source["list"][0]), exc.strerror or exc)
+    finally:
+        if private:
+            shutil.rmtree(private, ignore_errors=True)  # never follows the links in it
     result["note"] = " ".join(notes) or None
     return result
 
@@ -351,8 +587,10 @@ class Updates:
 
     def __init__(self, elevated, run=_run_tool, which=_which, platform=None,
                  exists=os.path.exists, home=None, clock=time.time, thread=threading.Thread,
-                 spawn=_spawn_install, sleep=time.sleep, say=None, power_pending=lambda: None):
+                 spawn=_spawn_install, sleep=time.sleep, say=None, power_pending=lambda: None,
+                 brew_trusted=brew_trusted):
         self._elevated = elevated
+        self._brew_trusted = brew_trusted
         self._run = run
         self._which = which
         self._platform = platform or sys.platform
@@ -417,7 +655,7 @@ class Updates:
         results, defs = [], {}
         try:
             sources = update_sources(self._platform, bool(self._elevated()), self._which,
-                                     self._home)
+                                     self._home, trusted=self._brew_trusted)
             defs = {s["id"]: s for s in sources if not s.get("skip")}
             for source in sources:
                 result = check_source(source, self._run)
@@ -491,6 +729,9 @@ class Updates:
             if ids and not source["can_select"]:
                 raise UpdatesError("%s installs all its updates at once, not a selection."
                                    % source["name"], 400, "select_not_supported")
+            if source.get("still_trusted") and not source["still_trusted"]():
+                raise UpdatesError("%s here has changed hands since the check: check again."
+                                   % source["name"], 409, "not_checked")
             listed = {u["id"] for u in result["updates"]}
             if any(i not in listed or i.startswith("-") for i in ids):
                 raise UpdatesError("An update asked for isn't in the last check: check "

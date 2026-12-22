@@ -365,13 +365,20 @@ def log_matcher(q, text=True):
         if e["level"] not in levels or (e["time"] is not None
                                         and not since <= e["time"] <= until):
             return False
-        if pid is not None and e.get("pid") != pid:
+        # An entry too large to read whole (cut) passes a filter on what couldn't be read: its
+        # process, account, name or text past the cut, so a filter can't hide it.
+        unread = e.get("unread") or ()
+        if pid is not None and e.get("pid") != pid and "pid" not in unread:
             return False
         if unit and unit not in ((e.get("source") or "").casefold(),
-                                 (e.get("unit") or "").casefold()):
+                                 (e.get("unit") or "").casefold()) \
+                and "source" not in unread and "unit" not in unread:
             return False
-        if user and user != (e.get("user") or "") and user != str(e.get("uid", "")):
+        if user and user != (e.get("user") or "") and user != str(e.get("uid", "")) \
+                and "user" not in unread:
             return False
+        if e.get("cut"):
+            return True
         message = e["message"]
         if check_text and not (found(message) or found(e.get("source") or "")):
             return False
@@ -412,6 +419,10 @@ def _matches(entries, q, helper, deadline, stop=None):
             if match(e):
                 if helper is None:
                     yield e
+                elif e.get("cut"):  # its text can't be searched; after the newer ones waiting
+                    if batch:
+                        yield from verdicts()
+                    yield e
                 else:
                     batch.append(e)
                     if len(batch) >= _REGEX_BATCH:
@@ -436,6 +447,8 @@ def log_page(entries, q, regex_entry_s=LOG_REGEX_ENTRY_S, deadline=None):
             helper = RegexHelper(q["pattern"], regex_entry_s)
         matches = _matches(entries, q, helper, deadline)
         for e in matches:
+            # entries with a borrowed time come after the real ones at that time (the readers
+            # see to it), so a skip takes the real ones, shown last page, first
             if skip and e["time"] == q["until"]:
                 skip -= 1
                 continue
@@ -580,10 +593,18 @@ def _journal_text(value):
     return value if isinstance(value, str) else ""
 
 
+def _journal_priority(value):
+    """A PRIORITY as 0-7, or None; of several (a list), the most severe that can be read."""
+    values = value if isinstance(value, list) else [value]
+    found = [p for p in (_int_or_none(v) if isinstance(v, (str, int)) else None for v in values)
+             if p is not None and 0 <= p <= 7]
+    return min(found) if found else None
+
+
 def journald_entry(obj, users):
     """One `journalctl -o json` object as a log entry."""
-    priority = _int_or_none(obj.get("PRIORITY"))
-    level = _JOURNAL_LEVELS[priority] if priority is not None and 0 <= priority <= 7 else "info"
+    priority = _journal_priority(obj.get("PRIORITY"))
+    level = _JOURNAL_LEVELS[priority] if priority is not None else "info"
     stamp = _int_or_none(obj.get("__REALTIME_TIMESTAMP")) or 0
     fields = {}
     for key, value in obj.items():
@@ -985,15 +1006,149 @@ def open_log_file(root, rel):
     return os.fdopen(file_fd, "rb")
 
 
-def run_lines(argv, deadline, stop=None):
+def _in_range(t, q):
+    return min(max(t, q["since"]), q["until"])
+
+
+def _borrow_time(waiting, t, q):
+    """Empties `waiting` (untimed cut entries), each given the time t within q's range."""
+    held = list(waiting)
+    waiting.clear()
+    for e in held:
+        e["time"] = _in_range(t, q)
+        yield e
+
+
+class LogCutLine(str):
+    """The start of a line longer than run_lines keeps; size is its whole length in bytes."""
+    size = 0
+
+
+_CUT_FIRST_PART = 2000  # characters of a too-large entry's message shown
+_CUT_HOLD_MAX = 50  # untimed cut entries held for the next entry's time at most
+LOG_CUT_NOTE = ("%d %s too large to show whole: shown with the start of the message, and "
+                "what else could be read.")
+_JSON_DECODER = json.JSONDecoder()
+_JSON_SPACE = re.compile(r"[ \t\r\n]*")
+
+
+def _cut_string(text, pos):
+    """The start of a JSON string that begins at text[pos] and is cut short: at most
+    _CUT_FIRST_PART characters, read from a bounded slice."""
+    part = text[pos:pos + 6 * _CUT_FIRST_PART]
+    for end in range(len(part), max(len(part) - 6, -1), -1):  # an escape cut in two
+        try:
+            return json.loads('"%s"' % part[:end])[:_CUT_FIRST_PART]
+        except ValueError:
+            continue
+    return ""
+
+
+def _cut_json(text, keys, message_key):
+    """What can be read from the start of a JSON object cut short: its top-level `keys` that
+    are whole (read in order, as a JSON reader would, so text inside a value can never pass for
+    a field), and message_key's value as far as it goes. Each value is read once: linear."""
+    obj, first, seen = {}, "", set()
+    pos = _JSON_SPACE.match(text).end()
+    if text[pos:pos + 1] == "{":
+        pos += 1
+        while True:
+            pos = _JSON_SPACE.match(text, pos).end()
+            if text[pos:pos + 1] == ",":
+                pos = _JSON_SPACE.match(text, pos + 1).end()
+            try:
+                key, pos = _JSON_DECODER.raw_decode(text, pos)
+            except ValueError:
+                break
+            pos = _JSON_SPACE.match(text, pos).end()
+            if not isinstance(key, str) or text[pos:pos + 1] != ":":
+                break
+            pos = _JSON_SPACE.match(text, pos + 1).end()
+            try:
+                value, pos = _JSON_DECODER.raw_decode(text, pos)
+            except ValueError:  # cut inside this value: nothing after it can be read
+                if key == message_key and text[pos:pos + 1] == '"':
+                    first = _cut_string(text, pos + 1)
+                break
+            if key == message_key:
+                first = value[:_CUT_FIRST_PART] if isinstance(value, str) else ""
+            elif key in seen:  # twice: neither can be trusted
+                obj.pop(key, None)
+            elif key in keys:
+                obj[key] = value
+            seen.add(key)
+    obj[message_key] = first
+    return obj
+
+
+def _cut_message(line, first):
+    text = "Entry too large to show (%d KB)" % (line.size // 1024)
+    return text + "; first part: " + first if first else text
+
+
+# journald sets the _ and __ fields itself (a program can't); SYSLOG_PID is the program's say,
+# so it never names a cut entry's process
+_JOURNAL_CUT_KEYS = ("__CURSOR", "__REALTIME_TIMESTAMP", "PRIORITY", "_PID", "_UID",
+                     "SYSLOG_IDENTIFIER", "_COMM", "_SYSTEMD_UNIT")
+_UNIFIED_CUT_KEYS = ("timestamp", "messageType", "processImagePath", "processID", "userID",
+                     "subsystem", "category", "machTimestamp", "eventType")
+
+
+def _most_severe(levels):
+    return next((level for level in LOG_LEVELS if level in levels), "info")
+
+
+def journald_cut_entry(line, users, levels=LOG_LEVELS):
+    """A placeholder entry for a journalctl JSON line cut short (a LogCutLine). journalctl
+    chose it for one of `levels`: with its PRIORITY past the cut, it gets the most severe."""
+    obj = _cut_json(line, _JOURNAL_CUT_KEYS, "MESSAGE")
+    e = journald_entry(obj, users)
+    priority = obj.get("PRIORITY")
+    if not isinstance(priority, (str, int)) or _journal_priority(priority) is None:
+        e["level"] = _most_severe(levels)  # missing, several or unusable
+    e["message"] = _cut_message(line, obj["MESSAGE"])
+    e["cut"] = True
+    e["unread"] = [name for name, key in (("pid", "_PID"), ("user", "_UID"),
+                                          ("source", "SYSLOG_IDENTIFIER"),
+                                          ("unit", "_SYSTEMD_UNIT")) if key not in obj]
+    return e
+
+
+def unified_cut_entry(line, users, levels=LOG_LEVELS):
+    """A placeholder entry for a `log show` JSON line cut short (a LogCutLine), as above."""
+    obj = _cut_json(line, _UNIFIED_CUT_KEYS, "eventMessage")
+    e = unified_entry(obj, users)
+    kind = obj.get("messageType")
+    if not isinstance(kind, str) or kind.lower() not in _UNIFIED_LEVELS:
+        e["level"] = _most_severe(levels)
+    e["message"] = _cut_message(line, obj["eventMessage"])
+    e["cut"] = True
+    e["unread"] = [name for name, key in (("pid", "processID"), ("user", "userID"),
+                                          ("source", "processImagePath"),
+                                          ("unit", "subsystem")) if key not in obj]
+    return e
+
+
+def run_lines(argv, deadline, stop=None, line_max=_STREAM_LINE_MAX):
     """The lines a tool prints, read as they come; LogsTimeUp at the deadline, or within about a
     second of the `stop` event being set (even while the tool prints nothing). Closing the
     generator (enough found) ends the tool. A tool that prints nothing and fails is a LogsError
-    (502) with what it said, not an empty log."""
+    (502) with what it said, not an empty log. At most line_max bytes of a line are kept (a local
+    user can write a journald entry of hundreds of MB): the rest is skipped, and that line comes
+    as a LogCutLine, so the lines after it still come."""
     errors = tempfile.TemporaryFile()
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=errors, env=_TOOL_ENV, close_fds=True)
-    buf = b""
+    buf = bytearray()
+    size = 0  # bytes of the current line, kept or not
+
+    def line():
+        text = buf.decode("utf-8", "replace")
+        if size <= line_max:
+            return text
+        text = LogCutLine(text)
+        text.size = size
+        return text
     printed = False
     try:
         fd = proc.stdout.fileno()
@@ -1007,13 +1162,19 @@ def run_lines(argv, deadline, stop=None):
             chunk = os.read(fd, 65536)
             if not chunk:
                 break
-            buf += chunk
             printed = True
-            *lines, buf = buf.split(b"\n")
-            for line in lines:
-                yield line.decode("utf-8", "replace")
-        if buf:
-            yield buf.decode("utf-8", "replace")
+            start = 0
+            while True:  # newlines are looked for in the new chunk only
+                nl = chunk.find(b"\n", start)
+                piece = chunk[start:] if nl < 0 else chunk[start:nl]
+                size += len(piece)
+                buf += piece[:max(line_max - len(buf), 0)]
+                if nl < 0:
+                    break
+                yield line()
+                buf, size, start = bytearray(), 0, nl + 1
+        if size:
+            yield line()
         if proc.wait() != 0 and not printed:
             errors.seek(0)
             said = " ".join(errors.read(400).decode("utf-8", "replace").split())
@@ -1176,9 +1337,14 @@ class Logs:
                 deadline = self._clock() + LOG_READ_LIMIT_S
                 source = {"journald": self._journald_entries, "unified": self._unified_entries,
                           "file": self._file_entries}[kind]
-                page = use(source(q, deadline, path, stop), time.monotonic() + LOG_READ_LIMIT_S)
+                cut = {"n": 0}
+                page = use(source(q, deadline, path, stop, cut),
+                           time.monotonic() + LOG_READ_LIMIT_S)
             finally:
                 slots.release()
+            if cut["n"]:
+                notes.append(LOG_CUT_NOTE % (cut["n"], "entry was" if cut["n"] == 1
+                                             else "entries were"))
         page.update(source="system", kind=kind, elevated=bool(elevated), notes=notes)
         return page
 
@@ -1361,27 +1527,48 @@ class Logs:
                 return True
         return None
 
-    def _journald_entries(self, q, deadline, _path, stop=None):
+    def _journald_entries(self, q, deadline, _path, stop=None, cut=None):
         lines = self._lines(journalctl_argv(q), deadline, stop)
         reached = q["until"]
+        prev, waiting = None, []  # untimed cut entries waiting for the next entry's time
         try:
             for line in lines:
+                if isinstance(line, LogCutLine):  # shown shortened, never dropped
+                    e = journald_cut_entry(line, self._users, q["levels"])
+                    if cut is not None:
+                        cut["n"] += 1
+                    if not e["time"]:
+                        # its time was past the cut: the time of the entry before it (or, for
+                        # the first, after it), within the range
+                        e["time_unread"] = True
+                        if prev is None:
+                            waiting.append(e)
+                            if len(waiting) >= _CUT_HOLD_MAX:
+                                yield from _borrow_time(waiting, q["until"], q)
+                            continue
+                        e["time"] = _in_range(prev, q)
+                    yield e
+                    continue
                 try:
                     obj = json.loads(line)
                 except ValueError:
                     continue
                 if isinstance(obj, dict):
                     e = journald_entry(obj, self._users)
+                    prev = e["time"]
                     reached = min(reached, e["time"])
-                    yield e
+                    yield e  # first: the held ones come after the real entry at their time
+                    yield from _borrow_time(waiting, prev, q)
+            yield from _borrow_time(waiting, q["until"], q)  # nothing with a time came
         except LogsTimeUp:
+            yield from _borrow_time(waiting, q["until"], q)
             raise LogsTimeUp(reached=reached) from None
         finally:
             close = getattr(lines, "close", None)
             if close:
                 close()
 
-    def _unified_entries(self, q, deadline, _path, stop=None):
+    def _unified_entries(self, q, deadline, _path, stop=None, cut=None):
         end = math.ceil(q["until"])
         floor = math.floor(q["since"])
         if not unified_types(q):
@@ -1400,7 +1587,26 @@ class Logs:
             if window is None:  # too much in this window: read it again in smaller pieces
                 ceiling = span = max(1, span // 2)
                 continue
+            prev, waiting = None, []  # as in _journald_entries, in log show's (oldest first) order
             for line in window:
+                if isinstance(line, LogCutLine) and line.startswith("{"):
+                    e = unified_cut_entry(line, self._users, q["levels"])
+                    if cut is not None:
+                        cut["n"] += 1
+                    if not e["time"]:
+                        e["time_unread"] = True
+                        if prev is None:
+                            waiting.append(e)
+                            if len(waiting) >= _CUT_HOLD_MAX:
+                                found.extend(_borrow_time(waiting, min(end, q["until"]), q))
+                        else:
+                            e["time"] = _in_range(prev, q)
+                            found.append(e)
+                        continue
+                    if upper is not None and e["time"] >= upper:
+                        continue  # came in the previous window
+                    found.append(e)
+                    continue
                 if not line.startswith("{"):
                     continue
                 try:
@@ -1412,10 +1618,15 @@ class Logs:
                         or obj.get("eventType", "logEvent") != "logEvent":
                     continue
                 e = unified_entry(obj, self._users)
+                prev = e["time"]
+                # untimed: never taken for a repeat of the last window's
+                found.extend(_borrow_time(waiting, prev, q))
                 if upper is not None and e["time"] >= upper:
                     continue
                 found.append(e)
-            found.sort(key=lambda e: e["time"], reverse=True)  # stable: same-time order kept
+            found.extend(_borrow_time(waiting, min(end, q["until"]), q))
+            # newest first, real entries before borrowed times at the same time; stable
+            found.sort(key=lambda e: (e["time"], not e.get("time_unread")), reverse=True)
             yield from found
             if self._clock() > deadline or (stop is not None and stop.is_set()):
                 raise LogsTimeUp(reached=start)
@@ -1444,7 +1655,7 @@ class Logs:
                 close()
         return out
 
-    def _file_entries(self, q, deadline, path, stop=None):
+    def _file_entries(self, q, deadline, path, stop=None, cut=None):
         now = time.time()
         reached = q["until"]
         for offset, line in _lines_backwards(path, below=q["before"]):

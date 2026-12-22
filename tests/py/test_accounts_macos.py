@@ -96,6 +96,10 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(rows["nobody"], -2)
         self.assertEqual(sa.parse_dscl_list("bad line x\n\n"), [])
 
+    def test_a_real_name_with_a_line_separator_stays_one_row(self):
+        names = sa.parse_dscl_names("alice    Al\u2028ice\nbob    Bob\n")
+        self.assertEqual(names, {"alice": "Al\u2028ice", "bob": "Bob"})
+
     def test_groups(self):
         g = sa.parse_dscl_groups(fixture("dscl_groups.txt"))
         self.assertEqual(g["admin"], ["root", "alice"])
@@ -428,13 +432,13 @@ class ChangeTests(unittest.TestCase):
 class RunnerStdinTests(unittest.TestCase):
     def test_stdin_is_devnull_without_input(self):
         import unittest.mock as mock
-        done = subprocess.CompletedProcess([], 0, "", "")
+        done = subprocess.CompletedProcess([], 0, b"", b"")
         with mock.patch.object(subprocess, "run", return_value=done) as run:
             sa.Runner()(["/bin/true"])
             self.assertIs(run.call_args.kwargs.get("stdin"), subprocess.DEVNULL)
             self.assertNotIn("input", run.call_args.kwargs)
             sa.Runner()(["/bin/cat"], input="x")
-            self.assertEqual(run.call_args.kwargs.get("input"), "x")
+            self.assertEqual(run.call_args.kwargs.get("input"), b"x")
             self.assertNotIn("stdin", run.call_args.kwargs)
 
 

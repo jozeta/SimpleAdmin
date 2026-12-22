@@ -140,14 +140,14 @@ class SourceTests(unittest.TestCase):
     def test_another_users_homebrew_isnt_run(self):
         have = {"/usr/local/bin/brew"}
         got = sa.update_sources("darwin", False, lambda n: n if n in have else None, "/Users/a",
-                                owner=lambda path: 502, uid=501)
+                                trusted=lambda path, uid: False, uid=501)
         self.assertTrue(got[0]["skip"])
         self.assertIn("another user", got[0]["note"])
 
     def test_this_users_homebrew_is_found_after_another_users(self):
         have = {"/opt/homebrew/bin/brew", "/usr/local/bin/brew"}
         got = sa.update_sources("darwin", False, lambda n: n if n in have else None, "/Users/b",
-                                owner=lambda path: 501 if path.startswith("/opt") else 502,
+                                trusted=lambda path, uid: not path.startswith("/opt"),
                                 uid=502)
         self.assertFalse(got[0]["skip"])
         self.assertEqual(got[0]["list"][0], "/usr/local/bin/brew")
@@ -155,7 +155,7 @@ class SourceTests(unittest.TestCase):
     def test_mac_sources_and_brew(self):
         have = {"softwareupdate", "/opt/homebrew/bin/brew"}
         got = sa.update_sources("darwin", False, lambda n: n if n in have else None, "/Users/me",
-                                owner=lambda path: 501, uid=501)
+                                trusted=lambda path, uid: uid == 501, uid=501)
         self.assertEqual([s["id"] for s in got], ["softwareupdate", "brew"])
         brew = got[1]
         self.assertEqual(brew["env"]["HOME"], "/Users/me")
@@ -165,6 +165,315 @@ class SourceTests(unittest.TestCase):
         as_root = sa.update_sources("darwin", True, lambda n: n if n in have else None, "/var/root")
         self.assertTrue(as_root[1]["skip"])
         self.assertIn("root", as_root[1]["note"])
+
+
+def st(kind, mode, uid, gid=20):
+    return os.stat_result((kind | mode, 0, 0, 1, uid, gid, 0, 0, 0, 0))
+
+
+DIR, REG, LNK = 0o040000, 0o100000, 0o120000
+
+
+class BrewTrustTests(unittest.TestCase):
+    """Homebrew runs as this user only when no other account (bar root and administrators) can
+    change what runs: the file, its link, and every folder above either."""
+
+    def tree(self, **changes):
+        t = {"/": st(DIR, 0o755, 0, 0), "/opt": st(DIR, 0o755, 0, 0),
+             "/opt/homebrew": st(DIR, 0o755, 501, 80),
+             "/opt/homebrew/bin": st(DIR, 0o775, 501, 80),  # group admin may write: as installed
+             "/opt/homebrew/bin/brew": st(REG, 0o755, 501, 80),
+             "/usr": st(DIR, 0o755, 0, 0), "/usr/local": st(DIR, 0o755, 0, 0),
+             "/usr/local/bin": st(DIR, 0o755, 0, 0),
+             "/usr/local/bin/brew": st(LNK, 0o777, 501, 80),  # a link's own mode means nothing
+             "/usr/local/Homebrew": st(DIR, 0o755, 501, 80),
+             "/usr/local/Homebrew/bin": st(DIR, 0o755, 501, 80),
+             "/usr/local/Homebrew/bin/brew": st(REG, 0o755, 501, 80)}
+        for repo in ("/opt/homebrew", "/usr/local/Homebrew"):  # the code brew runs
+            t[repo + "/Library"] = st(DIR, 0o755, 501, 80)
+            t[repo + "/Library/Homebrew"] = st(DIR, 0o755, 501, 80)
+            t[repo + "/Library/Homebrew/brew.sh"] = st(REG, 0o644, 501, 80)
+        t.update(changes)
+        return t
+
+    def ok(self, path, tree, uid=501, links=None, own_gids=frozenset()):
+        links = links or {"/usr/local/bin/brew": "../Homebrew/bin/brew"}
+
+        def lstat(p):
+            if p not in tree:
+                raise FileNotFoundError(p)
+            return tree[p]
+
+        def readlink(p):
+            if p not in links:
+                raise OSError(22, "not a link")
+            return links[p]
+        return sa.brew_trusted(path, uid, lstat=lstat, readlink=readlink, admin_gids={0, 80},
+                               own_gids=own_gids)
+
+    def test_this_users_homebrew(self):
+        self.assertTrue(self.ok("/opt/homebrew/bin/brew", self.tree()))
+        self.assertTrue(self.ok("/usr/local/bin/brew", self.tree()))
+
+    def test_another_users_file_or_folder(self):
+        self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(), uid=502))
+        self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(
+            **{"/opt/homebrew": st(DIR, 0o755, 502, 20)})))
+
+    def test_a_link_another_user_owns_or_can_swap(self):
+        # bob's link to a file alice owns: he can point it elsewhere after the check
+        self.assertFalse(self.ok("/usr/local/bin/brew", self.tree(
+            **{"/usr/local/bin/brew": st(LNK, 0o777, 502, 20)})))
+        self.assertFalse(self.ok("/usr/local/bin/brew", self.tree(
+            **{"/usr/local/bin": st(DIR, 0o775, 502, 20)})))
+        # the link is alice's, its target bob's
+        self.assertFalse(self.ok("/usr/local/bin/brew", self.tree(
+            **{"/usr/local/Homebrew/bin": st(DIR, 0o755, 502, 20)})))
+
+    def test_every_link_on_the_way_is_checked(self):
+        # /usr/local/Homebrew is itself a link, owned by bob: he could point it elsewhere
+        links = {"/usr/local/bin/brew": "../Homebrew/bin/brew", "/usr/local/Homebrew": "/srv/hb"}
+        tree = self.tree(**{"/usr/local/Homebrew": st(LNK, 0o755, 502, 20),
+                            "/srv": st(DIR, 0o755, 0, 0), "/srv/hb": st(DIR, 0o755, 501, 80),
+                            "/srv/hb/bin": st(DIR, 0o755, 501, 80),
+                            "/srv/hb/bin/brew": st(REG, 0o755, 501, 80),
+                            "/srv/hb/Library": st(DIR, 0o755, 501, 80),
+                            "/srv/hb/Library/Homebrew": st(DIR, 0o755, 501, 80),
+                            "/srv/hb/Library/Homebrew/brew.sh": st(REG, 0o644, 501, 80)})
+        self.assertFalse(self.ok("/usr/local/bin/brew", tree, links=links))
+        tree["/usr/local/Homebrew"] = st(LNK, 0o755, 501, 20)  # alice's own link: fine
+        self.assertTrue(self.ok("/usr/local/bin/brew", tree, links=links))
+        # a loop of links is refused, not followed for ever
+        self.assertFalse(self.ok("/usr/local/bin/brew", self.tree(**{
+            "/usr/local/bin/brew": st(LNK, 0o755, 501, 80)}),
+            links={"/usr/local/bin/brew": "brew"}))
+
+    def test_the_homebrew_code_it_runs_is_checked(self):
+        for rel in ("/Library", "/Library/Homebrew", "/Library/Homebrew/brew.sh"):
+            kind = REG if rel.endswith(".sh") else DIR
+            self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(
+                **{"/opt/homebrew" + rel: st(kind, 0o755, 502, 20)})), rel)
+            self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(
+                **{"/opt/homebrew" + rel: st(kind, 0o757, 501, 80)})), rel)
+        t = self.tree()
+        del t["/opt/homebrew/Library/Homebrew/brew.sh"]
+        self.assertFalse(self.ok("/opt/homebrew/bin/brew", t))  # not Homebrew as it should be
+
+    def test_taps_and_brew_env_are_checked_when_there(self):
+        brew = "/opt/homebrew/bin/brew"
+        taps = "/opt/homebrew/Library/Taps"
+        env = "/opt/homebrew/etc/homebrew/brew.env"
+        self.assertTrue(self.ok(brew, self.tree()))  # neither there: fine
+        self.assertTrue(self.ok(brew, self.tree(**{taps: st(DIR, 0o755, 501, 80)})))
+        self.assertFalse(self.ok(brew, self.tree(**{taps: st(DIR, 0o755, 502, 20)})))
+        there = {"/opt/homebrew/etc": st(DIR, 0o755, 501, 80),
+                 "/opt/homebrew/etc/homebrew": st(DIR, 0o755, 501, 80)}
+        self.assertTrue(self.ok(brew, self.tree(**there, **{env: st(REG, 0o644, 501, 80)})))
+        self.assertFalse(self.ok(brew, self.tree(**there, **{env: st(REG, 0o666, 501, 80)})))
+        self.assertFalse(self.ok(brew, self.tree(**there, **{env: st(REG, 0o644, 502, 20)})))
+        # missing, but its folder is another user's: they could put one there
+        self.assertFalse(self.ok(brew, self.tree(**dict(
+            there, **{"/opt/homebrew/etc/homebrew": st(DIR, 0o755, 502, 20)}))))
+
+    def test_the_prefix_of_the_path_as_given_counts_too(self):
+        # /usr/local/bin/brew's prefix is /usr/local, whatever the link leads to
+        self.assertFalse(self.ok("/usr/local/bin/brew", self.tree(
+            **{"/usr/local/etc": st(DIR, 0o777, 0, 0)})))
+        self.assertTrue(self.ok("/usr/local/bin/brew", self.tree(
+            **{"/usr/local/etc": st(DIR, 0o755, 0, 0)})))
+
+    def test_an_error_other_than_missing_refuses(self):
+        tree = self.tree()
+
+        def lstat(p):
+            if p == "/opt/homebrew/Library/Taps":
+                raise PermissionError(13, "denied")
+            if p not in tree:
+                raise FileNotFoundError(p)
+            return tree[p]
+        self.assertFalse(sa.brew_trusted("/opt/homebrew/bin/brew", 501, lstat=lstat,
+                                         readlink=lambda p: "", admin_gids={0, 80}))
+
+    def test_folders_others_or_a_plain_group_can_write(self):
+        self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(
+            **{"/opt/homebrew/bin": st(DIR, 0o1777, 0, 0)})))  # sticky, like /tmp: still not
+        self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(
+            **{"/opt/homebrew/bin": st(DIR, 0o775, 501, 20)})))  # staff, not admin
+        self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(
+            **{"/opt/homebrew/bin/brew": st(REG, 0o757, 501, 80)})))
+
+    def test_not_a_program_or_gone(self):
+        self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(
+            **{"/opt/homebrew/bin/brew": st(REG, 0o644, 501, 80)})))
+        self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(
+            **{"/opt/homebrew/bin/brew": st(DIR, 0o755, 501, 80)})))
+        t = self.tree()
+        del t["/opt/homebrew/bin/brew"]
+        self.assertFalse(self.ok("/opt/homebrew/bin/brew", t))
+
+    def test_a_private_group_of_this_user_may_write(self):
+        # Linuxbrew's installer makes its folders ug=rwx with the user's own group
+        brew = "/opt/homebrew/bin/brew"
+        tree = self.tree(**{"/opt/homebrew/bin": st(DIR, 0o775, 501, 1001)})
+        self.assertFalse(self.ok(brew, tree))
+        self.assertTrue(self.ok(brew, tree, own_gids={1001}))
+
+    def test_which_groups_are_this_users_own(self):
+        # only a user private group in the local files themselves (never a directory's): named
+        # after the user, their primary group there, one line for it, no other member, and
+        # nobody else's primary group
+        passwd = ("root:x:0:0:root:/root:/bin/bash\n"
+                  "alice:x:1001:1001:Alice:/home/alice:/bin/bash\n"
+                  "bob:x:1002:1002::/home/bob:/bin/bash\n"
+                  "carol:x:1003:100::/home/carol:/bin/bash\n"
+                  "erin:x:1005:1005::/home/erin:/bin/bash\n"
+                  "frank:x:1006:1006::/home/frank:/bin/bash\n"
+                  "gina:x:1007:1007::/home/gina:/bin/bash\n"
+                  "hal:x:1008:1007::/home/hal:/bin/bash\n")
+        group = ("root:x:0:\nalice:x:1001:\nbob:x:1002:bob,alice\nusers:x:100:\n"
+                 "devs:x:1005:\nfrank:x:1006:\nfrank2:x:1006:\ngina:x:1007:\n")
+        nss = "# local only\npasswd: files\ngroup:  files [SUCCESS=merge]\n"
+        files = {"/etc/passwd": passwd, "/etc/group": group, "/etc/nsswitch.conf": nss}
+
+        def nss_group(gid):  # what the system's lookup says: here the same as the file
+            for line in files["/etc/group"].split("\n"):
+                f = line.split(":")
+                if len(f) >= 3 and f[2] == str(gid):
+                    return mock.Mock(gr_name=f[0], gr_mem=[m for m in (f[3:] or [""])[0]
+                                                           .split(",") if m])
+            raise KeyError(gid)
+
+        def own(uid, platform="linux", files=files, getgrgid=nss_group):
+            def read(path):
+                if path not in files:
+                    raise FileNotFoundError(path)
+                return files[path]
+            return sa.brew_own_gids(uid, read=read, platform=platform, getgrgid=getgrgid)
+        self.assertEqual(own(1001), {1001})  # alice's own group, in the local files
+        self.assertEqual(own(1001, "darwin"), set())  # macOS: only the admin-group rule
+        self.assertEqual(own(1002), set())   # alice is a member too
+        self.assertEqual(own(1003), set())   # "users": not named after carol
+        self.assertEqual(own(1005), set())   # "devs": not named after erin
+        self.assertEqual(own(1006), set())   # two lines with that number
+        self.assertEqual(own(1007), set())   # hal's primary group as well
+        self.assertEqual(own(4242), set())   # a directory account: not in /etc/passwd
+        # alice's group not in /etc/group (from a directory): no
+        self.assertEqual(own(1001, files={"/etc/passwd": passwd,
+                                          "/etc/group": "root:x:0:\n"}), set())
+        self.assertEqual(own(1001, files={"/etc/passwd": passwd,
+                                          "/etc/nsswitch.conf": nss}), set())  # no /etc/group
+        # lines end at \n only: U+2028 inside a field doesn't make a second line
+        split = "alice:x:1001:\nbob:x:1009:a\u2028alice:x:1001:\n"
+        self.assertEqual(own(1001, files={"/etc/passwd": passwd, "/etc/nsswitch.conf": nss,
+                                          "/etc/group": split},
+                             getgrgid=lambda g: mock.Mock(gr_name="alice", gr_mem=[])), {1001})
+
+    def test_the_private_group_rule_needs_local_accounts_only(self):
+        passwd = "alice:x:1001:1001::/home/alice:/bin/bash\n"
+        group = "alice:x:1001\n"  # no members field: no members
+
+        def P(name, uid, gid):
+            return mock.Mock(pw_name=name, pw_uid=uid, pw_gid=gid)
+
+        def G(name, gid, mem=()):
+            return mock.Mock(gr_name=name, gr_gid=gid, gr_mem=list(mem))
+
+        def not_asked():
+            raise AssertionError("enumerated without systemd")
+
+        def own(nss=None, passwd=passwd, group=group,
+                nss_group=lambda g: mock.Mock(gr_name="alice", gr_mem=[]),
+                getpwall=not_asked, getgrall=not_asked):
+            files = {"/etc/passwd": passwd, "/etc/group": group}
+            if nss is not None:
+                files["/etc/nsswitch.conf"] = nss
+
+            def read(path):
+                if path not in files:
+                    raise FileNotFoundError(path)
+                return files[path]
+            return sa.brew_own_gids(1001, read=read, platform="linux", getgrgid=nss_group,
+                                    getpwall=getpwall, getgrall=getgrall)
+        local = "passwd: files\ngroup: files\n"
+        self.assertEqual(own(local), {1001})
+        self.assertEqual(own(local + "initgroups: files\n"), {1001})
+        self.assertEqual(own("passwd: files [NOTFOUND=return]\ngroup: files\n"), {1001})
+        for nss in (None, "passwd: files sss\ngroup: files sss\n",
+                    "passwd: files\ngroup: files ldap\n", "passwd: compat\ngroup: compat\n",
+                    "passwd: files\n", "passwd: files nis\ngroup: files\n",
+                    local + "initgroups: files sss\n",
+                    # systemd alone, or before files
+                    local + "initgroups: systemd\n", "passwd: systemd files\ngroup: files\n",
+                    "passwd: files systemd sss\ngroup: files\n",
+                    # a second line: which one counts isn't ours to guess
+                    local + "passwd: files\n", local + "group: files\n",
+                    local + "initgroups: files\ninitgroups: files\n"):
+            self.assertEqual(own(nss), set(), nss)
+        # files systemd (as Debian, Ubuntu and Arch ship): the userdb accounts are enumerated too
+        stock = ("passwd: files systemd\ngroup: files [SUCCESS=merge] systemd\n"
+                 "initgroups: files systemd\n")
+        users = [P("alice", 1001, 1001), P("root", 0, 0)]
+        groups = [G("alice", 1001), G("root", 0)]
+        self.assertEqual(own(stock, getpwall=lambda: users, getgrall=lambda: groups), {1001})
+        self.assertEqual(own(stock, getpwall=lambda: users + [P("svc", 61000, 1001)],
+                             getgrall=lambda: groups), set())  # a userdb account shares it
+        self.assertEqual(own(stock, getpwall=lambda: users,
+                             getgrall=lambda: groups + [G("alice-ext", 1001)]), set())
+        self.assertEqual(own(stock, getpwall=lambda: users,
+                             getgrall=lambda: [G("alice", 1001, ["bob"]), G("root", 0)]), set())
+
+        def broken():
+            raise OSError("userdb unreachable")
+        self.assertEqual(own(stock, getpwall=broken, getgrall=lambda: groups), set())
+        # numbers: ASCII digits only, 0 to 4294967294
+        for bad in ("１００１", "+1001", " 1001", "1001 ", "-1", "4294967295",
+                    str(2 ** 32 + 1000)):
+            self.assertEqual(own(local, passwd=passwd + f"zed:x:{bad}:1001::/:/bin/sh\n"),
+                             set(), bad)
+            self.assertEqual(own(local, passwd=passwd + f"zed:x:1009:{bad}::/:/bin/sh\n"),
+                             set(), bad)
+            self.assertEqual(own(local, group=group + f"zed:x:{bad}:\n"), set(), bad)
+        self.assertEqual(own(local, passwd=passwd + "zed:x:4294967294:0::/:/bin/sh\n"),
+                         {1001})
+        # fail closed on a line that can't be read, or a NIS +/- line
+        self.assertEqual(own(local, passwd=passwd + "bad:x:5\n"), set())
+        self.assertEqual(own(local, group=group + "bad:x\n"), set())
+        self.assertEqual(own(local, passwd=passwd + "+@netgroup::::::\n"), set())
+        self.assertEqual(own(local, group=group + "-staff\n"), set())
+        self.assertEqual(own(local, passwd="# comment\n\n" + passwd), {1001})
+        # the system's own lookup must agree: same name, no other members
+        self.assertEqual(own(local, nss_group=lambda g: mock.Mock(gr_name="staff", gr_mem=[])),
+                         set())
+        self.assertEqual(own(local, nss_group=lambda g: mock.Mock(gr_name="alice",
+                                                                  gr_mem=["bob"])), set())
+
+        def missing(g):
+            raise KeyError(g)
+        self.assertEqual(own(local, nss_group=missing), set())
+
+    def test_a_broken_ownership_check_never_stops_the_check(self):
+        def lstat(p):
+            raise OverflowError("an odd number")
+        self.assertFalse(sa.brew_trusted("/opt/homebrew/bin/brew", 501, lstat=lstat,
+                                         readlink=lambda p: "", admin_gids={0}, own_gids=set()))
+        # a gid past 32 bits in /etc/passwd: no exception, nothing accepted
+        huge = str(2 ** 32 + 1000)
+        files = {"/etc/nsswitch.conf": "passwd: files\ngroup: files\n",
+                 "/etc/passwd": f"alice:x:1001:{huge}::/home/alice:/bin/sh\n",
+                 "/etc/group": f"alice:x:{huge}:\n"}
+        self.assertEqual(sa.brew_own_gids(1001, read=files.__getitem__, platform="linux"), set())
+
+        def boom(path, uid):
+            raise OverflowError("signed integer is greater than maximum")
+        got = sa.update_sources("linux", False, lambda n: n if n in ("apt-get", "apt")
+                                or n.endswith("/brew") else None, "/home/me", trusted=boom,
+                                uid=1001)
+        self.assertEqual([s["id"] for s in got], ["apt", "brew"])
+        self.assertTrue(got[1]["skip"])
+
+    def test_admin_groups(self):
+        gids = sa.brew_admin_gids()
+        self.assertIn(0, gids)
 
 
 class CheckTests(unittest.TestCase):
@@ -212,6 +521,37 @@ class CheckTests(unittest.TestCase):
                                                        " date")}, have=("zypper",))
         self.assertIsNone(z.state()["sources"][0]["error"])
         self.assertEqual(len(z.state()["sources"][0]["updates"]), 2)
+
+    def test_checkupdates_gets_a_private_database_folder(self):
+        # its default, /tmp/checkup-db-<uid>, is a name another local user can take first
+        seen = []
+
+        def run(argv, env, timeout):
+            folder = env.get("CHECKUPDATES_DB")
+            info = os.lstat(folder)
+            seen.append((folder, oct(info.st_mode & 0o777), info.st_uid,
+                         os.path.isdir(folder) and not os.path.islink(folder)))
+            with open(os.path.join(folder, "left"), "w"):
+                pass  # checkupdates fills it: all of it goes afterwards
+            if len(seen) == 2:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            return (2, "", "")
+        source = next(x for x in sa.update_sources(
+            "linux", True, lambda n: n if n in ("pacman", "checkupdates") else None, "/root")
+            if x["id"] == "pacman")
+        self.assertNotIn("CHECKUPDATES_DB", source["env"])
+        for _ in range(2):
+            result = sa.check_source(source, run)
+        self.assertIn("didn't answer", result["error"])
+        self.assertEqual([s[1:] for s in seen], [("0o700", os.geteuid(), True)] * 2)
+        self.assertNotEqual(seen[0][0], seen[1][0])  # a new one each time
+        for folder, *_ in seen:
+            self.assertFalse(os.path.lexists(folder))
+        # pacman -Qu, without checkupdates, needs none
+        qu = sa.update_sources("linux", True, lambda n: n if n == "pacman" else None, "/root")
+        calls = []
+        sa.check_source(qu[0], lambda argv, env, timeout: calls.append(env) or (1, "", ""))
+        self.assertNotIn("CHECKUPDATES_DB", calls[0])
 
     def test_a_refresh_that_hangs_is_a_note_and_the_list_still_runs(self):
         for failure in (subprocess.TimeoutExpired(["apt-get"], 300), OSError(2, "No such file")):
@@ -346,7 +686,7 @@ class InstallSourceTests(unittest.TestCase):
                 elevated=True):
         return {s["id"]: s for s in sa.update_sources(
             platform, elevated, lambda n: n if n in have or n.endswith("/brew") else None,
-            "/home/me", owner=lambda p: 501, uid=501)}
+            "/home/me", trusted=lambda p, u: True, uid=501)}
 
     def test_commands(self):
         s = self.sources()
@@ -382,7 +722,7 @@ class InstallSourceTests(unittest.TestCase):
 
 class InstallTests(unittest.TestCase):
     def updates(self, elevated=True, have=("apt-get", "apt"), answers=None, text="Done.\n",
-                code=0, polls=0, platform="linux", power=None, say=None):
+                code=0, polls=0, platform="linux", power=None, say=None, trusted=None):
         self.tools = Tools(answers or {"apt list": (0, APT, "")})
         self.spawned, self.said = [], []
 
@@ -396,7 +736,8 @@ class InstallTests(unittest.TestCase):
                        exists=lambda p: False, home="/home/me", clock=lambda: 1700000000.0,
                        thread=InlineThread, spawn=spawn, sleep=lambda s: None,
                        say=say or self.said.append,
-                       power_pending=power or (lambda: None))
+                       power_pending=power or (lambda: None),
+                       brew_trusted=trusted or sa.brew_trusted)
         u.check()
         return u
 
@@ -555,20 +896,26 @@ class InstallTests(unittest.TestCase):
     def test_ids_are_cleaned_in_the_record(self):
         brew = '{"formulae": [{"name": "a\\nError: forged", "installed_versions": ["1"], ' \
                '"current_version": "2", "pinned": false}], "casks": []}'
-        real_stat = os.stat
-
-        def stat(path, *args, **kwargs):  # this user's brew, also where there is no Homebrew
-            if path == "/opt/homebrew/bin/brew":
-                return os.stat_result((0o100755, 0, 0, 1, os.getuid(), 0, 0, 0, 0, 0))
-            return real_stat(path, *args, **kwargs)
-
-        with mock.patch.object(sa.os, "stat", stat):
-            u = self.updates(platform="darwin", have=("/opt/homebrew/bin/brew",), elevated=False,
-                             answers={"brew outdated": (0, brew, "")})
+        u = self.updates(platform="darwin", have=("/opt/homebrew/bin/brew",), elevated=False,
+                         answers={"brew outdated": (0, brew, "")},
+                         trusted=lambda path, uid: True)  # this user's brew, also without one
         u._home = "/home/me"
         u.install("brew", ["a\nError: forged"])
         self.assertTrue(self.said)
         self.assertFalse(any("\n" in s for s in self.said), self.said)
+
+    def test_homebrew_is_checked_again_before_an_install(self):
+        brew = '{"formulae": [{"name": "a", "installed_versions": ["1"], ' \
+               '"current_version": "2", "pinned": false}], "casks": []}'
+        mine = [True]
+        u = self.updates(platform="darwin", have=("/opt/homebrew/bin/brew",), elevated=False,
+                         answers={"brew outdated": (0, brew, "")},
+                         trusted=lambda path, uid: mine[0])
+        mine[0] = False  # another user's since the check
+        self.refused(u, "brew", ["a"], 409, "not_checked")
+        mine[0] = True
+        u.install("brew", ["a"])
+        self.assertEqual(self.spawned[0][0], ["/opt/homebrew/bin/brew", "upgrade", "a"])
 
     def test_a_second_install_doesnt_count_the_first_ones_lines_as_dropped(self):
         u = self.updates(text="one\ntwo\nthree\n")
