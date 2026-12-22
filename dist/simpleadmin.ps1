@@ -26495,20 +26495,53 @@ namespace SimpleAdmin
         }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-        static extern int GetLongPathNameW(string shortPath, StringBuilder longPath, int size);
+        static extern int GetShortPathNameW(string longPath, StringBuilder shortPath, int size);
 
-        // A path on a lettered disk with its short (8.3) names written out, as the root is named, so
-        // C:\Users\RUNNER~1\... and C:\Users\runneradmin\... compare alike. Anything else, or a path
-        // that isn't there, is given back as it is; a server is never asked.
-        public static string LongForm(string path)
+        // The root's folders by their own names, and by their short (8.3) names, learnt once from the
+        // root (set by the administrator): a path from outside is never looked up on the disk, so a
+        // link planted on the way can't make Windows ask a server.
+        string[] rootParts, rootShortParts;
+
+        string[] RootShortParts()
+        {
+            if (rootParts != null) return rootShortParts;
+            string[] parts = rootPath.TrimEnd('\\').Split('\\');
+            string[] shorts = new string[parts.Length];
+            string sofar = parts[0];
+            shorts[0] = parts[0];
+            bool local = Regex.IsMatch(rootPath, @"^[A-Za-z]:\\");
+            for (int i = 1; i < parts.Length; i++)
+            {
+                sofar += @"\" + parts[i];
+                StringBuilder sb = new StringBuilder(33000);
+                int n = local ? GetShortPathNameW(sofar, sb, sb.Capacity) : 0;
+                string got = n > 0 && n < sb.Capacity ? sb.ToString() : null;
+                shorts[i] = got == null ? parts[i] : got.Substring(got.LastIndexOf('\\') + 1);
+            }
+            rootShortParts = shorts;
+            rootParts = parts;
+            return shorts;
+        }
+
+        // A full path whose folders down to the root are named by their short (8.3) names, as
+        // C:\Users\RUNNER~1\... for C:\Users\runneradmin\..., written with the root's own names, so it
+        // compares with the root. Any other path is given back as it is.
+        string LongForm(string path)
         {
             if (path == null || path.IndexOf('~') < 0) return path;
             string prefix = path.StartsWith(@"\??\", StringComparison.Ordinal) ? @"\??\" : "";
-            string local = path.Substring(prefix.Length);
-            if (!Regex.IsMatch(local, @"^[A-Za-z]:\\")) return path;
-            StringBuilder sb = new StringBuilder(33000);
-            int n = GetLongPathNameW(local, sb, sb.Capacity);
-            return n > 0 && n < sb.Capacity ? prefix + sb.ToString() : path;
+            string[] parts = path.Substring(prefix.Length).Split('\\');
+            string[] shorts = RootShortParts();
+            if (parts.Length < rootParts.Length) return path;
+            for (int i = 0; i < rootParts.Length; i++)
+            {
+                if (!string.Equals(parts[i], rootParts[i], StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(parts[i], shorts[i], StringComparison.OrdinalIgnoreCase)) return path;
+            }
+            string[] rest = new string[parts.Length - rootParts.Length];
+            Array.Copy(parts, rootParts.Length, rest, 0, rest.Length);
+            string root = string.Join(@"\", rootParts);
+            return prefix + (rest.Length == 0 ? root + @"\" : root + @"\" + string.Join(@"\", rest));
         }
 
         // The parts of rel with every link on the way (and at the end) followed. Refuses one that
