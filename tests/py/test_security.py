@@ -203,6 +203,7 @@ class SecurityTests(unittest.TestCase):
 
     def test_a_recent_sign_in_forgives_one_typo_not_two(self):
         lim = sa.LoginLimiter()
+        lim.attempt("10.1.1.1")
         lim.succeeded("10.1.1.1")
         flood(lim)
         empty_bucket(lim)
@@ -313,11 +314,24 @@ class SecurityTests(unittest.TestCase):
     def test_a_sign_in_frees_no_room_under_the_limits(self):
         lim = sa.LoginLimiter()
         for _ in range(3):
-            lim.attempt("10.1.1.1")
+            lim.attempt("10.1.1.1")  # three failures
         before = len(lim._recent)
+        lim.attempt("10.1.1.1")  # the right password: counted up front, as the server does
         lim.succeeded("10.1.1.1")
-        self.assertEqual(len(lim._recent), before)
+        self.assertEqual(len(lim._recent), before)  # the failures stay, the sign-in doesn't
         self.assertEqual(lim.count("10.1.1.1"), 0)  # its own count starts again
+
+    def test_correct_sign_ins_leave_the_limits_untouched(self):
+        clock = Clock()
+        lim = sa.LoginLimiter(now=clock)
+        for i in range(200):  # 200 sign-ins in 15 minutes, from a few browsers
+            ip = f"192.168.1.{i % 5 + 1}"
+            self.assertEqual(lim.attempt(ip), 0)
+            lim.succeeded(ip)
+            clock.t += 4
+        self.assertEqual(lim._recent, [])
+        self.assertEqual([lim.attempt("10.9.9.9") for _ in range(4)], [0, 0, 0, 0])
+        self.assertEqual(tokens(lim), {"fresh": lim.BUCKET_SIZE, "failed": lim.BUCKET_SIZE})
 
     def test_the_bound_holds_across_sign_ins_on_a_shared_address(self):
         # a neighbour behind the owner's NAT address keeps guessing while the owner signs in
@@ -326,14 +340,18 @@ class SecurityTests(unittest.TestCase):
         lim = sa.LoginLimiter(now=clock)
         attackers = [f"10.8.0.{i + 1}" for i in range(100)] + ["192.168.1.20"]
         times, signins = [], []
-        for second in range(2400):
+        due = clock.t
+        for _ in range(2400):
+            # the owner goes first; while the shared address waits, they try again each second
+            if clock.t >= due and lim.attempt("192.168.1.20") == 0:
+                lim.succeeded("192.168.1.20")  # the right password, counted up front
+                signins.append(clock.t)
+                due = clock.t + 60
             for ip in attackers:
                 if lim.attempt(ip) == 0:
                     times.append(clock.t)
-            if second % 60 == 0:
-                lim.succeeded("192.168.1.20")
-                signins.append(clock.t)
             clock.t += 1
+        self.assertGreater(len(signins), 10)
         extra = lim.GOOD_MISSES * most_in_a_window(signins, lim.GLOBAL_WINDOW)
         self.assertLessEqual(most_in_a_window(times, lim.GLOBAL_WINDOW), lim.HARD_BOUND + extra)
 
@@ -381,6 +399,7 @@ class SecurityTests(unittest.TestCase):
     def test_past_the_hard_limit_everyone_draws_from_the_bucket(self):
         clock = Clock()
         lim = sa.LoginLimiter(now=clock)
+        lim.attempt("10.1.1.1")
         lim.succeeded("10.1.1.1")
         hard_flood(lim)
         clock.t += lim.BASE  # the flood's own waits are over

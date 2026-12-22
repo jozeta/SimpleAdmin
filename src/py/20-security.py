@@ -144,11 +144,16 @@ class LoginLimiter:
             return max(0.0, entry[1] - self._now())
 
     def succeeded(self, ip):
-        """A correct password: reset the key's own count and trust it. Its failures stay in the
-        global window: on a shared address (NAT, an IPv6 /64) a sign-in must not make room."""
+        """A correct password: reset the key's own count and trust it. attempt() counted this
+        try up front: only that entry, the key's latest, leaves the global window. Its earlier
+        failures stay, so on a shared address (NAT, an IPv6 /64) a sign-in makes no room."""
         key = _limiter_key(ip)
         with self._lock:
             self._state.pop(key, None)
+            for i in range(len(self._recent) - 1, -1, -1):
+                if self._recent[i][1] == key:
+                    del self._recent[i]
+                    break
             if key in self._good or len(self._good) < self.MAX_KEYS:
                 self._good[key] = [self._now(), 0]
 
