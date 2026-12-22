@@ -67,6 +67,13 @@ export function createTermTools({ prefs, onPrefs, paste, canPaste }) {
   // What the server has: status loading | error | ready.
   let model = { status: "loading", version: 0, commands: [], error: "" };
   let loading = null;
+  // Bumped whenever the editor sets the model: a refresh that started before then is older.
+  let generation = 0;
+  const setFromEditor = (data) => {
+    generation++;
+    model = { status: "ready", version: data.version, commands: data.commands, error: "" };
+    render();
+  };
 
   // ---- the Commands menu ---------------------------------------------------------------------
   const menuId = uid("sa-term-cmds");
@@ -85,7 +92,19 @@ export function createTermTools({ prefs, onPrefs, paste, canPaste }) {
     return b;
   }
 
+  // Never while the menu is open: replacing its items would drop the keyboard focus. The change
+  // shows the next time it opens.
+  let stale = false;
+  new MutationObserver(() => {
+    if (stale && !menu.hasAttribute("data-lg-open")) render();
+  }).observe(menu, { attributes: true, attributeFilter: ["data-lg-open"] });
+
   function render() {
+    if (menu.hasAttribute("data-lg-open")) {
+      stale = true;
+      return;
+    }
+    stale = false;
     const els = [];
     if (model.status === "loading") {
       els.push(item("none", "Loading the saved commands…", { disabled: true }));
@@ -119,9 +138,12 @@ export function createTermTools({ prefs, onPrefs, paste, canPaste }) {
       model = { ...model, status: "loading" };
       render();
     }
+    const started = generation;
     loading = termApi.read().then((data) => {
+      if (generation !== started) return;
       model = { status: "ready", version: data.version, commands: data.commands, error: "" };
     }, (err) => {
+      if (generation !== started) return;
       model = { ...model, status: "error", error: err.message };
     }).finally(() => {
       loading = null;
@@ -203,8 +225,8 @@ export function createTermTools({ prefs, onPrefs, paste, canPaste }) {
       const nameId = uid("sa-term-cname");
       const cmdId = uid("sa-term-ctext");
       const errId = uid("sa-term-cerr");
-      const name = h("input", { class: "lg-input", attrs: { type: "text", id: nameId, maxlength: String(LIMITS.name), autocomplete: "off", spellcheck: "false" } });
-      const command = h("input", { class: "lg-input sa-term-edit-cmd", attrs: { type: "text", id: cmdId, maxlength: String(LIMITS.command), autocomplete: "off", spellcheck: "false", autocapitalize: "off" } });
+      const name = h("input", { class: "lg-input", attrs: { type: "text", id: nameId, autocomplete: "off", spellcheck: "false" } });
+      const command = h("input", { class: "lg-input sa-term-edit-cmd", attrs: { type: "text", id: cmdId, autocomplete: "off", spellcheck: "false", autocapitalize: "off" } });
       name.value = c.name;
       command.value = c.command;
       const err = h("p", { class: "lg-field-error sa-field-error", attrs: { id: errId } });
@@ -215,7 +237,9 @@ export function createTermTools({ prefs, onPrefs, paste, canPaste }) {
         if (j < 0 || j >= rows.length) return;
         [rows[i], rows[j]] = [rows[j], rows[i]];
         draw();
-        (by < 0 ? row.up : row.down).focus();
+        // At the top or bottom the pressed button is disabled now: the other one takes the focus.
+        const pressed = by < 0 ? row.up : row.down;
+        (pressed.disabled ? (by < 0 ? row.down : row.up) : pressed).focus();
       };
       row.up = h("button", { class: "lg-btn sa-term-edit-btn", attrs: { type: "button" }, on: { click: () => move(-1) } }, [icon("chevron-up")]);
       row.down = h("button", { class: "lg-btn sa-term-edit-btn", attrs: { type: "button" }, on: { click: () => move(1) } }, [icon("chevron-down")]);
@@ -275,8 +299,7 @@ export function createTermTools({ prefs, onPrefs, paste, canPaste }) {
       ]));
       try {
         const data = await termApi.read();
-        model = { status: "ready", version: data.version, commands: data.commands, error: "" };
-        render();
+        setFromEditor(data);
         version = data.version;
         rows = data.commands.map(makeRow);
         body.replaceChildren(empty, list, h("div", { class: "sa-term-edit-add" }, [addBtn, addNote]));
@@ -313,8 +336,7 @@ export function createTermTools({ prefs, onPrefs, paste, canPaste }) {
       save.textContent = "Saving…";
       try {
         const saved = await termApi.save(version, commands);
-        model = { status: "ready", version: saved.version, commands: saved.commands, error: "" };
-        render();
+        setFromEditor(saved);
         close();
         LadaGlass.toast("Commands saved", { type: "ok", description: `${saved.commands.length} saved.` });
       } catch (err) {

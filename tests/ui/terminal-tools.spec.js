@@ -188,3 +188,88 @@ test("on a phone the tools fit and are big enough to touch", async ({ page, serv
   const right = await dialog.evaluate((d) => d.offsetLeft + d.offsetWidth);
   expect(right).toBeLessThanOrEqual(375);
 });
+
+test("an over-long command is reported, not cut short, and lengths count characters", async ({ page, server }) => {
+  await fakeShell(page);
+  await openTerminal(page, server);
+  await page.getByRole("button", { name: "Commands" }).click();
+  await commandsMenu(page).getByRole("menuitem", { name: "Edit commands…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Saved commands" });
+  await dialog.getByRole("button", { name: "Add a command" }).click();
+  await dialog.getByLabel("Name", { exact: true }).fill("Long");
+  await dialog.getByLabel("Command", { exact: true }).fill("x".repeat(2100));
+  await expect(dialog.getByLabel("Command", { exact: true })).toHaveValue("x".repeat(2100));
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog.getByText("The command is at most 2000 characters.")).toBeVisible();
+  // 60 emoji are 120 UTF-16 units but 60 characters, as the server counts.
+  await dialog.getByLabel("Name", { exact: true }).fill("😀".repeat(60));
+  await dialog.getByLabel("Command", { exact: true }).fill("ls");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toHaveCount(0);
+  const data = await page.evaluate(async () => (await fetch("/api/terminal/commands", { headers: { "X-SimpleAdmin": "1" } })).json());
+  expect(data.commands).toEqual([{ name: "😀".repeat(60), command: "ls" }]);
+});
+
+test("the open menu keeps the keyboard focus when the shell ends, and shows the change next time", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  await saveCommands(page, [["Who", "whoami"], ["Up", "uptime"]]);
+  await page.getByRole("button", { name: "Commands" }).focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ArrowDown");
+  const up = commandsMenu(page).getByRole("menuitem", { name: /Up/ });
+  await expect(up).toBeFocused();
+  shell.socket.send(JSON.stringify({ type: "exit", code: 0 }));
+  await expect(page.locator(".sa-term-status")).toHaveText(/ended/);
+  await expect(up).toBeFocused();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Commands" }).click();
+  await expect(commandsMenu(page)).toContainText("Start a shell to paste a command.");
+});
+
+test("moving a row to the end keeps the focus on its other move button", async ({ page, server }) => {
+  await fakeShell(page);
+  await openTerminal(page, server);
+  await saveCommands(page, [["One", "echo 1"], ["Two", "echo 2"]]);
+  await page.getByRole("button", { name: "Commands" }).click();
+  await commandsMenu(page).getByRole("menuitem", { name: "Edit commands…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Saved commands" });
+  await dialog.getByRole("button", { name: "Move Two up" }).click();
+  await expect(dialog.getByRole("button", { name: "Move Two down" })).toBeFocused();
+  await dialog.getByRole("button", { name: "Move Two down" }).click();
+  await expect(dialog.getByRole("button", { name: "Move Two up" })).toBeFocused();
+});
+
+test("a slow refresh from before a save doesn't bring back the old list", async ({ page, server }) => {
+  await fakeShell(page);
+  await openTerminal(page, server);
+  await saveCommands(page, [["Old", "echo old"]]);
+  let hold = true;
+  let release;
+  const released = new Promise((done) => { release = done; });
+  let held;
+  const heldDone = new Promise((done) => { held = done; });
+  await page.route("**/api/terminal/commands", async (route) => {
+    if (!hold || route.request().method() !== "GET") return route.fallback();
+    hold = false;
+    const old = await route.fetch();
+    held();
+    await released;
+    await route.fulfill({ response: old });
+  });
+  // Coming back to the Terminal refreshes the list: that answer is held back.
+  await page.getByRole("link", { name: "Files" }).first().click();
+  await page.getByRole("link", { name: "Terminal" }).first().click();
+  await heldDone;
+  await page.getByRole("button", { name: "Commands" }).click();
+  await commandsMenu(page).getByRole("menuitem", { name: "Edit commands…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Saved commands" });
+  await dialog.getByLabel("Name", { exact: true }).fill("New");
+  await dialog.getByLabel("Command", { exact: true }).fill("echo new");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toHaveCount(0);
+  release();
+  await page.waitForTimeout(300);
+  await page.getByRole("button", { name: "Commands" }).click();
+  await expect(commandsMenu(page).getByRole("menuitem")).toHaveText([/New/, "Edit commands…"]);
+});
