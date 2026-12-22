@@ -46,10 +46,13 @@ class LoginLimiter:
     fewer than GLOBAL_ALLOWANCE failures of its own (a new address, or the owner after a typo)
     may try only with a token from one shared bucket (one every BUCKET_EVERY seconds, at most
     BUCKET_SIZE saved); a key past the allowance has only its own back-off. Past GLOBAL_HARD
-    failures every key needs a token, so no window ever holds more than HARD_BOUND failures
-    however many addresses are used. A key inside its own back-off waits that and takes no
-    token. A key that signed in within GOOD_TTL skips both rules until its GOOD_MISSES-th
-    failure. All of it is in memory: restarting SimpleAdmin clears it.
+    failures every key needs a token, keys past the allowance from a second bucket of their
+    own, so addresses that have failed can't take the tries a new address or the owner after a
+    typo needs. No window then holds more than HARD_BOUND failures however many addresses are
+    used. A key inside its own back-off waits that and takes no token. A key that signed in
+    within GOOD_TTL skips both rules until its GOOD_MISSES-th failure; signing in resets the
+    key's own count but leaves its failures in the window. All of it is in memory: restarting
+    SimpleAdmin clears it.
     """
 
     FREE = 4
@@ -61,8 +64,8 @@ class LoginLimiter:
     GLOBAL_ALLOWANCE = 2
     BUCKET_SIZE = 3
     BUCKET_EVERY = 20.0
-    # GLOBAL_HARD + 1 failures before the hard rule applies, then only tokens: 169
-    HARD_BOUND = GLOBAL_HARD + 1 + BUCKET_SIZE + int(GLOBAL_WINDOW / BUCKET_EVERY)
+    # GLOBAL_HARD + 1 failures before the hard rule applies, then only the two buckets: 217
+    HARD_BOUND = GLOBAL_HARD + 1 + 2 * (BUCKET_SIZE + int(GLOBAL_WINDOW / BUCKET_EVERY))
     GOOD_MISSES = 2
     DECAY = 900.0
     GOOD_TTL = 3600.0
@@ -74,7 +77,8 @@ class LoginLimiter:
         self._state = {}  # key -> [failures, blocked_until, last_failure]
         self._recent = []  # (timestamp, key) of recent failures, all keys
         self._good = {}  # key -> [time of its last successful login, failures since]
-        self._bucket = [float(self.BUCKET_SIZE), now()]  # [tokens, when last counted]
+        # [tokens, when last counted]: keys under GLOBAL_ALLOWANCE, and keys past it
+        self._buckets = {name: [float(self.BUCKET_SIZE), now()] for name in ("fresh", "failed")}
 
     def _prune(self, now):
         self._recent = [(t, k) for t, k in self._recent if now - t < self.GLOBAL_WINDOW]
@@ -84,14 +88,14 @@ class LoginLimiter:
         for key in [k for k, g in self._good.items() if now - g[0] >= self.GOOD_TTL]:
             del self._good[key]
 
-    def _token(self, now):
-        """0 after taking a token from the shared bucket, else the seconds until the next one."""
-        tokens, then = self._bucket
+    def _token(self, now, name):
+        """0 after taking a token from that shared bucket, else the seconds until the next one."""
+        tokens, then = self._buckets[name]
         tokens = min(float(self.BUCKET_SIZE), tokens + (now - then) / self.BUCKET_EVERY)
         if tokens >= 1:
-            self._bucket = [tokens - 1, now]
+            self._buckets[name] = [tokens - 1, now]
             return 0.0
-        self._bucket = [tokens, now]
+        self._buckets[name] = [tokens, now]
         return (1 - tokens) * self.BUCKET_EVERY
 
     def attempt(self, ip):
@@ -108,7 +112,8 @@ class LoginLimiter:
             recent = len(self._recent)
             if key not in self._good and (recent > self.GLOBAL_HARD or (
                     recent > self.GLOBAL_CEILING and own < self.GLOBAL_ALLOWANCE)):
-                token_wait = self._token(now)  # the shared bucket
+                fresh = own < self.GLOBAL_ALLOWANCE
+                token_wait = self._token(now, "fresh" if fresh else "failed")
                 if token_wait > 0:
                     return token_wait
             if entry is None:
@@ -139,11 +144,11 @@ class LoginLimiter:
             return max(0.0, entry[1] - self._now())
 
     def succeeded(self, ip):
-        """A correct password: reset the key, drop its attempts from the global window, trust it."""
+        """A correct password: reset the key's own count and trust it. Its failures stay in the
+        global window: on a shared address (NAT, an IPv6 /64) a sign-in must not make room."""
         key = _limiter_key(ip)
         with self._lock:
             self._state.pop(key, None)
-            self._recent = [(t, k) for t, k in self._recent if k != key]
             if key in self._good or len(self._good) < self.MAX_KEYS:
                 self._good[key] = [self._now(), 0]
 

@@ -1026,16 +1026,21 @@ The server calls the limiter before it compares the password, so parallel reques
   with a try from one shared allowance: one every 20 s, at most 3 saved up; otherwise
   `retry_after` is the time to the next one (at most 20 s). An address with 2 or more failures
   doesn't use the shared allowance and has only its own back-off.
-- Hard limit, past 120 failures within 15 minutes: every address needs one of the shared tries,
-  whatever its own count (its own back-off still comes first). So no 15 minutes ever hold more
-  than 169 failed attempts (121 before the hard limit applies, then at most 3 + 45 shared tries),
-  however many addresses are used, apart from the up to 2 an address may add after each of its
-  own sign-ins (next point; on a shared IPv6 /64 or NAT address a neighbour can use those).
+- Hard limit, past 120 failures within 15 minutes: every address needs a shared try, whatever its
+  own count (its own back-off still comes first). Addresses with 2 or more failures draw from a
+  second allowance of their own (the same one every 20 s, at most 3 saved), so addresses that
+  have already failed can't take the tries a new address, or the owner after one typo, needs.
+  So no 15 minutes ever hold more than 217 failed attempts (121 before the hard limit applies,
+  then at most 2 × (3 + 45) shared tries), however many addresses are used, apart from the up
+  to 2 an address may add after each of its own sign-ins (next point; on a shared IPv6 /64 or
+  NAT address a neighbour can use those).
 - An address that signed in within the hour skips both global rules (not its own back-off) until
-  its second failure since: one typo is forgiven.
-- During a sustained flood past the hard limit, an owner without a recent sign-in competes with
-  the attacker for the shared tries and may get none for as long as it lasts. The back-off state
-  is in memory only: restarting SimpleAdmin clears it, which is the way back in.
+  its second failure since: one typo is forgiven. A sign-in resets the address's own count but
+  its earlier failures stay in the 15 minutes the limits count, so it makes no room under them.
+- During a sustained flood past the hard limit, an owner without a recent sign-in, with no or one
+  failure, competes for the shared tries only with the attacker's new addresses, and may get none
+  for as long as those keep coming. The back-off state is in memory only: restarting SimpleAdmin
+  clears it, which is the way back in.
 
 ## Network allow-list
 
