@@ -67,7 +67,7 @@ yet.
 | Updates | See pending OS and package updates and apply all or some of them |
 | Power | Restart or shut down the machine |
 | Security | Read-only checks of the firewall, disk encryption, automatic updates and other basic protections, and of SimpleAdmin's own settings, each with what to change |
-| Users | List users and groups; create, reset a password, lock or unlock, change groups, delete (macOS and Linux; needs root) |
+| Users | List users and groups; create, reset a password, lock or unlock, change groups, delete (needs root, or administrator on Windows) |
 
 The UI is built on the Låda Glass design system. It has dark and light themes, works on phones,
 tablets and desktops, and respects reduced-motion settings.
@@ -379,7 +379,8 @@ that names the setting. The Windows server doesn't have `EXTRA_HOSTS` yet.
   say "Can't tell" otherwise; empty passwords are only checked as root. **Check again** runs them anew (the answer is reused for 10 s). Turn
   the section off with `FEATURES["security"] = False`.
 - **Manage users and groups:** open **Users**. Without administrator rights a banner says so and
-  every change is greyed with a lock icon; start SimpleAdmin with `sudo` (or as root) to use them.
+  every change is greyed with a lock icon; start SimpleAdmin with `sudo` (or as root), on Windows
+  as administrator, to use them.
   - *Create:* **New user**, then a name (lowercase letters, digits, `_` and `-`, at most 32), an
     optional full name (it can't start with `-`) and a password; pick groups if you like (other users' personal groups
     aren't offered). Joining an administrator group asks first, and so does, on Linux, a group
@@ -408,6 +409,13 @@ that names the setting. The Windows server doesn't have `EXTRA_HOSTS` yet.
     (FileVault), and new users can't unlock FileVault at startup. Accounts whose names fall
     outside `^[a-z_][a-z0-9_-]{0,31}$` (such as a macOS name with a dot or capitals) are listed
     read-only.
+  - *On Windows* these are the computer's own accounts. A name may have capitals and dots (letters a
+    to z, digits, `_`, `.` and `-`, at most 20); accounts with other names, such as one with a space,
+    are listed read-only. Every new user joins Users, and its password doesn't expire. Joining
+    Backup Operators, Hyper-V Administrators or `docker-users` also asks first. Locking disables
+    the account. The home folder of someone who is signed in can't be deleted: lock the account
+    and end its sessions first. The password of an account that signs in with a Microsoft account
+    is changed at account.microsoft.com. A domain controller isn't supported.
   - Every change prints one line in the console, such as `User alice created (from 192.168.1.20)`.
   - Turn it off with `FEATURES["users"] = False`.
 - **Open it by another name:** SimpleAdmin answers only to names it knows (this computer's name,

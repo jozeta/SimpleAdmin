@@ -296,7 +296,7 @@ namespace SimpleAdmin
         const string ReadOnlyText = "SimpleAdmin runs in read-only mode (READ_ONLY in its settings).";
         // The sections with a Windows backend: the others are reported off, so the menu hides them.
         static readonly HashSet<string> Built = new HashSet<string>(StringComparer.Ordinal) {
-            "dashboard", "files", "editor", "processes", "terminal", "services", "logs", "updates", "power", "security" };
+            "dashboard", "files", "editor", "processes", "terminal", "services", "logs", "updates", "power", "users", "security" };
         // ?auto=1 on these: a page refreshing itself, not activity
         static readonly HashSet<string> AutoRefreshPaths = new HashSet<string>(StringComparer.Ordinal) {
             "/api/processes", "/api/processes/ports", "/api/updates", "/api/updates/job", "/api/security" };
@@ -306,8 +306,6 @@ namespace SimpleAdmin
         static readonly HashSet<string> ReadOnlyPosts = new HashSet<string>(StringComparer.Ordinal) {
             "/api/login", "/api/logout", "/api/keepalive", "/api/stop", "/api/sessions/end", "/api/updates/check", "/api/files/search/cancel" };
         const string BadHostText = "This address isn't allowed. Open one of the addresses SimpleAdmin printed when it started.";
-        const string UsersNotSupportedText = "Managing users is not supported on this system.";
-        static readonly Regex UsersAction = new Regex("^/api/users/([a-z_][a-z0-9_-]{0,31})/(groups|password|lock|delete)$");
         static readonly Encoding Utf8Strict = new UTF8Encoding(false, true);
 
         readonly ServerOptions o;
@@ -849,7 +847,7 @@ namespace SimpleAdmin
                 case "/api/services/action": case "/api/updates/check": case "/api/updates/install": allowed = "POST"; break;
                 case "/api/updates": case "/api/updates/job": case "/api/updates/history": allowed = "GET"; break;
                 case "/api/users": allowed = "GET POST"; break;
-                default: allowed = UsersAction.IsMatch(path) ? "POST" : null; break;
+                default: allowed = AccountChange.Route(path) != null ? "POST" : null; break;
             }
             if (allowed == null)
             {
@@ -880,17 +878,13 @@ namespace SimpleAdmin
                 return;
             }
             if (!FeatureOn(c, r)) return;
-            if (FeatureFor(path) == "users")
-            {
-                // No users backend on Windows yet: every users route stops here.
-                SendJsonError(c, r, 501, "not_supported", UsersNotSupportedText);
-                return;
-            }
+            if (FeatureFor(path) == "users" && !UsersGateOk(c, r)) return;
             if (!IsAutoRefresh(r))
             {
                 Idle.Touch();  // only requests that pass every check count as activity
                 Sessions.Touch(token);
             }
+            if (FeatureFor(path) == "users") { ApiUsers(c, r); return; }  // a name is part of the path
             switch (path)
             {
                 case "/api/logout":

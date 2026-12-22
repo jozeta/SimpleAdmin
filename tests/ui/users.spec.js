@@ -511,3 +511,35 @@ test("the new-user form hides groups that are another user's primary group", asy
   await expect(d.getByLabel("alice", { exact: true })).toHaveCount(0);
   await expect(d.getByLabel("bob", { exact: true })).toHaveCount(0);
 });
+
+test("on Windows: its own rule for names, and groups that amount to an administrator's", async ({ page, server }) => {
+  await reportOs(page, "Windows");
+  const data = sampleData();
+  data.groups.push(
+    { name: "Backup Operators", id: 551, members: [], admin: false, system: true, primary: [] },
+    { name: "Remote Desktop Users", id: 555, members: [], admin: false, system: false, primary: [] },
+  );
+  const { calls } = await stub(page, data);
+  await openUsers(page, server);
+  await expect(user(page, "Bad.Name")).toBeVisible();  // a fine name on Windows
+  await user(page, "bob").click();
+  const b = drawer(page, "bob");
+  await b.getByRole("combobox", { name: "Add to group" }).fill("backup");
+  await page.getByRole("option", { name: /^Backup Operators/ }).click();
+  await expect(page.getByText("This gives bob full control of this computer.")).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).last().click();
+  expect(calls).toEqual([]);
+  await b.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "New user" }).click();
+  const d = drawer(page, "New user");
+  await expect(d.getByText("Every new user joins Windows' own group for users.")).toBeVisible();
+  await expect(d.getByLabel("Remote Desktop Users")).toBeVisible();
+  await d.getByLabel("Password", { exact: true }).fill("x");
+  await d.getByLabel("User name").fill("BOB");
+  await d.getByRole("button", { name: "Create user" }).click();
+  await expect(d.getByText("A user with that name already exists.")).toBeVisible();
+  await d.getByLabel("User name").fill("Dave.D");
+  await d.getByRole("button", { name: "Create user" }).click();
+  await expect(page.getByText("User Dave.D created")).toBeVisible();
+  expect(calls[0].body.name).toBe("Dave.D");
+});

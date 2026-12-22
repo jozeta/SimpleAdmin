@@ -931,7 +931,6 @@ class SecurityTests(ContractCase):
         self.assertEqual(client.post("/api/security", {}).status, 405)
 
 
-@unittest.skipIf(KIND == "ps", "Windows users backend not built yet (waiver in .claude-standards)")
 @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0,
                  "never run account tests as root")
 class UsersTests(ContractCase):
@@ -992,7 +991,8 @@ class UsersTests(ContractCase):
 
     def test_users_unknown_paths_and_methods(self):
         _, client = self.logged_in()
-        for path in ("/api/users/Alice/lock", "/api/users/alice/other", "/api/users/alice"):
+        odd = ".alice" if KIND == "ps" else "Alice"  # Windows' own rule for names
+        for path in (f"/api/users/{odd}/lock", "/api/users/alice/other", "/api/users/alice"):
             self.assertEqual(client.post(path, {}).status, 404, path)
         self.assertEqual(client.get("/api/users/alice/lock").status, 405)
 
@@ -1771,26 +1771,22 @@ class TerminalSettingsTests(ContractCase):
         self.assertRegex(log.read_text(), r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d Terminal opened")
 
 
-@unittest.skipUnless(KIND == "ps", "what the Windows server doesn't have yet (docs/api.md)")
-class NotOnWindowsYetTests(ContractCase):
-    TEXT = "Not available on Windows yet."
-
-    def test_unbuilt_sections_are_off(self):
+@unittest.skipUnless(KIND == "ps", "the Windows server's own")
+class WindowsFeaturesTests(ContractCase):
+    def test_every_section_is_on(self):
         _, client = self.logged_in()  # every feature on in the settings
         features = client.get("/api/system").json()["features"]
         self.assertEqual([name for name, on in features.items() if on],
                          ["dashboard", "files", "editor", "processes", "terminal", "services",
-                          "logs", "updates", "power", "security"])
-        self.assertEqual({name for name, on in features.items() if not on},
-                         {"users"})
+                          "logs", "updates", "power", "users", "security"])
+        self.assertTrue(all(features.values()))
 
-    def test_a_command_can_be_started_before_the_terminal_is_built(self):
+    def test_starting_a_command_needs_both_switches(self):
         _, client = self.logged_in()
         self.assertIs(client.get("/api/system").json()["start_commands"], True)
         for off in ("terminal", "processes"):
             _, client = self.logged_in(FEATURES={off: False})
             self.assertIs(client.get("/api/system").json()["start_commands"], False)
-
 
 
 class SessionRemainingContractTests(ContractCase):

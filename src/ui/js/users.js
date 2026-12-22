@@ -1,6 +1,6 @@
 // The Users section: the accounts on this computer, their groups, and the changes an administrator
 // can make (new user, groups, password, lock, delete). API: docs/api.md, "Users and groups".
-//   mountUsers(page, {os}) -> {destroy()}   os: "Linux" or "macOS", from /api/system
+//   mountUsers(page, {os}) -> {destroy()}   os: "Linux", "macOS" or "Windows", from /api/system
 // Every name and message from the server goes in as text (textContent via h()); passwords live
 // only in a password field, are sent once in a request body, and are cleared when the form closes.
 // Without administrator rights the list still works; every change action stays focusable but
@@ -10,7 +10,17 @@ import { ApiError, usersApi } from "./api.js";
 import { h, icon, state } from "./dom.js";
 import { NEEDS_ADMIN, createGuards } from "./rights.js";
 
-const NAME_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
+// What a user name may be, and how to say it (docs/api.md).
+const POSIX_NAMES = {
+  re: /^[a-z_][a-z0-9_-]{0,31}$/, max: "32", same: (a, b) => a === b,
+  help: "Lowercase letters, digits, - and _ (up to 32), starting with a letter or _.",
+  error: "Use lowercase letters, digits, - and _, starting with a letter or _ (up to 32 characters).",
+};
+const WINDOWS_NAMES = {
+  re: /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,19}$/, max: "20", same: (a, b) => a.toLowerCase() === b.toLowerCase(),
+  help: "Letters a to z, digits, _, . and - (up to 20), starting with a letter, a digit or _.",
+  error: "Use letters a to z, digits, _, . and -, starting with a letter, a digit or _ (up to 20 characters).",
+};
 const BANNER = "Run SimpleAdmin as administrator / root to manage users.";
 const NEEDS_HTTPS = "Use HTTPS to set passwords from another device.";
 const NOT_LOADED = "Users couldn't be loaded. Try Retry.";
@@ -22,6 +32,10 @@ const MAX_CHIPS = 3;
 // containers or VMs, disk reads raw disks, shadow reads password hashes, root owns system files).
 // Joining one gets the same "full control" confirmation as an administrator group.
 const ROOT_EQUIVALENT_GROUPS = ["docker", "lxd", "disk", "shadow", "libvirt", "root"];
+// The same on Windows, by number as names are in Windows' language: Backup Operators (read and
+// write every file) and Hyper-V Administrators; and Docker Desktop's own group.
+const ADMIN_EQUIVALENT_IDS = [551, 578];
+const ADMIN_EQUIVALENT_GROUPS = ["docker-users"];
 
 let counter = 0;
 const uid = (prefix) => `${prefix}-${++counter}`;
@@ -47,6 +61,8 @@ function describe(err) {
 }
 
 export function mountUsers(page, { os } = {}) {
+  const windows = os === "Windows";
+  const naming = windows ? WINDOWS_NAMES : POSIX_NAMES;
   let data = null;               // the last good GET /api/users
   let showSystem = false;
   let query = "";
@@ -132,7 +148,7 @@ export function mountUsers(page, { os } = {}) {
   }
 
   // ---- the list -------------------------------------------------------------------------------
-  const actionable = (u) => NAME_RE.test(u.name);
+  const actionable = (u) => naming.re.test(u.name);
 
   function renderList() {
     if (!data) return;
@@ -340,9 +356,10 @@ export function mountUsers(page, { os } = {}) {
   }
 
   const groupByName = (name) => (data.groups || []).find((g) => g.name === name);
-  // Administrator groups, and on Linux the groups that amount to root.
+  // Administrator groups, and the groups that amount to one.
   const givesFullControl = (name) => {
     const g = groupByName(name);
+    if (windows) return !!g && (g.admin || ADMIN_EQUIVALENT_GROUPS.includes(name) || (g.system && ADMIN_EQUIVALENT_IDS.includes(g.id)));
     return !!(g && g.admin) || (os === "Linux" && ROOT_EQUIVALENT_GROUPS.includes(name));
   };
 
@@ -393,7 +410,7 @@ export function mountUsers(page, { os } = {}) {
     const end = h("input", { class: "lg-check", attrs: { type: "checkbox", id: uid("sa-end"), checked: true } });
     end.checked = true;
     const content = [h("p", { class: "sa-modal-text", text: locking
-      ? `${u.name} won't be able to log in, with a password or an SSH key, until you unlock the account.`
+      ? `${u.name} won't be able to log in, ${windows ? "at the computer or from another one" : "with a password or an SSH key"}, until you unlock the account.`
       : `${u.name} will be able to log in again.` })];
     if (locking) content.push(h("label", { class: "sa-check", attrs: { for: end.id } }, [end, h("span", { text: "Also end their open sessions now" })]));
     formDialog({
@@ -551,9 +568,9 @@ export function mountUsers(page, { os } = {}) {
   // ---- new user -------------------------------------------------------------------------------
   function startCreate(trigger) {
     const view = drawer("New user", trigger, null, true);
-    const name = h("input", { class: "lg-input", attrs: { type: "text", maxlength: "32", autocomplete: "off", autocapitalize: "off", spellcheck: "false" } });
+    const name = h("input", { class: "lg-input", attrs: { type: "text", maxlength: naming.max, autocomplete: "off", autocapitalize: "off", spellcheck: "false" } });
     const full = h("input", { class: "lg-input", attrs: { type: "text", maxlength: "64", autocomplete: "off" } });
-    const nameField = field("User name", name, "Lowercase letters, digits, - and _ (up to 32), starting with a letter or _.");
+    const nameField = field("User name", name, naming.help);
     const fullField = field("Full name", full, "Optional. No colons or commas.");
     const pw = passwordField("Password");
     const checks = [];
@@ -580,6 +597,7 @@ export function mountUsers(page, { os } = {}) {
       pw.node,
       h("fieldset", { class: "sa-fieldset" }, [
         h("legend", { class: "lg-label", text: "Groups" }),
+        windows ? h("p", { class: "lg-muted lg-small sa-help", text: "Every new user joins Windows' own group for users." }) : null,
         groupRows.length ? h("div", { class: "sa-checks" }, groupRows) : h("p", { class: "lg-muted", text: "There are no groups to join." }),
       ]),
       h("div", { class: "sa-form-actions" }, [cancel, submit]),
@@ -596,8 +614,8 @@ export function mountUsers(page, { os } = {}) {
       const problems = [];
       const n = name.value;
       const fn = full.value;
-      if (!NAME_RE.test(n)) problems.push([nameField, name, "Use lowercase letters, digits, - and _, starting with a letter or _ (up to 32 characters)."]);
-      else if (data.users.some((u) => u.name === n)) problems.push([nameField, name, "A user with that name already exists."]);
+      if (!naming.re.test(n)) problems.push([nameField, name, naming.error]);
+      else if (data.users.some((u) => naming.same(u.name, n))) problems.push([nameField, name, "A user with that name already exists."]);
       if (fn.length > 64 || /[\u0000-\u001f\u007f:,]/.test(fn)) problems.push([fullField, full, "Up to 64 characters, with no colons or commas."]);
       if (!pw.input.value) problems.push([pw.node, pw.input, "Enter a password."]);
       nameField.setError(""); fullField.setError(""); pw.node.setError("");

@@ -22,7 +22,7 @@ and Security ahead of schedule (0.7), and Logs steps 2 (overview, ready-made sea
 `docs/superpowers/specs/2026-12-21-logs-design.md`, and 0.6 (Power, and Updates: listing and
 installing, per `docs/superpowers/specs/2026-12-21-updates-and-power-design.md`). 1.0 polish (steady tests, threat model, screenshots of every section, a responsive and an
 accessibility review) is done on the Python server; tagging 1.0 waits for the Windows server. The Windows server (C# core in `src/cs`, PowerShell host in `src/ps`) is on this
-branch, unmerged: it runs sign-in, the dashboard, Files with the editor, Processes, the Terminal, Services, Logs, Updates, Power and the Security checks, and gets each section's Windows backend in turn. Milestones: 0.2 foundation and
+branch, unmerged: it runs sign-in, the dashboard, Files with the editor, Processes, the Terminal, Services, Logs, Updates, Power, Users, the Security checks and the hardware card: every section. Milestones: 0.2 foundation and
 dashboard → 0.3 files and processes → 0.4 terminal → 0.5 services and logs → 0.6 updates and power →
 1.0 polish.
 
@@ -49,6 +49,7 @@ npx eslint src/ui                                    # ESLint with no-unsanitize
 ```
 
 ```powershell
+$env:SA_USERS_LIVE='1'; Invoke-Pester tests/live/Users.Live.Tests.ps1     # the same on Windows, as administrator; never run by Claude
 Invoke-Pester tests/ps -Output Detailed                                   # Pester 5; run in a new process (compiled types stay loaded)
 Invoke-ScriptAnalyzer -Recurse -Path src/ps -Settings PSScriptAnalyzerSettings.psd1
 $env:SA_SERVER='ps'; python -m unittest tests.contract.test_api          # contract suite on Windows ($env:SA_PWSH='1' for pwsh)
@@ -108,10 +109,6 @@ tests/
   (Pester, Playwright, ruff, ESLint) are fine because users never need them.
 - **Both backends implement the same API** (`docs/api.md`). A change to one needs the same change to
   the other, and the contract suite must pass for both.
-  Exception: the Windows users backend is not built until the Windows server exists
-  (contract tests skip for `ps`; ends when Windows lands, decided 2026-12-18).
-  `/api/system` `reach` is not part of that exception: it is in the Windows server's first cut
-  (the contract test asserts it for both backends).
 - **Config block** at the top of each dist file: `PASSWORD` (plain text, no strength rules, on the
   user's decision; empty refuses to start), `ALLOW_EMPTY_PASSWORD` False (True = start with an
   empty password, with the warning; optional, decided 2026-12-22), `PORT` 8443, `BIND`, `HTTPS` true, `FILE_ROOT` `/` (Windows `%SystemDrive%\`), `IDLE_TIMEOUT_MINUTES` 30,

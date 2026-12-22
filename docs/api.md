@@ -299,9 +299,8 @@ reused in between (a failed read keeps the last good value for up to 3 reads in 
 
 ## Users and groups
 
-Implemented by the Python server (macOS and Linux). Until its users backend is built, the Windows
-server answers every users route with `501 not_supported`, after the session, `Origin` and feature
-checks.
+On Windows these are the computer's own (local) accounts; on a domain controller, whose accounts
+are the whole domain's, every users route answers `501 not_supported`.
 
 `GET /api/users` works without administrator rights (listing is read-only). If the system
 tools can't list the accounts it answers `502 system_refused` with their message:
@@ -317,7 +316,8 @@ tools can't list the accounts it answers `502 system_refused` with their message
 - `groups[]`: `{name, id, members[], admin, system, primary[]}`. `primary` lists the users whose
   primary group this is; they can't be removed from it.
 
-`<name>` in a path must match `^[a-z_][a-z0-9_-]{0,31}$` and be an existing user; any other path
+`<name>` in a path must match `^[a-z_][a-z0-9_-]{0,31}$` (Windows:
+`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,19}$`, upper and lower case being the same name) and be an existing user; any other path
 under `/api/users/` gives `404 not_found`, and a `GET` on an action path `405`. Names outside that
 rule are listed but have no actions.
 
@@ -361,6 +361,23 @@ A create that fails part-way (for example, a group can't be joined) deletes the 
 made. The home folder goes too only when this create made it: one that was already there (such
 as a folder kept from an earlier delete), or any doubt, keeps it.
 
+**On Windows:**
+
+- `id` is the last number of the account's or group's SID. `primary` is always empty. `admin` is
+  membership of Administrators (by its SID: names are in Windows' language). `system` marks Guest,
+  DefaultAccount and WDAGUtilityAccount, and the groups Windows made except Remote Desktop Users.
+  Members that aren't this computer's accounts are listed as Windows names them (`CORP\Admins`).
+- `current` is the account SimpleAdmin runs as, and the one signed in where it was started.
+- A new user always joins Users too, without which it can't sign in, and its password doesn't
+  expire. A name can't end with a period or be one Windows keeps for devices (`con`, `com1`).
+- Lock disables the account. Ending sessions signs the user out and ends what they run outside a
+  session. Unlock also ends the wait after too many wrong passwords.
+- The home folder is the user's profile. Deleting it is refused while they are signed in
+  (`409 signed_in`); when the account went but the folder couldn't, the answer is
+  `200 {"warning": …}`.
+- The built-in Administrator doesn't count as an administrator for `last_admin`.
+- Changes are made with Windows' account functions inside SimpleAdmin's own process.
+
 Error codes of these routes (all `{error, message}`):
 
 | Code | Status | Meaning |
@@ -374,8 +391,10 @@ Error codes of these routes (all `{error, message}`):
 | `is_current_user` | 409 | Locking or deleting the account the server runs as (or, under `sudo`, the user who ran it). |
 | `last_admin` | 409 | It would leave no enabled administrator. |
 | `has_secure_token` | 409 | macOS: the user can unlock FileVault, so the password can't be reset here. |
+| `microsoft_account` | 409 | Windows: the account signs in with a Microsoft account, so its password isn't this computer's to change. |
+| `signed_in` | 409 | Windows: deleting the home folder of someone who is signed in. |
 | `system_refused` | 502 | The system tool failed; `message` carries its own (password-free) text. |
-| `not_supported` | 501 | No users backend on this system. |
+| `not_supported` | 501 | No users backend on this system (Windows: a domain controller). |
 
 ## Files
 
