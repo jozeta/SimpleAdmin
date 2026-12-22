@@ -151,7 +151,9 @@ export const filesApi = {
   copy: (from, to, name) => request("POST", "/api/files/copy", { from, to, name: name || null }),
   info: (path) => request("GET", withQuery("/api/files/info", { path })),
   // q: a name (* and ? wildcards) or, with content, also text in files; signal stops it
-  search: (path, q, content, signal) => request("GET", withQuery("/api/files/search", { path, q, content: content ? "1" : "0" }), undefined, { signal }),
+  // id names the search, so cancelSearch(id) stops exactly that one on the server
+  search: (path, q, content, signal, id = "") => request("GET", withQuery("/api/files/search", { path, q, content: content ? "1" : "0", id }), undefined, { signal }),
+  cancelSearch: (id) => request("POST", "/api/files/search/cancel", { id }),
   chmod: (path, mode, recursive) => request("POST", "/api/files/chmod", { path, mode, recursive }),
   chown: (path, owner, group, recursive) => request("POST", "/api/files/chown", { path, owner, group, recursive }),
   text: (path) => request("GET", withQuery("/api/files/text", { path })),

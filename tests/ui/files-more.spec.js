@@ -92,15 +92,48 @@ test.describe("search", () => {
     await expect(rowOf(page, "a.txt")).toBeVisible();
   });
 
-  test("a slow search can be cancelled", async ({ page, server }) => {
+  test("a slow search can be cancelled, on the server too", async ({ page, server }) => {
     await openFiles(page, server);
-    await page.route("**/api/files/search*", () => {});  // never answers
+    const ids = [];
+    await page.route("**/api/files/search?*", (route) => ids.push(new URL(route.request().url()).searchParams.get("id")));  // never answers
+    const cancels = [];
+    await page.route("**/api/files/search/cancel", (route) => {
+      cancels.push(route.request().postDataJSON());
+      route.fulfill({ status: 204 });
+    });
     const box = page.getByRole("searchbox", { name: "Search in this folder" });
     await box.fill("a");
     await box.press("Enter");
     await expect(page.getByText(/^Searching /)).toBeVisible();
     await page.getByRole("button", { name: "Cancel" }).click();
     await expect(rowOf(page, "a.txt")).toBeVisible();
+    await expect.poll(() => cancels.length).toBe(1);
+    expect(ids[0]).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+    expect(cancels[0]).toEqual({ id: ids[0] });
+
+    // leaving Files while a search runs cancels it too
+    await box.fill("b");
+    await box.press("Enter");
+    await expect(page.getByText(/^Searching /)).toBeVisible();
+    await page.locator(".sa-sidebar").getByRole("link", { name: "Dashboard" }).click();
+    await expect.poll(() => cancels.length).toBe(2);
+    expect(cancels[1]).toEqual({ id: ids[1] });
+  });
+
+  test("a finished search isn't cancelled when going back to the folder", async ({ page, server }) => {
+    const cancels = [];
+    await page.route("**/api/files/search/cancel", (route) => {
+      cancels.push(1);
+      route.fulfill({ status: 204 });
+    });
+    await openFiles(page, server);
+    const box = page.getByRole("searchbox", { name: "Search in this folder" });
+    await box.fill("a.txt");
+    await box.press("Enter");
+    await expect(page.locator(".sa-result")).toHaveCount(1);
+    await box.press("Escape");
+    await expect(rowOf(page, "a.txt")).toBeVisible();
+    expect(cancels).toEqual([]);
   });
 });
 

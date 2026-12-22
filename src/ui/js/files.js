@@ -486,9 +486,11 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
       endSearch();
       return;
     }
-    if (search && search.controller) search.controller.abort();
+    abortSearch(search);
     const controller = new AbortController();
-    const mine = { q, content: contentBox.checked, folder: path, controller, body: null };
+    // The id lets the page stop exactly this search on the server, never a newer one.
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
+    const mine = { q, content: contentBox.checked, folder: path, controller, id, body: null };
     search = mine;
     clearSelection();
     const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button" } });
@@ -496,10 +498,11 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "loading", title: `Searching ${underRoot(path)}…`, text: mine.content ? "Names and contents. This can take up to 20 seconds." : undefined, actions: [cancel] })]));
     let body;
     try {
-      body = await filesApi.search(mine.folder, q, mine.content, controller.signal);
+      body = await filesApi.search(mine.folder, q, mine.content, controller.signal, id);
     } catch (err) {
       if (destroyed || search !== mine) return;
       if (err instanceof ApiError && err.code === "aborted") return;
+      mine.controller = null;  // answered: nothing left to stop on the server
       const retry = h("button", { class: "lg-btn", text: "Try again", attrs: { type: "button" } });
       retry.addEventListener("click", () => runSearch());
       listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "error", title: "The search didn't work", text: describe(err), actions: [retry, backButton()] })]));
@@ -518,8 +521,17 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
   }
 
   // Stops a search and forgets it; clear: empty the field too.
+  // A search still running is stopped in the page and on the server, which would otherwise keep
+  // walking the disk for up to 20 s.
+  function abortSearch(s) {
+    if (!s || !s.controller) return;
+    s.controller.abort();
+    s.controller = null;
+    filesApi.cancelSearch(s.id).catch(() => {});
+  }
+
   function stopSearch(clear) {
-    if (search && search.controller) search.controller.abort();
+    abortSearch(search);
     search = null;
     if (clear) searchBox.value = "";
   }
@@ -1212,6 +1224,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
   }
   return {
     destroy() {
+      abortSearch(search);
       destroyed = true;
       queue.length = 0;
       for (const d of overlays) d.remove();

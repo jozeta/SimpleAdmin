@@ -313,13 +313,15 @@ mode, refresh, terminals, log file) once it is merged.
     finds every log file. Tick **Search contents too** to also find text files (up to 2 MB) that
     hold the text; each shows its first matching line. Results show where each item is, its size
     and date; click one to open it (a folder opens, a text file opens in the editor, anything else
-    is shown in its folder), or right-click it for **Show in folder**. A search never follows links
-    and leaves out system and network disks (`/proc`, `/sys`, NFS, SMB and the like; the results
-    say how many folders that was), but goes onto other local disks below the folder. It shows at
-    most 500 results and stops after 20 seconds, and says so. Hidden items are left out unless
-    **Show hidden files** is ticked. **Cancel** or a new search stops the one running, on the
-    server too; at most four browsers can search at the same time. Escape, emptying the field or
-    **Back to the folder** goes back to the list.
+    is shown in its folder), or right-click it for **Show in folder**. A search never follows links.
+    It goes onto another disk mounted below the folder only when that is a local disk (ext4, XFS,
+    btrfs, ZFS, F2FS, APFS, HFS+) outside Docker's, Podman's and snap's folders; network disks,
+    `/proc` and `/sys`, USB sticks on FAT, exFAT or NTFS, and any disk whose kind can't be told are
+    left out, and the results say how many folders that was. It shows at most 500 results and
+    stops after 20 seconds, and says so. Hidden items are left out unless **Show hidden files** is
+    ticked. **Cancel**, a new search, opening a folder or leaving Files stops the one running, on
+    the server too; at most four browsers can search at the same time. Escape, emptying the field
+    or **Back to the folder** goes back to the list.
   - *Select several:* tick the box at the start of a row (with a mouse it shows when you point at
     a row; on a touch screen it is always there). Shift-click ticks everything from the last
     ticked row, Ctrl/Cmd+A in the list ticks all, Escape clears. With items ticked, a bar at the
