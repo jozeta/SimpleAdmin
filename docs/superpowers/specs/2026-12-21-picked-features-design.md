@@ -268,7 +268,9 @@ F. Scheduled tasks, read-only (10).
   is a privilege escalation). The note names only what is missing ("Run SimpleAdmin as root…" or
   "Install smartmontools…") when one of the two is met. On macOS diskutil's own SMART verdict
   (`Verified` / `Failing`, with temperature and power-on hours when the drive reports them) fills
-  `smart` without root. Physical whole disks only (APFS containers and disk images skipped);
+  `smart` without root; asked while another program reads the drive, diskutil may answer "Not
+  Supported" for a drive that lists SMART keys, so that answer is asked again once. Physical whole
+  disks only (APFS containers, known from `diskutil list`, are not asked about; disk images skipped);
   mounts limited to the dashboard's list. `read_at` added to the body for a "Read at HH:MM" line.
   The serial number is never read into the answer. DMI `product_version` goes in front of
   `product_name` when it differs (Lenovo keeps the readable name there); DMI placeholders are

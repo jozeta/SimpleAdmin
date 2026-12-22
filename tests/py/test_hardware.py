@@ -515,6 +515,28 @@ class MacosTests(unittest.TestCase):
              "smart_note": None},
         ])
 
+    def test_apfs_containers_are_not_asked_about(self):
+        asked = []
+
+        def info(name):
+            asked.append(name)
+            return plist(DISKUTIL_INFO[name])
+        sa.macos_disks(plist(DISKUTIL_LIST), info, [])
+        self.assertEqual(asked, ["disk0", "disk4", "disk6"])
+
+    def test_a_busy_smart_answer_is_asked_again_once(self):
+        # Asked while another program reads the drive, diskutil may say "Not Supported" for a
+        # drive whose SMART keys it lists in the same answer.
+        busy = dict(DISKUTIL_INFO["disk0"], SMARTStatus="Not Supported")
+        answers = {"disk0": [busy, DISKUTIL_INFO["disk0"]]}
+        listing = plist({"WholeDisks": ["disk0"], "AllDisksAndPartitions": []})
+        disks = sa.macos_disks(listing, lambda n: plist(answers[n].pop(0)), [])
+        self.assertEqual(disks[0]["smart"]["health"], "passed")
+        answers = {"disk0": [busy, busy, DISKUTIL_INFO["disk0"]]}
+        disks = sa.macos_disks(listing, lambda n: plist(answers[n].pop(0)), [])
+        self.assertIsNone(disks[0]["smart"])
+        self.assertEqual(len(answers["disk0"]), 1)
+
     def test_failing_and_nvme(self):
         info = dict(DISKUTIL_INFO["disk0"], SMARTStatus="Failing", BusProtocol="PCI-Express",
                     SMARTDeviceSpecificKeysMayVaryNotGuaranteed={})

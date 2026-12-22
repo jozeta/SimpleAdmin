@@ -399,9 +399,12 @@ def macos_disks(list_plist, info_plist, visible):
     Data volume and the volumes under /Volumes); the Data volume is shown as / like there."""
     listing = _hw_plist(list_plist)
     mounts = _hw_macos_mounts(listing)
+    # APFS containers are synthesized from a partition of a physical disk: not asked about at all
+    containers = {e.get("DeviceIdentifier") for e in listing.get("AllDisksAndPartitions") or []
+                  if isinstance(e, dict) and e.get("APFSPhysicalStores")}
     disks = []
     for name in listing.get("WholeDisks") or []:
-        if not isinstance(name, str) or not _HW_DISK_NAME.fullmatch(name):
+        if not isinstance(name, str) or not _HW_DISK_NAME.fullmatch(name) or name in containers:
             continue
         try:
             info = _hw_plist(info_plist(name))
@@ -410,6 +413,13 @@ def macos_disks(list_plist, info_plist, visible):
         if not info or info.get("VirtualOrPhysical") == "Virtual" \
                 or info.get("BusProtocol") == "Disk Image":
             continue
+        if info.get("SMARTStatus") == "Not Supported" \
+                and info.get("SMARTDeviceSpecificKeysMayVaryNotGuaranteed"):
+            # busy: another program was reading the drive's SMART data; asked again once
+            try:
+                info = _hw_plist(info_plist(name)) or info
+            except (OSError, subprocess.SubprocessError):
+                pass
         shown = [m for m in mounts.get(name, []) if m in visible]
         if "/" in shown and MACOS_DATA in shown:
             shown.remove(MACOS_DATA)

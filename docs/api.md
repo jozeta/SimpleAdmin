@@ -246,7 +246,8 @@ reused in between, so the 2 s sample stays cheap.
   `system_profiler SPHardwareDataType -json` once (15 s timeout; the serial number is never kept),
   `diskutil list -plist` and `diskutil info -plist <disk>` (10 s timeouts) for the physical whole
   disks (virtual APFS containers and disk images are skipped), with the mounts of the APFS volumes
-  stored on them. diskutil's own SMART verdict (`Verified` → `passed`, `Failing` → `failed`) and,
+  stored on them. A "Not Supported" SMART answer for a drive that lists SMART keys (diskutil was
+  busy) is asked again once. diskutil's own SMART verdict (`Verified` → `passed`, `Failing` → `failed`) and,
   where the drive reports them, its temperature and power-on hours fill `smart` without root.
 - `smart` from `smartctl -j -H -A /dev/<name>` (an argument list, 10 s timeout) only when SimpleAdmin
   runs as root and a trusted `smartctl` is found in `/usr/sbin`, `/usr/bin`, `/sbin`, `/bin`,

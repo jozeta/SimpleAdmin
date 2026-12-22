@@ -1,11 +1,13 @@
-// The dashboard: a system card, three stat tiles (CPU, memory, the fullest disk) and three live
-// line charts over the last 5 minutes (CPU %, memory %, GPU %).
+// The dashboard: a system card, three stat tiles (CPU, memory, the fullest disk), the hardware
+// and temperatures cards (hardware.js) and three live line charts over the last 5 minutes (CPU %,
+// memory %, GPU %).
 //   mountDashboard(page, {system, stats}) -> {destroy()}
 // stats is the shell's stream: {frames, subscribe(fn), error, retry()}; fn gets {type: "frame" |
 // "error" | "recovered"}. Data only ever goes in as text (LadaGlass.number and chart labels use
 // textContent too). The page carries data-samples (frames drawn so far) for tests and tooling.
 import { h, icon, state, bytes, duration } from "./dom.js";
 import { machine, pulse } from "./graphics.js";
+import { hardwareCard, temperaturesCard } from "./hardware.js";
 
 const pct = (used, total) => (Number.isFinite(used) && Number.isFinite(total) && total > 0 ? (used / total) * 100 : null);
 const fmtPct = (v) => `${Math.round(v)}%`;
@@ -142,7 +144,10 @@ export function mountDashboard(page, { system, stats }) {
   const tilesGrid = h("div", { class: "sa-tiles" }, [tiles.cpu.root, tiles.mem.root, tiles.disk.root]);
   const chartsGrid = h("div", { class: "sa-charts" }, [charts.cpu.card, charts.mem.card, charts.gpu.card]);
   const chartsHost = h("div", { class: "sa-charts-host" }, [chartsGrid]);
-  page.append(head, h("div", { class: "sa-top" }, [systemCard, tilesGrid]), chartsHost);
+  const hardware = hardwareCard();
+  const temps = temperaturesCard(system);
+  const hwRow = h("div", { class: "sa-hw-row" }, [hardware.root, temps.root]);
+  page.append(head, h("div", { class: "sa-top" }, [systemCard, tilesGrid]), hwRow, chartsHost);
 
   // ---- drawing --------------------------------------------------------------------------------
   function ensureChart(c, opts) {
@@ -188,6 +193,7 @@ export function mountDashboard(page, { system, stats }) {
       const p = pct(d.used, d.total);
       if (p !== null && (!fullest || p > fullest.p)) fullest = { d, p };
     }
+    temps.update(last.sensors);
     tiles.disk.set(fullest ? fullest.p : null, fullest ? `${bytes(fullest.d.used)} of ${bytes(fullest.d.total)} on ${fullest.d.mount}` : "No disks found");
 
     // charts
@@ -245,6 +251,7 @@ export function mountDashboard(page, { system, stats }) {
   return {
     destroy() {
       unsubscribe();
+      hardware.destroy();
       for (const c of Object.values(charts)) if (c.chart) c.chart.destroy();
     },
   };
