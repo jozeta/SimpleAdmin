@@ -134,3 +134,24 @@ test("the real listing of this computer loads", async ({ page, server }) => {
   await expect(page.locator(".sa-svc").first()).toBeVisible({ timeout: 15000 });
   await expect(page.locator(".sa-svc-count")).toHaveText(/^\d+ services/);
 });
+
+test("names, descriptions and details with control characters are shown written out; actions keep the real id", async ({ page, server }) => {
+  const odd = svc({ id: "gui/501/odd\x1b[1m", name: "odd\x1b[1m", description: "says\x1b[201~hi\r" });
+  const calls = await fake(page, { ...LISTING, services: [odd] });
+  await page.route("**/api/services/info?*", (route) => route.fulfill({ json: { id: odd.id, name: odd.name, path: "/p\x1bq", program: "/bin/x\r", pid: null, last_exit: null, boot: null, keepalive: null } }));
+  await openServices(page, server);
+  const name = page.getByRole("button", { name: "Details of odd\\x1b[1m", exact: true });
+  await expect(name).toHaveText("odd\\x1b[1m");
+  await expect(page.locator(".sa-svc-sub")).toHaveText("says\\x1b[201~hi\\x0d · Yours");
+  await name.click();
+  const dialog = page.getByRole("dialog", { name: "odd\\x1b[1m" });
+  await expect(dialog.locator(".sa-proc-sub")).toHaveText("says\\x1b[201~hi\\x0d");
+  await expect(dialog.locator("dd").filter({ hasText: "/p" })).toHaveText("/p\\x1bq");
+  await expect(dialog.locator("dd").filter({ hasText: "/bin/x" })).toHaveText("/bin/x\\x0d");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Start odd\\x1b[1m" }).click();
+  const confirm = page.getByRole("dialog", { name: "Start odd\\x1b[1m?" });
+  await expect(confirm).toContainText("odd\\x1b[1m starts");
+  await confirm.getByRole("button", { name: "Start", exact: true }).click();
+  await expect.poll(() => calls).toEqual([{ id: "gui/501/odd\x1b[1m", action: "start" }]);
+});

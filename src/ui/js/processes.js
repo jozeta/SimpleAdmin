@@ -29,7 +29,8 @@ const fold = (v) => String(v).toLocaleLowerCase();
 // A command line as shown and copied: one line, control characters written out (any local user
 // controls their own process's arguments, so a hidden ESC or CR can't ride along into a shell).
 const commandText = (p) => printable(p.command, { oneLine: true });
-// A process name as shown: on Linux a process sets its own (comm), control characters included.
+// A process name or path as shown: on Linux a process sets its own name (comm), and any local
+// user names their own files and folders, control characters included.
 const nameText = (name) => printable(name, { oneLine: true });
 const whenFmt = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const MAX_DEPTH = 4;  // the tree indents no deeper than this, so a phone keeps room for the name;
@@ -496,7 +497,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
       ["PID", String(p.pid)],
       ["Parent", parent ? processLink(parent.pid, parent.name) : `PID ${p.ppid}`],
       ["User", p.user],
-      ...(p.path ? [["Program", p.path]] : []),
+      ...(p.path ? [["Program", nameText(p.path)]] : []),
     ];
     // Go to file: the program in Files, when Files is on and the program is inside FILE_ROOT.
     let goTo = null;
@@ -639,7 +640,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
         });
       }
       parts.push(section("Working folder", [h("div", { class: "sa-pinfo-cwd" }, [
-        h("p", { class: "sa-pinfo-path lg-small", text: info.cwd || "Unknown" }), cwdGo,
+        h("p", { class: "sa-pinfo-path lg-small", text: info.cwd ? nameText(info.cwd) : "Unknown" }), cwdGo,
       ])]));
       const files = [];
       if (info.files_note) files.push(note(info.files_note));
@@ -647,7 +648,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
       else {
         files.push(note(`${info.files_total} open file${info.files_total === 1 ? "" : "s"}`));
         files.push(h("ul", { class: "sa-pinfo-list sa-pinfo-files" }, info.files.map((f) => h("li", {}, [
-          h("span", { class: "sa-pinfo-fd lg-muted", text: String(f.fd) }), h("span", { class: "sa-pinfo-path", text: f.path }),
+          h("span", { class: "sa-pinfo-fd lg-muted", text: String(f.fd) }), h("span", { class: "sa-pinfo-path", text: nameText(f.path) }),
         ]))));
         if (info.files_total > info.files.length) files.push(note(`The first ${info.files.length} are shown.`));
       }

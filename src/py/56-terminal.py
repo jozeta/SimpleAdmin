@@ -47,11 +47,12 @@ def terminal_size(query):
 
 # What a terminal answers by itself to queries in its output (cursor position, status, device
 # attributes, focus, colours, settings): sent like keystrokes but typed by no one, so not activity.
+# The same rule as REPORT in src/ui/js/terminal.js (bytes here: C1 characters arrive as UTF-8).
 _REPORT = re.compile(
     rb"(?:\x1b\[[?>]?[0-9;]*[Rnc]"           # cursor position, status, device attributes
     rb"|\x1b\[[IO]"                           # focus in / out
-    rb"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"    # OSC answers (colours)
-    rb"|\x1bP[^\x1b]*\x1b\\)+")               # DCS answers (settings)
+    rb"|\x1b\][^\x00-\x1f\x7f]*(?:\x07|\x1b\\)"   # OSC answers (colours), no control inside
+    rb"|\x1bP[^\x00-\x1f\x7f]*\x1b\\)+")          # DCS answers (settings), no control inside
 
 
 def is_terminal_report(data):

@@ -465,3 +465,54 @@ test("text a keyboard commits without a paste event is cleaned too, and keys sti
   await page.keyboard.press("Escape");
   await expect.poll(() => shell.typed()).toBe("\x1b[D\x1b");
 });
+
+test("a phone keyboard's Backspace and other one-key controls still reach the shell", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  const area = page.locator(".xterm-helper-textarea");
+  // Gboard sends Backspace as keydown 229 and shortens the text area: xterm sends DEL.
+  await area.evaluate((el) => { el.value = "ab"; });
+  shell.sent.length = 0;
+  await area.evaluate((el) => {
+    const down = new KeyboardEvent("keydown", { bubbles: true, cancelable: true });
+    Object.defineProperty(down, "keyCode", { get: () => 229 });
+    el.dispatchEvent(down);
+    el.value = "a";
+    el.dispatchEvent(new InputEvent("input", { inputType: "deleteContentBackward", bubbles: true }));
+  });
+  await expect.poll(() => shell.typed()).toBe("\x7f");
+});
+
+test("committed text shaped like the terminal's own answer is still cleaned", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  const area = page.locator(".xterm-helper-textarea");
+  shell.sent.length = 0;
+  await area.evaluate((el) => {
+    el.value = "";
+    el.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+    el.value = "\x1b[12;40R\x1b]11;x\x07";
+    el.dispatchEvent(new CompositionEvent("compositionend", { data: el.value }));
+  });
+  await expect.poll(() => shell.typed()).toBe("[12;40R]11;x");
+});
+
+test("a composition that never ends doesn't leave keys cleaned", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  const area = page.locator(".xterm-helper-textarea");
+  await area.evaluate((el) => {
+    el.value = "";
+    el.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+  });
+  // The page loses the focus mid-composition (another app, another section): no compositionend.
+  await page.getByRole("button", { name: "Commands" }).focus();
+  await page.getByRole("link", { name: "Files" }).first().click();
+  await page.getByRole("link", { name: "Terminal" }).first().click();
+  await expect(page.locator(".sa-term-status")).toHaveText(/^Connected/);
+  await area.focus();
+  shell.sent.length = 0;
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Control+C");
+  await expect.poll(() => shell.typed()).toBe("\x1b[D\x03");
+});

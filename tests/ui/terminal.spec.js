@@ -111,7 +111,8 @@ test("the terminal's own answers to queries aren't activity, typing is", async (
   // The same samples as the server's test (tests/py/test_terminal.py).
   expect(await check(["\x1b[12;40R", "\x1b[0n", "\x1b[?1;2c", "\x1b[>0;276;0c", "\x1b[I", "\x1b[O",
     "\x1b]11;rgb:0d0d/1111/1717\x1b\\", "\x1b]10;rgb:e6/ed/f3\x07", "\x1bP1$r0m\x1b\\", "\x1b[12;40R\x1b[0n"])).toEqual(Array(10).fill(true));
-  expect(await check(["x", "\x1b", "\x1b[A", "ls\r", "\x1b[12;40Rx", "", "\x03", "\x1b[<0;10;5M"])).toEqual(Array(8).fill(false));
+  expect(await check(["x", "\x1b", "\x1b[A", "ls\r", "\x1b[12;40Rx", "", "\x03", "\x1b[<0;10;5M",
+    "\x1b]11;x\ry\x07", "\x1b]11;x\ny\x1b\\", "\x1bPx\ry\x1b\\", "\x1b]11;x\x9b201~\x07"])).toEqual(Array(12).fill(false));
 });
 
 test("a link printed in the terminal asks first and shows where it really goes", async ({ page, server }) => {

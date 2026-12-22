@@ -757,3 +757,25 @@ test("closing a held editor goes on to the login form", async ({ page, server })
   await page.getByRole("button", { name: "Discard" }).click();
   await expect(page.getByLabel("Password")).toBeVisible();
 });
+
+test("a name with control characters is shown written out, and actions still use the real name", async ({ page, server }) => {
+  // Any local user names their own files: ESC and BEL included.
+  const odd = "ev\x1b[1mil\x07";
+  const shown = "ev\\x1b[1mil\\x07";
+  fs.mkdirSync(path.join(ROOT, odd));
+  fs.writeFileSync(path.join(ROOT, odd, "in.txt"), "x");
+  await openFiles(page, server);
+  const row = rowOf(page, odd);
+  await expect(row.locator(".sa-file-label")).toHaveText(shown);
+  await expect(row.getByRole("button", { name: `Open folder ${shown}` })).toBeVisible();
+  await row.locator(".sa-file-name").click();
+  await expect(page.locator(".sa-crumb-current")).toHaveText(shown);
+  await expect(rowOf(page, "in.txt")).toBeVisible();
+  await page.locator(".sa-crumb").first().click();
+  await pick(page, odd, "Delete");
+  const dialog = page.getByRole("dialog", { name: `Delete folder ${shown}` });
+  await expect(dialog).toContainText(`Delete the folder ${shown} and everything in it?`);
+  await dialog.getByRole("button", { name: "Delete" }).click();
+  await expect(page.locator(".lg-toast", { hasText: `${shown} deleted` })).toBeVisible();
+  expect(fs.existsSync(path.join(ROOT, odd))).toBe(false);
+});

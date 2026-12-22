@@ -376,3 +376,16 @@ test("a process name with control characters is shown with them written out, and
   await page.locator('.sa-proc[data-pid="500"]').getByRole("button", { name: `End ${shown}, PID 500` }).click();
   await expect(page.getByRole("dialog", { name: `End ${shown}?` })).toBeVisible();
 });
+
+test("the details show the program, working folder and open files with control characters written out", async ({ page, server }) => {
+  await fake(page, {
+    processes: PROCS.map((p) => (p.pid === 500 ? { ...p, path: "/opt/w\x1beb\r" } : p)),
+    info: () => ({ ...INFO, cwd: "/srv/\x1b[201~x\n", files: [{ fd: 3, path: "/tmp/a\x1b[1mb" }], files_total: 1 }),
+  });
+  await open(page, server);
+  await page.getByRole("button", { name: "Details of web, PID 500" }).click();
+  const dialog = page.getByRole("dialog", { name: "web" });
+  await expect(dialog.locator("dd").filter({ hasText: "/opt/w" })).toHaveText("/opt/w\\x1beb\\x0d");
+  await expect(dialog.locator(".sa-pinfo-cwd .sa-pinfo-path")).toHaveText("/srv/\\x1b[201~x\\x0a");
+  await expect(dialog.locator(".sa-pinfo-files .sa-pinfo-path")).toHaveText("/tmp/a\\x1b[1mb");
+});

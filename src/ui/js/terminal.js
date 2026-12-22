@@ -13,7 +13,8 @@ const encoder = new TextEncoder();
 // The terminal's own answers to queries in the output (cursor position, status, device
 // attributes, focus, colours, settings): typed by no one, so not activity. The server uses the
 // same rule (is_terminal_report in 56-terminal.py).
-const REPORT = /^(?:\x1b\[[?>]?[0-9;]*[Rnc]|\x1b\[[IO]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/;
+// An OSC or DCS answer holds no control character (so never a CR, an ESC[201~ or a C1 CSI).
+const REPORT = /^(?:\x1b\[[?>]?[0-9;]*[Rnc]|\x1b\[[IO]|\x1b\][^\x00-\x1f\x7f-\x9f]*(?:\x07|\x1b\\)|\x1bP[^\x00-\x1f\x7f-\x9f]*\x1b\\)+$/;
 
 // Keys a phone keyboard can't type, sent as the bytes a terminal sends for them.
 const KEYS = [
@@ -105,11 +106,16 @@ export function createTerminal() {
   let destroyed = false;
   let ctrlNext = false;
   // Text the text area takes in (an IME composition, a phone keyboard's commit or clipboard chip)
-  // reaches onData without a paste event; while such text may be on its way, onData cleans it
-  // (textWindow counts the open windows, each a couple of ticks, past xterm's own timers). Keys
-  // (arrows, Esc) come from keydown and pass as they are.
+  // reaches onData without a paste event; while such text may be on its way, onData cleans it.
+  // The windows count open stretches of a couple of ticks, past xterm's own timers: compWindow
+  // after a composition ends, textWindow after input or a phone keyboard's keydown (229). Keys
+  // (arrows, Esc) come from keydown and pass as they are, and so does one control character from
+  // a phone keyboard (its Backspace is DEL). The terminal's answers to queries come only while
+  // output is being parsed (parsing counts the writes not yet parsed).
   let composing = false;
+  let compWindow = 0;
   let textWindow = 0;
+  let parsing = 0;
   let pasting = false;
   let state = "connecting";   // connecting | open | ended | lost | failed
   let resizeObserver = null;
@@ -264,7 +270,8 @@ export function createTerminal() {
         }
         return;
       }
-      term.write(new Uint8Array(e.data));
+      parsing += 1;
+      term.write(new Uint8Array(e.data), () => { parsing -= 1; });
     });
     socket.addEventListener("close", (e) => {
       if (ws !== socket) return;      // replaced by a newer connection
@@ -312,14 +319,12 @@ export function createTerminal() {
     fit = new FitAddon();
     term.loadAddon(fit);
     term.onData((data) => {
-      if (!pasting && (composing || textWindow > 0) && !isTerminalReport(data)) {
-        // Committed text with a line break is a paste (bracketed when the shell asks); a lone
-        // Enter stays a key.
-        if (data.length > 1 && /[\r\n]/.test(data)) return void pasteClean(data);
-        send(cleanPaste(data));
-        return;
-      }
-      send(data);
+      const report = parsing > 0 && isTerminalReport(data);
+      const committed = composing || compWindow > 0 || (textWindow > 0 && data.length > 1);
+      if (pasting || report || !committed) return void send(data);
+      // Committed text with a line break is a paste (bracketed when the shell asks).
+      if (data.length > 1 && /[\r\n]/.test(data)) return void pasteClean(data);
+      send(cleanPaste(data));
     });
     term.onBinary((data) => {
       if (ws && ws.readyState === WebSocket.OPEN) {
@@ -360,8 +365,11 @@ export function createTerminal() {
     area.addEventListener("compositionstart", () => { composing = true; });
     area.addEventListener("compositionend", () => {
       composing = false;
-      openTextWindow();
+      compWindow += 1;
+      setTimeout(() => setTimeout(() => { compWindow -= 1; }, 0), 0);
     });
+    // A composition can end without compositionend (the focus leaves mid-way): not composing then.
+    area.addEventListener("blur", () => { composing = false; });
     area.addEventListener("input", openTextWindow);
     area.addEventListener("keydown", (e) => { if (e.keyCode === 229) openTextWindow(); }, true);
     resizeObserver = new ResizeObserver(() => refit());
@@ -390,6 +398,7 @@ export function createTerminal() {
     },
     detach() {
       page = null;
+      composing = false;
       view.remove();
     },
     destroy() {
