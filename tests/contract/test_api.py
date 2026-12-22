@@ -516,7 +516,7 @@ class FilesTests(ContractCase):
                                ("/api/files/chmod", {"path": "docs-link/a.txt", "mode": "0600",
                                                      "recursive": False})):
             resp = client.post(endpoint, body)
-            self.assertEqual((resp.status, resp.json()["error"]), (409, "changed"), endpoint)
+            self.assertEqual((resp.status, resp.json()["error"]), (409, "through_link"), endpoint)
         self.assertEqual(sorted(os.listdir(os.path.join(self.root, "docs"))), ["a.txt"])
 
     def test_text(self):

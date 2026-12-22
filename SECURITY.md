@@ -89,7 +89,8 @@ The design limits who can reach the login, protects the session, and keeps each 
    such rule, since the kernel only lets an account change its own files. A copy made as root
    leaves such files out the same way (`409 hard_link` at the top). Every change needs its
    folder's real path: a path through a link, or a folder a local user swaps for a link meanwhile,
-   is refused (`409 changed`), checked on the opened folder's descriptor. The editor never saves
+   is refused (`409 through_link`): the folder is opened from the root one part at a time without
+   following a link. The editor never saves
    through a link (`400 is_link`), and a link is shown as one, with where it points. A file being
    replaced is rewritten through a temp file created `0600` that gets the old file's owner and mode
    before any content, and a download or editor read opens the file relative to its checked

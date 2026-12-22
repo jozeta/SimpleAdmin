@@ -877,8 +877,14 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     const moveTo = { label: "Move to…", icon: "move", run: () => pickFolder(e, "move", trigger) };
     const copyTo = { label: "Copy to…", icon: "copy", run: () => pickFolder(e, "copy", trigger) };
     if (e.type === "dir") {
+      // A change goes to a folder's real path (the server refuses one through a link), so a link
+      // to a folder pastes into the folder it points to; one pointing outside gets no Paste into.
+      const into = e.link === true ? linkInside(e) : at;
+      const pasteInto = into === null
+        ? { label: "Paste into", icon: "paste", disabled: true, run: () => toast("Can't paste into this link", { type: "info", description: "It leads outside the folder SimpleAdmin may use (FILE_ROOT), so nothing is pasted through it." }) }
+        : { label: "Paste into", icon: "paste", run: () => paste(into) };
       return [{ label: "Open", icon: "folder", run: () => load(at) }, "sep", hold("cut"), hold("copy"),
-        ...(held ? [{ label: "Paste into", icon: "paste", run: () => paste(at) }] : []), "sep",
+        ...(held ? [pasteInto] : []), "sep",
         rename_, moveTo, copyTo, "sep", props, "sep", del];
     }
     if (fileLink(e)) {

@@ -3,9 +3,10 @@
 # is never accepted or returned. Through-paths (list, read, download) are resolved with symlinks
 # followed and must stay inside the root. A change (save, upload, new, rename, move, copy, delete,
 # permissions, owner) takes the folder's real path, which the listing gives: a path that goes
-# through a link is refused (409 changed), checked again on the opened folder's descriptor, so a
-# folder a local user swaps for a link can't move the change somewhere else. The entry itself is
-# acted on as itself: a link is handled as a link, never its target, and never saved through.
+# through a link is refused (409 through_link), and the folder is opened from the root one part at
+# a time without following a link, so a folder a local user swaps for a link can't move the change
+# somewhere else. The entry itself is acted on as itself: a link is handled as a link, never its
+# target, and never saved through.
 import errno
 import grp
 import io
@@ -176,7 +177,7 @@ class FileArea:
 
     def unlinked(self, rel):
         """The real path of the folder rel for a change: rel must name it with no link on the
-        way (FilesError changed otherwise), so the change acts where the admin looked."""
+        way (FilesError through_link otherwise), so the change acts where the admin looked."""
         parts = _parts(rel)
         real = self.inside(rel)
         if not _same_place(real, os.path.join(self.root, *parts) if parts else self.root):
@@ -235,15 +236,49 @@ class FileArea:
             raise FilesError(400, "not_a_folder", "That is a file, not a folder.")
         return fd
 
-    def _exact_folder_fd(self, real, doing="open this folder"):
-        """A descriptor of the folder at real (a path with no links), checked on the descriptor
-        to be that folder: a folder on the way swapped for a link since the path was resolved
-        gives FilesError changed (or outside_root), and nothing is done."""
-        fd = self._folder_fd(real, doing)
-        if not _same_place(fd_path(fd) or "", real):
+    def _exact_folder_fd(self, real, doing="open this folder", reading=False):
+        """A descriptor of the folder at real (a path inside the root with no links), opened
+        from the root's descriptor one folder at a time, never following a link: a folder on
+        the way swapped for a link since the path was resolved gives FilesError through_link
+        (or outside_root), and nothing is done. No path is compared by its spelling, so another
+        name the system has for a folder (macOS firmlinks) makes no difference. The folders on
+        the way are opened for search only where the system can (Linux O_PATH, macOS O_SEARCH),
+        so they needn't be listable; so is the last one with reading (it is then only used to
+        open a file in it), else it is opened for reading, as a change needs."""
+        parts = _parts(self.rel(real))
+        search = getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0)
+        fd = self._folder_fd(self.root, doing)  # checked to be the root (fd_path)
+        try:
+            for i, part in enumerate(parts):
+                last = i == len(parts) - 1
+                access = os.O_RDONLY if last and not reading else (search or os.O_RDONLY)
+                try:
+                    nxt = os.open(part, access | _O_DIRECTORY | _O_NOFOLLOW | os.O_NONBLOCK,
+                                  dir_fd=fd)
+                except FileNotFoundError:
+                    raise _not_found() from None
+                except PermissionError:
+                    raise _denied(doing) from None
+                except OSError as exc:
+                    if exc.errno not in (errno.ELOOP, errno.ENOTDIR):
+                        raise
+                    try:
+                        is_link = stat.S_ISLNK(os.stat(part, dir_fd=fd,
+                                                       follow_symlinks=False).st_mode)
+                    except OSError:
+                        is_link = False
+                    if is_link:
+                        target = os.path.realpath(os.path.join(self.root, *parts[:i + 1]))
+                        raise (_through_link() if self._within(target) else self._outside()) \
+                            from None
+                    raise FilesError(400, "not_a_folder", "That is a file, not a folder.") \
+                        from None
+                os.close(fd)
+                fd = nxt
+            return fd
+        except BaseException:
             os.close(fd)
-            raise _through_link()
-        return fd
+            raise
 
     def _file_fd(self, real, doing):
         """A descriptor of the regular file at real (every link resolved). Opened relative to a
@@ -253,7 +288,14 @@ class FileArea:
         folder, name = os.path.split(real)
         if real == self.root or not name:
             raise FilesError(400, "not_a_file", "Only files can be opened.")
-        dfd = self._exact_folder_fd(folder, doing)
+        try:
+            dfd = self._exact_folder_fd(folder, doing, reading=True)
+        except FilesError as exc:
+            if exc.code != "permission_denied":
+                raise
+            # A folder on the way can't even be searched through a descriptor here (no O_PATH
+            # or O_SEARCH): open by path for this read only, never for a change.
+            return self._file_fd_by_path(real, doing)
         try:
             try:
                 before = os.stat(name, dir_fd=dfd, follow_symlinks=False)
@@ -277,6 +319,27 @@ class FileArea:
                 raise
         finally:
             os.close(dfd)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (before.st_dev,
+                                                                       before.st_ino):
+            os.close(fd)
+            raise FilesError(409, "changed", "The file changed while it was opened.")
+        return fd, st
+
+    def _file_fd_by_path(self, real, doing):
+        """_file_fd's fallback: lstat, open without following the last part, then the opened
+        file must be that same regular file and inside the root."""
+        try:
+            before = os.lstat(real)
+        except FileNotFoundError:
+            raise _not_found() from None
+        except PermissionError:
+            raise _denied(doing) from None
+        if stat.S_ISLNK(before.st_mode):
+            raise self._outside()
+        if not stat.S_ISREG(before.st_mode):
+            raise FilesError(400, "not_a_file", "Only files can be opened.")
+        fd = self._open_real(real, os.O_RDONLY, doing)
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (before.st_dev,
                                                                        before.st_ino):
@@ -1389,8 +1452,9 @@ def _same_place(where, real):
 
 
 def _through_link():
-    return FilesError(409, "changed", "That path goes through a link, or a folder on it was "
-                                      "replaced by one. Open the folder again and retry.")
+    return FilesError(409, "through_link", "That path goes through a link, or a folder on it "
+                                           "was replaced by one. Open the folder again and "
+                                           "retry.")
 
 
 def _open_regular_at(dfd, name):

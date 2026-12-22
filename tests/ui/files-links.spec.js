@@ -70,3 +70,16 @@ test("a copy that left out hard-linked files says so", async ({ page, server, cs
   await expect(page.getByText("2 files were left out: they have other names (hard links)", { exact: false })).toBeVisible();
   expect(cspErrors).toEqual([]);
 });
+
+test("Paste into on a link to a folder pastes into the folder it points to", async ({ page, server, cspErrors }) => {
+  fs.symlinkSync(path.join(ROOT, "docs"), path.join(ROOT, "docs-link"));
+  await openFiles(page, server);
+  const menu = page.locator(".sa-files-menu");
+  await rowOf(page, "plain.txt").locator(".sa-file-name").click({ button: "right" });
+  await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
+  await rowOf(page, "docs-link").locator(".sa-file-name").click({ button: "right" });
+  await menu.getByRole("menuitem", { name: "Paste into", exact: true }).click();
+  await expect(page.getByText("Copied plain.txt")).toBeVisible();
+  await expect.poll(() => fs.existsSync(path.join(ROOT, "docs", "plain.txt"))).toBe(true);
+  expect(cspErrors).toEqual([]);
+});

@@ -126,7 +126,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/files/chmod` `{path, mode, recursive}` | session + origin + header; `files` on | `200 {changed, skipped, hard_links}`; `400 bad_mode`; `400 special_bits`; `400 is_link`; `409 hard_link`; `400 too_many` |
 | `POST /api/files/chown` `{path, owner, group, recursive}` | as above; root only | `200 {changed, skipped, hard_links}`; `403 not_elevated`; `400 unknown_user`; `400 unknown_group`; `400 is_link`; `409 hard_link` |
 | `GET /api/files/text?path=` | session; `files` and `editor` on | `{text, mtime_ns, size}`; `413 too_large` over 1 MiB; `415 not_text` |
-| `POST /api/files/text` `{path, text, expect}` | session + origin + header; `files` and `editor` on | `200 {mtime_ns, size}`; `409 changed`; `413 too_large` |
+| `POST /api/files/text` `{path, text, expect}` | session + origin + header; `files` and `editor` on | `200 {mtime_ns, size}`; `409 changed`; `409 through_link`; `400 is_link`; `413 too_large` |
 | `GET /api/processes[?auto=1]` | session; `processes` on | `{me, elevated, total_mem, processes:[{pid, ppid, name, user, cpu_pct, mem, command, start, path, files_path}]}` (see "Processes"); `auto=1` is not activity |
 | `POST /api/processes/end` `{pid, start, force}` | session + origin + header; `processes` on | `204`; `400 protected`; `404 not_found`; `409 changed`; `403 not_elevated` / `permission_denied` |
 | `GET /api/processes/ports[?auto=1]` | session; `processes` on | `{ports:[{proto, family, local, local_port, remote, remote_port, state, pid, name, user}], complete}` (see "Ports and connections"); `auto=1` is not activity |
@@ -377,7 +377,7 @@ the root works as its target; a link that points outside (or nowhere) is listed 
 and can only be renamed or deleted (deleting it never touches its target). A change (save, upload,
 new, mkdir, rename, move, copy, delete, chmod, chown, info) needs its folder's real path, as the
 listing's `path` gives it: a path that goes through a link (one sent as such, or a folder a local
-user swapped for a link since it was listed) is refused with `409 changed` before anything is done,
+user swapped for a link since it was listed) is refused with `409 through_link` before anything is done,
 so the change can't be moved from that user's folder onto a system one. Names (`name`) are one part: not `.` or `..`, no `/` or NUL, at most 255 bytes,
 otherwise `400 bad_name`. A missing entry gives `404 not_found`; no permission gives
 `403 permission_denied` with what couldn't be done.
@@ -394,11 +394,18 @@ points outside or nowhere (and for anything that isn't a link). Search results c
 inside the root is resolved).
 
 Every change is made through a descriptor of the folder it touches, opened without following a
-link and checked to be that very folder (macOS `F_GETPATH`, Linux `/proc/self/fd`), so a folder
-swapped for a link after the path check can't send a write or delete anywhere else. A download or
-the editor's read opens the file relative to a checked descriptor of its folder, never by its full
-path (on Linux first with `O_PATH`, reopened only once it is known to be a regular file). Where a descriptor's
-path can't be read the request fails with `500 cannot_verify` rather than going ahead.
+link: from the root's descriptor (checked with macOS `F_GETPATH`, Linux `/proc/self/fd`) one folder
+at a time, each opened relative to the last without following a link, so a folder swapped for a
+link after the path check can't send a write or delete anywhere else (`409 through_link`, or
+`403 outside_root` when the link leads out of the root). No path is compared by its spelling, so a
+folder's other names (macOS firmlinks such as `/System/Volumes/Data/private/etc`) work. Folders on
+the way are opened for search only (Linux `O_PATH`, macOS `O_SEARCH`), so they needn't be
+listable. A download or the editor's read opens the file relative to its folder's descriptor
+reached that way, never by its full path (on Linux first with `O_PATH`, reopened only once it is
+known to be a regular file); only where a folder on the way can't be searched through a
+descriptor does a read fall back to opening by path, then checking the opened file is the regular
+file that was looked at. Where the root's descriptor path can't be read the request fails with
+`500 cannot_verify` rather than going ahead.
 
 System files: on Linux a file on a pseudo filesystem (`proc`, `sysfs` and the like, told by its
 device in `/proc/self/mountinfo`) makes up its size, so download and the editor read it (and any file that reports size 0) to its end

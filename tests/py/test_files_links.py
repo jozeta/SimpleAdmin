@@ -64,7 +64,7 @@ class ThroughALinkTests(SwappedFolder):
     def test_a_path_through_a_link_is_refused_for_every_change(self):
         self.swap()
         for call in self.calls():
-            self.refused(call, self.area, codes=("changed",))
+            self.refused(call, self.area, codes=("through_link",))
             self.system_untouched()
 
     def test_a_swap_after_the_path_check_is_caught_on_the_descriptor(self):
@@ -83,7 +83,7 @@ class ThroughALinkTests(SwappedFolder):
                 os.rename(proj + "-old", proj)
             # the swapped folder itself is refused as a link (outside_root, as in RaceTests); a
             # folder below it is caught on its descriptor (changed)
-            self.refused(call, Swapping(root), codes=("changed", "outside_root"))
+            self.refused(call, Swapping(root), codes=("through_link", "outside_root"))
             self.system_untouched()
 
     def test_real_paths_still_work(self):
@@ -284,3 +284,52 @@ class OpenRelativeTests(Tree):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SpellingTests(SwappedFolder):
+    """A folder reached without links counts as itself, however the system spells the opened
+    descriptor's path (macOS firmlinks: /System/Volumes/Data/private/etc is /private/etc)."""
+
+    def test_another_spelling_of_the_same_folder_still_works(self):
+        real_fd_path = sa.fd_path
+        root = os.path.realpath(self.root)
+
+        def respelled(fd):
+            where = real_fd_path(fd)
+            if where and where != root and where.startswith(root + os.sep):
+                return root + os.sep + "elsewhere" + where[len(root):]  # a different name
+            return where
+        with mock.patch.object(sa, "fd_path", side_effect=respelled):
+            self.area.write_text("home/proj/bin/tool", "saved", None)
+            self.area.chmod("home/proj/bin/tool", "0600", False)
+            self.area.mkdir("home/proj/bin", "made")
+            self.assertEqual(self.area.read_text("home/proj/bin/tool")["text"], "saved")
+        self.assertTrue(os.path.isdir(os.path.join(self.root, "home", "proj", "bin", "made")))
+
+    @unittest.skipUnless(os.path.isdir("/System/Volumes/Data/private/tmp"), "macOS firmlinks")
+    def test_a_firmlinked_path_on_macos(self):
+        import tempfile
+        here = tempfile.mkdtemp(dir="/private/tmp")
+        self.addCleanup(__import__("shutil").rmtree, here, True)
+        area = sa.FileArea("/")
+        rel = "System/Volumes/Data" + here
+        area.write_text(rel + "/f.txt", "firm", None)
+        self.assertEqual(area.read_text(rel + "/f.txt")["text"], "firm")
+        area.delete(rel + "/f.txt")
+
+
+class SearchOnlyFolderTests(Tree):
+    """A folder others may pass through but not list (0711, as many home folders): its files can
+    still be read and downloaded, as by any program that knows their names."""
+
+    def test_reads_need_no_list_permission(self):
+        if os.geteuid() == 0:
+            self.skipTest("root may list anything")
+        self.write("docs/deep/known.txt", "known")
+        deep = os.path.join(self.root, "docs", "deep")
+        os.chmod(deep, 0o311)
+        self.addCleanup(os.chmod, deep, 0o755)
+        self.assertEqual(self.area.read_text("docs/deep/known.txt")["text"], "known")
+        f, size, _ = self.area.open_download("docs/deep/known.txt")
+        with f:
+            self.assertEqual((f.read(), size), (b"known", 5))
