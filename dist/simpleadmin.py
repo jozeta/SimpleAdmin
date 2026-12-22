@@ -25534,15 +25534,27 @@ _CRON_DIRS = (("cron.hourly", "every hour"), ("cron.daily", "every day"),
 _OK = {"ok": True, "text": "Succeeded"}
 # Which files in /etc/cron.d and /etc/cron.{hourly,...} cron and run-parts actually run.
 # Debian's cron and run-parts (Debian, Ubuntu: /etc/debian_version exists) take only names of
-# letters, digits, "-" and "_", so *.dpkg-old and anything with a dot never runs. cronie and its
-# run-parts (Fedora, RHEL, Arch, Alpine) run any name apart from hidden files, backups and
-# package leftovers.
+# letters, digits, "-" and "_", so *.dpkg-old and anything with a dot never runs, in both places.
+# Elsewhere (cronie: Fedora, RHEL, Arch, Alpine) crond skips in /etc/cron.d only names ending in
+# ~, .rpmsave, .rpmorig or .rpmnew (database.c, not_a_crontab), and cronie's run-parts script
+# skips names ending in ~ or "," (its *[^~,] glob), ,v, .rpmsave, .rpmorig, .rpmnew, .swp and
+# .cfsaved. Both skip hidden names, which aren't listed at all.
 _DEBIAN_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
-_CRONIE_SKIP_RE = re.compile(r"^\.|~$|,v$|^#.*#$|\.(rpmsave|rpmnew|rpmorig|swp|cfsaved)$")
-_SKIPPED_DEBIAN = ("On Debian and Ubuntu cron skips files whose name has anything but letters, "
-                   "digits, \"-\" and \"_\" (a dot, for one), so this never runs.")
-_SKIPPED_CRONIE = ("cron skips backups and package leftovers (names ending in ~, .rpmsave, "
-                   ".rpmnew, .rpmorig or .swp), so this never runs.")
+_CRONIE_CROND_SKIP_RE = re.compile(r"^\.|(~|\.rpmsave|\.rpmorig|\.rpmnew)$")
+_CRONIE_RUN_PARTS_SKIP_RE = re.compile(
+    r"^\.|(~|,|,v|\.rpmsave|\.rpmorig|\.rpmnew|\.swp|\.cfsaved)$")
+_DEBIAN_RULE = ("whose name has anything but letters, digits, \"-\" and \"_\" (a dot, for one), "
+                "so this never runs.")
+_SKIPPED = {
+    ("cron.d", True): "On Debian and Ubuntu cron skips files in /etc/cron.d " + _DEBIAN_RULE,
+    ("run-parts", True): "On Debian and Ubuntu run-parts skips files " + _DEBIAN_RULE,
+    ("cron.d", False): ("crond skips files in /etc/cron.d whose name ends in ~, .rpmsave, "
+                        ".rpmorig or .rpmnew (backups and package leftovers), so this never "
+                        "runs."),
+    ("run-parts", False): ("run-parts skips backups and package leftovers (names ending in ~, "
+                           "\",\", ,v, .rpmsave, .rpmorig, .rpmnew, .swp or .cfsaved), so this "
+                           "never runs."),
+}
 _NOT_EXECUTABLE = "run-parts skips files that aren't executable, so this never runs."
 
 
@@ -26059,21 +26071,24 @@ class Scheduled:
             return []
         return [self._cron_task(r, None, "crontab-" + user, user) for r in parse_crontab(out)]
 
-    def _skipped_name(self, name):
-        """Why cron or run-parts never runs a file of this name, or None."""
+    def _skipped_name(self, name, where):
+        """Why cron ("cron.d") or run-parts ("run-parts") never runs a file of this name, or
+        None."""
         if os.path.exists(self._root + "/etc/debian_version"):
-            return None if _DEBIAN_NAME_RE.fullmatch(name) else _SKIPPED_DEBIAN
-        return _SKIPPED_CRONIE if _CRONIE_SKIP_RE.search(name) else None
+            skip = not _DEBIAN_NAME_RE.fullmatch(name)
+            return _SKIPPED[(where, True)] if skip else None
+        pattern = _CRONIE_CROND_SKIP_RE if where == "cron.d" else _CRONIE_RUN_PARTS_SKIP_RE
+        return _SKIPPED[(where, False)] if pattern.search(name) else None
 
     def _linux_cron(self, notes):
         tasks = self._cron_file("/etc/crontab", True, None, notes)
         for name in self._names("/etc/cron.d"):
-            off = self._skipped_name(name)
+            off = self._skipped_name(name, "cron.d")
             tasks += self._cron_file("/etc/cron.d/" + name, True, None, notes, off)
         for folder, words in _CRON_DIRS:
             for name in self._names("/etc/" + folder):
                 path = "/etc/%s/%s" % (folder, name)
-                off = self._skipped_name(name)
+                off = self._skipped_name(name, "run-parts")
                 if not off and not _executable_file(self._root + path):
                     off = _NOT_EXECUTABLE
                 tasks.append({"id": "cron:" + path, "source": "cron", "name": name,

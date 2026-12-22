@@ -346,27 +346,57 @@ class LinuxListingTests(unittest.TestCase):
         self.assertTrue(by["linked"]["enabled"])  # a link to an executable file, as cron runs it
 
     def test_cronie_names(self):
-        # Without /etc/debian_version (Fedora, RHEL, Arch, Alpine: cronie) names with dots run;
-        # only backups and package leftovers are skipped.
+        # Without /etc/debian_version (Fedora, RHEL, Arch, Alpine: cronie) names with dots run.
+        # crond (database.c, not_a_crontab) skips in /etc/cron.d only names ending in ~,
+        # .rpmsave, .rpmorig or .rpmnew (and hidden ones, which aren't listed at all).
         os.remove(self.root + "/etc/debian_version")
-        for name in ("x.rpmnew", "y~", "z.swp"):
+        for name in ("x.rpmnew", "w.rpmsave", "v.rpmorig", "y~", "job.swp", "a,v", "#b#"):
             with open(self.root + "/etc/cron.d/" + name, "w") as f:
                 f.write("0 1 * * * root /bin/true\n")
+        # cronie's run-parts skips *~ *, *,v *.rpmsave *.rpmorig *.rpmnew *.swp *.cfsaved, not #x#
+        daily_names = ("#backup#", "foo,", "bar~", "c,v", "d.rpmsave", "e.rpmorig", "f.rpmnew",
+                       "g.swp", "h.cfsaved", "plain.name")
+        for name in daily_names:
+            path = self.root + "/etc/cron.daily/" + name
+            with open(path, "w") as f:
+                f.write("#!/bin/sh\n")
+            os.chmod(path, 0o755)
         s, _ = self.scheduled(True)
         tasks = s.listing()["tasks"]
-        by_file = {t["file"]: t for t in tasks}
-        self.assertTrue(by_file["/etc/cron.d/my.job"]["enabled"])
-        self.assertIsNone(by_file["/etc/cron.d/my.job"]["off_reason"])
-        for name in ("certbot.dpkg-old", "x.rpmnew", "y~", "z.swp"):
-            t = by_file["/etc/cron.d/" + name]
-            if name == "certbot.dpkg-old":
-                self.assertTrue(t["enabled"], name)  # cronie has no dpkg rule
-                continue
-            self.assertFalse(t["enabled"], name)
-            self.assertIn("backup", t["off_reason"])
-            self.assertNotIn("letters, digits", t["off_reason"])
+        cron_d = {t["file"][len("/etc/cron.d/"):]: t for t in tasks
+                  if (t["file"] or "").startswith("/etc/cron.d/")}
+        for name in ("my.job", "certbot.dpkg-old", "job.swp", "a,v", "#b#"):
+            self.assertTrue(cron_d[name]["enabled"], name)
+            self.assertIsNone(cron_d[name]["off_reason"], name)
+        for name in ("x.rpmnew", "w.rpmsave", "v.rpmorig", "y~"):
+            self.assertFalse(cron_d[name]["enabled"], name)
+            self.assertIn("crond", cron_d[name]["off_reason"])
+            self.assertNotIn("letters, digits", cron_d[name]["off_reason"])
         daily = {t["name"]: t for t in tasks if t["schedule"] == "cron.daily"}
-        self.assertTrue(daily["apt.dpkg-dist"]["enabled"])
+        for name in ("#backup#", "plain.name", "apt.dpkg-dist", "logrotate"):
+            self.assertTrue(daily[name]["enabled"], name)
+        for name in ("foo,", "bar~", "c,v", "d.rpmsave", "e.rpmorig", "f.rpmnew", "g.swp",
+                     "h.cfsaved"):
+            self.assertFalse(daily[name]["enabled"], name)
+            self.assertIn("run-parts", daily[name]["off_reason"])
+            self.assertNotIn("letters, digits", daily[name]["off_reason"])
+        self.assertIn("executable", daily["notexec"]["off_reason"])
+
+    def test_debian_names_in_both_places(self):
+        for name in ("job.swp",):
+            with open(self.root + "/etc/cron.d/" + name, "w") as f:
+                f.write("0 1 * * * root /bin/true\n")
+        path = self.root + "/etc/cron.daily/#backup#"
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(path, 0o755)
+        s, _ = self.scheduled(True)
+        tasks = s.listing()["tasks"]
+        job = next(t for t in tasks if t["file"] == "/etc/cron.d/job.swp")
+        backup = next(t for t in tasks if t["name"] == "#backup#")
+        for t in (job, backup):
+            self.assertFalse(t["enabled"])
+            self.assertIn("letters, digits", t["off_reason"])
 
     def test_without_root_only_your_own_crontab(self):
         s, run = self.scheduled(False)

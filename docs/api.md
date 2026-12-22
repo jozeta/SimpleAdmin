@@ -500,8 +500,10 @@ Read-only: nothing here starts, changes or removes a task. `GET /api/services/sc
   and a note says so. Files cron or run-parts never run are listed with `enabled` `false` and
   `off_reason` saying why. Names: where `/etc/debian_version` exists (Debian, Ubuntu), a name in
   `/etc/cron.d` or `cron.*` with anything but letters, digits, `-` and `_` (`*.dpkg-old`, any
-  dot); elsewhere (cronie: Fedora, RHEL, Arch, Alpine) only hidden files, backups and package
-  leftovers (`*~`, `*,v`, `#…#`, `*.rpmsave`, `*.rpmnew`, `*.rpmorig`, `*.swp`). And a `cron.*`
+  dot), in both places. Elsewhere (cronie: Fedora, RHEL, Arch, Alpine), in `/etc/cron.d` names
+  ending in `~`, `.rpmsave`, `.rpmorig` or `.rpmnew` (crond's rule), and in `cron.*` names ending
+  in `~`, `,`, `,v`, `.rpmsave`, `.rpmorig`, `.rpmnew`, `.swp` or `.cfsaved` (cronie's run-parts);
+  hidden names are skipped everywhere and not listed. `off_reason` names the rule. And a `cron.*`
   script that isn't a regular file (a link to one counts) with an execute bit for anyone, since
   run-parts runs as root. `name` is the command's first word; `last` and `last_result` are `null`.
 - macOS, `source` `launchd`: the property lists with `StartCalendarInterval` or `StartInterval` in
