@@ -54,7 +54,8 @@ SYSTEM_FOLDERS = frozenset({"/", "/home", "/Users", "/var", "/private", "/privat
 # can't be told, is left out and counted). No network, FUSE, overlay, squashfs, tmpfs or
 # removable-media (FAT, exFAT, NTFS) disks.
 LOCAL_FS = frozenset({"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "apfs", "hfs"})
-# Disks mounted in these trees are containers' and snaps' own, even on a local type: left out.
+# Containers' and snaps' own trees, whatever disk they are on: a search doesn't go into them
+# (unless it starts inside one).
 CONTAINER_TREES = ("/var/lib/docker", "/var/lib/containers", "/var/snap", "/snap")
 _COPYING = threading.Lock()  # one copy at a time, so two can't both pass the free-space check
 CHUNK = 64 * 1024
@@ -688,9 +689,12 @@ class FileArea:
         """Entries below the folder rel whose name matches q (case-insensitive; * and ? are
         wildcards, otherwise any part of the name) and, with content, regular text files that
         hold q. Never follows a link. Crosses onto another disk mounted below only when the mount
-        table says it is a local one (LOCAL_FS) outside CONTAINER_TREES; any other disk, or one
-        whose type can't be told, is left out and counted in skipped. Contents are read on the
-        start disk (unless it is /proc or /sys) and on disks entered that way, never elsewhere.
+        table lists it with a local type (LOCAL_FS); a device the table doesn't list is part of
+        its parent's disk (a btrfs subvolume, a ZFS snapshot) and is treated as the parent; with
+        no readable mount table nothing is crossed. Never goes into CONTAINER_TREES (unless it
+        starts inside one). What is left out is counted in skipped. Contents are read on the
+        start disk (unless it is /proc or /sys), on disks entered by type, and on unlisted
+        devices whose parent's are read; never elsewhere.
         Stops at MAX_SEARCH_RESULTS results or after
         SEARCH_SECONDS, goes at most MAX_SEARCH_DEPTH folders down, reads at most
         MAX_SEARCH_FOLDER_ENTRIES of one folder, and stops when cancel (an Event) is set."""
@@ -737,15 +741,23 @@ class FileArea:
                 names.sort(key=lambda n: (n.lower(), n))
                 return names
 
-            def may_enter(dev, here_dev):
-                nonlocal table
+            inside = [top for top in CONTAINER_TREES if _under(folder, top)]
+            table_read = False
+
+            def entry_rule(path, dev, here_dev, reads):
+                """None to leave the folder at path out, else whether its contents are read."""
+                nonlocal table, table_read
+                if not inside and any(_under(path, top) for top in CONTAINER_TREES):
+                    return None
                 if dev == here_dev:
-                    return True
+                    return reads
+                if not table_read:
+                    table, table_read = _mount_table(), True
                 if table is None:
-                    table = _mount_table()
-                kind, where = table.get(dev, (None, None))
-                return kind in LOCAL_FS and not any(
-                    where == top or where.startswith(top + "/") for top in CONTAINER_TREES)
+                    return None  # can't tell what it is: never cross
+                if dev not in table:
+                    return reads  # not a mount: a subvolume or snapshot of the parent's disk
+                return (needle is not None) if table[dev] in LOCAL_FS else None
 
             def walk(fd, here, here_dev, depth, reads):
                 names = names_in(fd)
@@ -772,13 +784,14 @@ class FileArea:
                                         "mtime": st.st_mtime, "line": line,
                                         "snippet": snippet})
                     if stat.S_ISDIR(lst.st_mode):
-                        if may_enter(lst.st_dev, here_dev):
-                            folders.append((name, lst.st_dev))
-                        else:
+                        rule = entry_rule(os.path.join(here, name), lst.st_dev, here_dev, reads)
+                        if rule is None:
                             stop["skipped"] += 1
+                        else:
+                            folders.append((name, lst.st_dev, rule))
                 if depth >= MAX_SEARCH_DEPTH:
                     return
-                for name, dev in folders:
+                for name, dev, sub_reads in folders:
                     if over():
                         return
                     try:
@@ -788,9 +801,7 @@ class FileArea:
                         continue
                     try:
                         if os.fstat(sub).st_dev == dev:  # still what was checked
-                            # a disk entered is a local one: its contents may be read
-                            walk(sub, os.path.join(here, name), dev, depth + 1,
-                                 reads if dev == here_dev else needle is not None)
+                            walk(sub, os.path.join(here, name), dev, depth + 1, sub_reads)
                     finally:
                         os.close(sub)
 
@@ -949,11 +960,15 @@ class SearchSlots:
                 del self._running[session]
 
 
+def _under(path, top):
+    return path == top or path.startswith(top.rstrip("/") + "/")
+
+
 def _mount_table():
-    """{st_dev: (filesystem type, mount point)} of the mounted disks: /proc/self/mountinfo on
-    Linux (it has the device numbers), mount(8) on macOS, where only mount points of a type in
-    LOCAL_FS are stat'ed to learn their device (a stat on a dead network or autofs mount can
-    hang). Empty when it can't be told; then no other disk is entered."""
+    """{st_dev: filesystem type} of the mounted disks: /proc/self/mountinfo on Linux (it has
+    the device numbers), mount(8) on macOS, where only mount points of a type in LOCAL_FS are
+    stat'ed to learn their device (a stat on a dead network or autofs mount can hang). None
+    when the table can't be read; then no other disk is entered."""
     out = {}
     if sys.platform.startswith("linux"):
         try:
@@ -963,18 +978,19 @@ def _mount_table():
                     fields = head.split()
                     if len(fields) > 4 and tail.split() and ":" in fields[2]:
                         major, minor = fields[2].split(":", 1)
-                        where = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)),
-                                       fields[4])
-                        out[os.makedev(int(major), int(minor))] = (tail.split()[0], where)
+                        out[os.makedev(int(major), int(minor))] = tail.split()[0]
         except (OSError, ValueError):
-            pass
+            return None
         return out
     try:
         import subprocess
-        listing = subprocess.run(["/sbin/mount"], capture_output=True, text=True, timeout=5,
-                                 check=False).stdout
+        done = subprocess.run(["/sbin/mount"], capture_output=True, text=True, timeout=5,
+                              check=False)
     except (OSError, subprocess.SubprocessError):
-        return out
+        return None
+    listing = done.stdout or ""
+    if done.returncode != 0 or not listing.strip():
+        return None  # an empty table would make every disk look unmounted
     for line in listing.splitlines():
         # "/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled)"
         head, sep, rest = line.rpartition(" (")
@@ -983,7 +999,7 @@ def _mount_table():
         if not sep or not where or kind not in LOCAL_FS:
             continue
         try:
-            out[os.stat(where).st_dev] = (kind, where)
+            out[os.stat(where).st_dev] = kind
         except OSError:
             continue
     return out

@@ -143,36 +143,61 @@ class SearchTests(Tree):
         self.write("docs/deep/inner.txt", "inner needle")
         other, p1, p2 = self.other_disk()
         for kind in ("ext4", "xfs", "btrfs", "zfs", "apfs", "hfs", "f2fs"):
-            table = {other: (kind, os.path.join(self.root, "docs", "deep"))}
-            with p1, p2, mock.patch.object(sa, "_mount_table", return_value=table):
+            with p1, p2, mock.patch.object(sa, "_mount_table", return_value={other: kind}):
                 body = self.area.search("", "needle", True)  # contents read there too
             self.assertEqual(self.paths(body), ["docs/deep/inner.txt"], kind)
             self.assertEqual(body["skipped"], 0, kind)
 
-    def test_fails_closed_on_any_other_or_unknown_disk(self):
+    def test_never_onto_a_listed_disk_of_another_type(self):
         self.write("docs/deep/inner.txt", "")
         other, p1, p2 = self.other_disk()
-        where = os.path.join(self.root, "docs", "deep")
-        tables = [{other: (kind, where)} for kind in (
-            "nfs", "cifs", "proc", "sysfs", "devfs", "smbfs", "overlay", "squashfs", "tmpfs",
-            "fuse.sshfs", "fuse", "macfuse", "osxfuse", "autofs", "vfat", "exfat", "ntfs",
-            "msdos", "unknownfs")]
-        tables += [{}]  # not in the mount table at all (or the table can't be read)
-        for table in tables:
-            with p1, p2, mock.patch.object(sa, "_mount_table", return_value=table):
+        for kind in ("nfs", "cifs", "proc", "sysfs", "devfs", "smbfs", "overlay", "squashfs",
+                     "tmpfs", "fuse.sshfs", "fuse", "macfuse", "osxfuse", "autofs", "vfat",
+                     "exfat", "ntfs", "msdos", "unknownfs"):
+            with p1, p2, mock.patch.object(sa, "_mount_table", return_value={other: kind}):
                 body = self.area.search("", "inner", False)
-            self.assertEqual(self.paths(body), [], table)
-            self.assertEqual(body["skipped"], 1, table)
+            self.assertEqual((self.paths(body), body["skipped"]), ([], 1), kind)
 
-    def test_skips_container_and_snap_trees_even_when_local(self):
+    def test_an_unlisted_device_is_part_of_its_parent_disk(self):
+        # a btrfs subvolume or ZFS snapshot folder: its own st_dev, no mount table entry
+        self.write("docs/deep/inner.txt", "inner needle")
+        other, p1, p2 = self.other_disk()
+        with p1, p2, mock.patch.object(sa, "_mount_table", return_value={}):
+            body = self.area.search("", "needle", True)
+        self.assertEqual((self.paths(body), body["skipped"]), (["docs/deep/inner.txt"], 0))
+        # ... with the parent's rule for contents: none where the parent's aren't read
+        with p1, p2, mock.patch.object(sa, "_mount_table", return_value={}), \
+                mock.patch.object(sa, "_fs_type", return_value="proc"):
+            body = self.area.search("", "needle", True)
+        self.assertEqual(self.paths(body), [])
+
+    def test_an_unreadable_mount_table_never_crosses(self):
         self.write("docs/deep/inner.txt", "")
         other, p1, p2 = self.other_disk()
-        for where in ("/var/lib/docker/btrfs/subvolumes/x", "/var/lib/containers/storage",
-                      "/var/snap/core", "/snap/core/123", "/snap"):
-            with p1, p2, mock.patch.object(sa, "_mount_table",
-                                           return_value={other: ("btrfs", where)}):
-                body = self.area.search("", "inner", False)
-            self.assertEqual((self.paths(body), body["skipped"]), ([], 1), where)
+        with p1, p2, mock.patch.object(sa, "_mount_table", return_value=None):
+            body = self.area.search("", "inner", False)
+        self.assertEqual((self.paths(body), body["skipped"]), ([], 1))
+
+    def test_skips_container_and_snap_trees_by_the_path_entered(self):
+        self.write("docs/deep/inner.txt", "")
+        tree = os.path.join(os.path.realpath(self.root), "docs", "deep")
+        # on the same disk
+        with mock.patch.object(sa, "CONTAINER_TREES", (tree,)):
+            body = self.area.search("", "inner", False)
+        self.assertEqual((self.paths(body), body["skipped"]), ([], 1))
+        # a local disk mounted elsewhere too (its last table line a bind in the tree): entered
+        # where it really is, left out only at a path inside the tree
+        other, p1, p2 = self.other_disk()
+        with p1, p2, mock.patch.object(sa, "_mount_table", return_value={other: "btrfs"}), \
+                mock.patch.object(sa, "CONTAINER_TREES", (tree + "-elsewhere",)):
+            body = self.area.search("", "inner", False)
+        self.assertEqual(self.paths(body), ["docs/deep/inner.txt"])
+        # searching from inside such a tree on purpose still works there
+        with mock.patch.object(sa, "CONTAINER_TREES", (tree,)):
+            body = self.area.search("docs/deep", "inner", False)
+        self.assertEqual(self.paths(body), ["docs/deep/inner.txt"])
+        for top in ("/var/lib/docker", "/var/lib/containers", "/var/snap", "/snap"):
+            self.assertIn(top, sa.CONTAINER_TREES)
 
     def test_mount_table_never_stats_a_non_local_mount_on_macos(self):
         listing = ("/dev/disk3s1 on / (apfs, local, read-only)\n"
@@ -185,22 +210,33 @@ class SearchTests(Tree):
         def stat_(path, *a, **kw):
             stated.append(path)
             return real_stat("/", *a, **kw)
-        done = mock.Mock(stdout=listing)
+        done = mock.Mock(stdout=listing, returncode=0)
         with mock.patch.object(sa.sys, "platform", "darwin"), \
                 mock.patch("subprocess.run", return_value=done), \
                 mock.patch.object(sa.os, "stat", side_effect=stat_):
             table = sa._mount_table()
         self.assertEqual(stated, ["/"])
-        self.assertEqual(list(table.values()), [("apfs", "/")])
+        self.assertEqual(list(table.values()), ["apfs"])
+        with mock.patch.object(sa.sys, "platform", "darwin"), \
+                mock.patch("subprocess.run", side_effect=OSError(2, "gone")):
+            self.assertIsNone(sa._mount_table())  # can't be read: None, never {}
+        for broken in (mock.Mock(stdout="", returncode=0), mock.Mock(stdout=listing, returncode=1)):
+            with mock.patch.object(sa.sys, "platform", "darwin"), \
+                    mock.patch("subprocess.run", return_value=broken):
+                self.assertIsNone(sa._mount_table())
 
     def test_linux_mount_table_reads_devices_and_mount_points(self):
         lines = ("36 25 0:22 / /sys rw - sysfs sysfs rw\n"
-                 "40 1 0:45 / /home/my\\040disk rw - btrfs /dev/sda2 rw\n")
+                 "40 1 0:45 / /home/my\\040disk rw - btrfs /dev/sda2 rw\n"
+                 "41 1 0:45 /x /var/lib/docker/btrfs rw - btrfs /dev/sda2 rw\n")  # a bind
         with mock.patch.object(sa.sys, "platform", "linux"), \
                 mock.patch("builtins.open", mock.mock_open(read_data=lines)):
             table = sa._mount_table()
-        self.assertEqual(table[os.makedev(0, 22)], ("sysfs", "/sys"))
-        self.assertEqual(table[os.makedev(0, 45)], ("btrfs", "/home/my disk"))
+        self.assertEqual(table[os.makedev(0, 22)], "sysfs")
+        self.assertEqual(table[os.makedev(0, 45)], "btrfs")
+        with mock.patch.object(sa.sys, "platform", "linux"), \
+                mock.patch("builtins.open", side_effect=OSError(13, "denied")):
+            self.assertIsNone(sa._mount_table())
 
     def test_a_cancelled_search_stops(self):
         cancel = threading.Event()

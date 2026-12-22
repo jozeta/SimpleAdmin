@@ -215,6 +215,15 @@ F. Scheduled tasks, read-only (10).
   `POST /api/files/search/cancel {id}`, allowed in read-only mode, matched by the id the page
   gave the search so a late cancel never stops a newer one.
 
+- After the third review (my calls, refining the rule above): a device the mount table doesn't
+  list (while the table was read) isn't a mount but a subvolume or snapshot of the parent's disk
+  (btrfs, ZFS `.zfs/snapshot`), so it inherits the parent's status, contents included; an
+  unreadable table (or, on macOS, a failing or empty `mount`) still means never crossing. Listed
+  devices follow LOCAL_FS. The container/snap rule checks the real path being entered (any disk),
+  not a mount point, so a local disk with a bind mount under `/var/lib/docker` is still entered
+  where it really is; a search that starts inside one of those trees may walk it (otherwise
+  searching `/var/lib/docker` itself would find nothing below its top).
+
 ## C2. Multi-select (item 18)
 
 - Each row gets a checkbox (44 px hit area; always visible on touch, on hover/focus or once

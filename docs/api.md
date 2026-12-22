@@ -385,16 +385,19 @@ look like text (no NUL in the first 8 KiB) holding `q` as plain text, case-insen
 the first matching line's number (from 1) and `snippet` that line, trimmed, at most 200 characters
 around the match; both are `null` for a name match. `kind` is `dir`, `file`, `link` or `other` as in
 a listing, `size` 0 except for files. The walk goes through descriptors, never follows a link,
-skips folders it can't read, and goes at most 32 folders down. It fails closed about other disks:
-it crosses onto a disk mounted below the folder only when the mount table (`/proc/self/mountinfo`
-on Linux, `mount` on macOS) gives it a local type, `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `zfs`,
-`f2fs`, `apfs` or `hfs`, and its mount point isn't in `/var/lib/docker`, `/var/lib/containers`,
-`/var/snap` or `/snap`. Every other disk (network, FUSE, overlay, squashfs, tmpfs, `/proc`,
-`/sys`, removable media on FAT, exFAT or NTFS) and any disk whose type can't be told is left out;
-`skipped` counts those folders. On macOS only mount points of a local type are looked at, so a
-dead network mount can't hang the search. Contents are read on the starting disk (unless it is a
-pseudo filesystem, where only names are matched) and on disks entered by that rule, never
-elsewhere. Results come folder by folder, each
+skips folders it can't read, and goes at most 32 folders down. Other disks: a folder on another
+device that the mount table (`/proc/self/mountinfo` on Linux, `mount` on macOS) lists is entered
+only when its type is local, `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `zfs`, `f2fs`, `apfs` or
+`hfs`; every other listed disk (network, FUSE, overlay, squashfs, tmpfs, `/proc`, `/sys`,
+removable media on FAT, exFAT or NTFS) is left out. A device the table doesn't list isn't a mount
+but part of its parent's disk (a btrfs subvolume, a ZFS snapshot folder) and is treated like the
+parent. When the mount table can't be read, no other device is entered at all. Folders whose real
+path is or is under `/var/lib/docker`, `/var/lib/containers`, `/var/snap` or `/snap` are left out
+on any disk, unless the search starts inside one of them. `skipped` counts every folder left out.
+On macOS only mount points of a local type are looked at, so a dead network mount can't hang the
+search. Contents are read on the starting disk (unless it is a pseudo filesystem, where only
+names are matched), on disks entered by type, and on unlisted devices whose parent's contents
+are read; never elsewhere. Results come folder by folder, each
 folder's entries by name before its subfolders. At most 100 000 entries of one folder are read (the
 clock is checked as they are). It stops at 500 results or with a folder read only in part
 (`truncated: true, reason: "limit"`), after 20 s (`reason: "time"`), or when the same session
