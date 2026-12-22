@@ -735,21 +735,15 @@ Describe 'LOG_FILE' {
         $lines[1] | Should -Match ' two$'
         Assert-OnlyMine $path
     }
-    It 'uses an existing file only if it belongs to this account, and leaves its permissions alone' {
+    It 'appends to an existing file of this account and leaves its permissions alone' {
+        # run as administrator, a file made here belongs to the Administrators group, as 0.9.0's log did
         $path = Join-Path $script:dir 'old.log'
         [IO.File]::WriteAllText($path, "keep`r`n")
-        $acl = Get-Acl -LiteralPath $path
-        $before = $acl.Sddl
-        $said = Get-Said $path @('more')
+        $before = (Get-Acl -LiteralPath $path).Sddl
+        Get-Said $path @('more') | Should -Be "more`r`n"
         $lines = [IO.File]::ReadAllLines($path)
         $lines[0] | Should -BeExactly 'keep'
-        if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -eq $script:me) {
-            $lines[1] | Should -Match ' more$'
-        } else {
-            # made by an administrator: it belongs to the Administrators group
-            $said | Should -BeLike "*LOG_FILE * can't be written (it belongs to another account): writing to it stopped.*"
-            $lines.Count | Should -Be 1
-        }
+        $lines[1] | Should -Match ' more$'
         (Get-Acl -LiteralPath $path).Sddl | Should -BeExactly $before
     }
     It 'refuses a path through a folder junction, and makes no file where it leads' {

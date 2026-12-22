@@ -21864,7 +21864,8 @@ namespace SimpleAdmin
     // the path given. A junction, mount point or link anywhere in the path is refused, so a local user
     // who can change a folder on the way can't send an administrator's log into another file. A new
     // file belongs to this account (also when run as administrator) and only it can read it; an
-    // existing file must already belong to this account, and its permissions are left as they are.
+    // existing file must already belong to this account (or, run as administrator, to the
+    // Administrators group, as 0.9.0 made it), and its permissions are left as they are.
     static class PrivateFile
     {
         const uint AppendData = 0x4, ReadAttributes = 0x80, Delete = 0x10000, ReadControl = 0x20000, Synchronize = 0x100000;
@@ -21930,8 +21931,12 @@ namespace SimpleAdmin
                 if (!string.Equals(reached.TrimEnd('\\'), longFolder.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("its folder is reached through a link or junction, as " + reached);
             }
-            SecurityIdentifier user;
-            using (WindowsIdentity me = WindowsIdentity.GetCurrent()) user = me.User;
+            SecurityIdentifier user, owner;
+            using (WindowsIdentity me = WindowsIdentity.GetCurrent())
+            {
+                user = me.User;
+                owner = me.Owner;  // run as administrator: the Administrators group, owner of 0.9.0's files
+            }
             IntPtr mine = IntPtr.Zero;
             // Owned by this account, also run as administrator; this account alone, nothing inherited.
             Check(ConvertStringSecurityDescriptorToSecurityDescriptorW("O:" + user.Value + "D:P(A;;FA;;;" + user.Value + ")", 1, out mine, IntPtr.Zero));
@@ -21959,7 +21964,7 @@ namespace SimpleAdmin
                     string reached = FinalPath(handle);
                     if (!string.Equals(reached, expected, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException("it is reached through a link or junction, as " + reached);
-                    if (!OwnedBy(handle, user))
+                    if (!OwnedBy(handle, user, owner))
                         throw new InvalidOperationException("it belongs to another account");
                 }
                 catch
@@ -22026,11 +22031,15 @@ namespace SimpleAdmin
             return sb.ToString();
         }
 
-        static bool OwnedBy(SafeFileHandle handle, SecurityIdentifier user)
+        static bool OwnedBy(SafeFileHandle handle, SecurityIdentifier user, SecurityIdentifier owner)
         {
             IntPtr sid, descriptor;
             Check(GetSecurityInfo(handle, FileObject, OwnerInfo, out sid, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out descriptor));
-            try { return new SecurityIdentifier(sid).Equals(user); }
+            try
+            {
+                SecurityIdentifier found = new SecurityIdentifier(sid);
+                return found.Equals(user) || found.Equals(owner);
+            }
             finally { LocalFree(descriptor); }
         }
     }
