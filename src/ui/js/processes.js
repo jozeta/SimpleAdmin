@@ -56,7 +56,7 @@ const SORTS = [
 ];
 
 // goToFile(rel), when given, opens Files at a program's folder (the details' Go to file).
-export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, goToFile = null } = {}) {
+export function mountProcesses(page, { os = "", canStart = true, refreshMs = REFRESH_MS, goToFile = null } = {}) {
   let data = null;
   let query = "";
   let sort = { key: "cpu_pct", desc: true };
@@ -202,6 +202,8 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
       // The Ports view needs the process list as well: a port's program opens its details, and
       // ending it needs the process's start time.
       const [list, portList] = await Promise.all([processesApi.list(auto), forPorts ? processesApi.ports(auto) : null]);
+      // Windows doesn't always say whose process it is without administrator rights
+      for (const p of list.processes) if (p.user === null) p.user = "Unknown";
       data = list;
       if (forPorts) ports = portList;
     } catch (err) {
@@ -433,7 +435,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     const dialog = h("dialog", { class: "lg-modal sa-proc-modal", attrs: { "aria-labelledby": id } }, [
       h("h2", { class: "lg-modal-title", text: `End ${nameText(p.name)}?`, attrs: { id } }),
       h("div", { class: "lg-modal-body sa-modal-body" }, [
-        h("p", { class: "sa-modal-text", text: `PID ${p.pid}, run by ${p.user}. End asks it to stop and lets it tidy up; Force end stops it at once, and unsaved work in it is lost.` }),
+        h("p", { class: "sa-modal-text", text: `PID ${p.pid}, run by ${p.user}. ${os === "Windows" ? "End asks its window to close, so it can save first (a program without a window can only be ended by force)" : "End asks it to stop and lets it tidy up"}; Force end stops it at once, and unsaved work in it is lost.` }),
         h("p", { class: "sa-proc-cmd-full lg-small", text: commandText(p) }),
       ]),
       h("div", { class: "lg-modal-actions" }, [cancel, force, end]),
@@ -495,7 +497,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     const parent = data.processes.find((q) => q.pid === p.ppid);
     const facts = [
       ["PID", String(p.pid)],
-      ["Parent", parent ? processLink(parent.pid, parent.name) : `PID ${p.ppid}`],
+      ["Parent", parent ? processLink(parent.pid, parent.name) : p.ppid === 0 ? "None" : `PID ${p.ppid}`],
       ["User", p.user],
       ...(p.path ? [["Program", nameText(p.path)]] : []),
     ];
@@ -668,7 +670,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
   // ---- starting -------------------------------------------------------------------------------
   function startCommand(trigger) {
     const id = uid("sa-pstart");
-    const input = h("input", { class: "lg-input", attrs: { type: "text", id: `${id}-in`, autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: "for example: sleep 60", "aria-describedby": `${id}-hint` } });
+    const input = h("input", { class: "lg-input", attrs: { type: "text", id: `${id}-in`, autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: os === "Windows" ? "for example: ping -n 60 localhost" : "for example: sleep 60", "aria-describedby": `${id}-hint` } });
     const err = h("p", { class: "lg-field-error sa-field-error", attrs: { id: `${id}-err` } });
     const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button" } });
     const ok = h("button", { class: "lg-btn lg-btn-primary", text: "Start", attrs: { type: "submit" } });

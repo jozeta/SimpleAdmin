@@ -439,7 +439,10 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     } else if (sec.id === "processes") {
       view = mountProcesses(page, {
         // Starting a command is as strong as the terminal: off with it, and in read-only mode.
-        canStart: !(system && system.features && system.features.terminal === false) && system.read_only !== true,
+        // The Windows server says so itself while its Terminal isn't built (start_commands).
+        os: system.os,
+        canStart: (typeof system.start_commands === "boolean" ? system.start_commands
+          : !(system.features && system.features.terminal === false)) && system.read_only !== true,
         refreshMs: ((system && system.refresh && system.refresh.processes_s) || 3) * 1000,
         goToFile: visibleSections().some((s) => s.id === "files") ? goToFile : null,
       });

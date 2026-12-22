@@ -116,6 +116,24 @@ test("another user's process needs administrator rights", async ({ page, server 
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
+test("on Windows: End says what it does, an unknown owner is locked, and a command can be started", async ({ page, server }) => {
+  const row = (o) => ({ ppid: 0, cpu_pct: 0, mem: 1e6, command: o.name, start: "1", path: null, files_path: null, ...o });
+  await page.route("**/api/system", async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, os: "Windows", start_commands: true, features: { ...body.features, terminal: false } } });
+  });
+  await page.route("**/api/processes*", (route) => route.fulfill({ json: { me: "ann", elevated: false, total_mem: 8e9, processes: [
+    row({ pid: 100, name: "notepad.exe", user: "ann" }), row({ pid: 200, name: "spoolsv.exe", user: null }),
+  ] } }));
+  await openProcesses(page, server);
+  await expect(page.getByRole("button", { name: "Start a command" })).toBeVisible();
+  const theirs = page.locator('tr[data-pid="200"]');
+  await expect(theirs).toContainText("Unknown");
+  await expect(theirs.locator(".sa-proc-end")).toHaveAttribute("aria-disabled", "true");
+  await page.locator('tr[data-pid="100"] .sa-proc-end').click();
+  await expect(page.getByRole("dialog")).toContainText("End asks its window to close");
+});
+
 test("refreshes by itself with auto=1, and Pause stops it", async ({ page, server }) => {
   const asks = [];
   page.on("request", (r) => { if (r.url().includes("/api/processes")) asks.push(r.url()); });

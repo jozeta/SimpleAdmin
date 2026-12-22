@@ -559,8 +559,7 @@ only `/api/files/text`.
 
 ## Processes
 
-Implemented by the Python server (macOS and Linux); the Windows server gets the same routes when its
-system actions are built (contract tests skip for `ps` until then). `me` is the account SimpleAdmin
+`me` is the account SimpleAdmin
 runs as and `elevated` whether it has administrator rights. Each process: `name` (Linux: the kernel's
 short name; macOS: the program's file name), `user`, `cpu_pct` (percent of one core, so a busy
 multi-threaded program can pass 100; Linux measures it between this listing and the last one, or
@@ -591,6 +590,23 @@ home folder as SimpleAdmin's account, in a new session, with no input and its ou
 `GET /api/processes?auto=1` is the page's own refresh: it doesn't count as activity for the idle
 timeout, so an open Processes page doesn't keep an idle server running.
 
+Windows: the list comes from Windows' own process list, without the idle process. `name` is the
+program's file name, `mem` the working set, `cpu_pct` measured as on Linux, `start` the creation
+time in 100 ns units since 1601. `ppid` is `0` when the parent has ended (Windows may have given its
+number to another process). Without administrator rights another account's process has `user` and
+`path` `null` and its name in brackets as `command`. `files_path` and `cwd_files_path` are `null`
+until Files is built.
+- End: with `force` `false` the program's visible windows are asked to close, as its Close button
+  does. A program without one can't be asked: `409 needs_force`, and nothing is ended. `force`
+  `true` ends it at once. `protected` covers PID 0 and 4, SimpleAdmin and its parent, processes Windows
+  marks as critical and its own sign-in and service processes (`winlogon.exe`, `lsass.exe`, …).
+- Start: the text is passed on as Windows programs read it, never through a shell. Its first word is
+  the program: a full path, a path from the home folder, or a name on `PATH`, with `.com` or `.exe`
+  added. Anything else, such as a batch file, gives `400 bad_command`: start what runs it (`cmd /c`,
+  `powershell -File`). It runs without a window for its console and inherits no open handles.
+- `/api/system` has `start_commands`: whether `POST /api/processes/start` is allowed. The page uses
+  it because `features.terminal` is `false` until the Terminal is built; other servers leave it out.
+
 ### Ports and connections
 
 `GET /api/processes/ports` lists the TCP and UDP sockets that have a port, listening ones first.
@@ -606,7 +622,9 @@ Linux reads `/proc/net/{tcp,tcp6,udp,udp6}` and finds each socket's process thro
 macOS runs `lsof -nP -iTCP -iUDP -F pcLnPTt`. Without administrator rights another user's process's
 open files can't be read: on Linux its sockets have `pid` and `name` `null`, on macOS they aren't
 listed at all. `complete` is whether SimpleAdmin runs as administrator / root, so the page can say
-so. `auto=1` is the page's refresh and doesn't count as activity.
+so. Windows (`GetExtendedTcpTable`, `GetExtendedUdpTable`) gives every socket's process to anyone, so
+`complete` is always `true` there (`user` may be `null`), and a UDP socket is always `listen`.
+`auto=1` is the page's refresh and doesn't count as activity.
 
 ### Process details
 
@@ -628,7 +646,9 @@ not_found`, a `pid` that isn't a whole number or a missing `start` `400 bad_requ
   is `null`.
 
 Linux reads `/proc/<pid>/{stat,status,cmdline,cwd,fd}`; macOS runs `ps` and `lsof -nP -p PID -F
-fn` (numbered descriptors only, like Linux).
+fn` (numbered descriptors only, like Linux). Windows reads the working folder from the process's
+own memory and lists the files and folders among its handles (`fd` is the handle; pipes, sockets and
+devices are left out); a program that takes over 3 s to go through gets a `files_note` instead.
 
 ## Services
 

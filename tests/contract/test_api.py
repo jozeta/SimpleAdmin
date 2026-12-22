@@ -678,8 +678,9 @@ class FilesTests(ContractCase):
         self.assertFalse(os.path.exists(os.path.join(self.root, "x")))
 
 
-@unittest.skipIf(KIND == "ps", "Windows processes follow the Windows server (CLAUDE.md)")
 class ProcessesTests(ContractCase):
+    SLEEP = "ping -n 30 127.0.0.1" if KIND == "ps" else "sleep 30"  # a program that runs a while
+
     def rows(self, client):
         resp = client.get("/api/processes")
         self.assertEqual(resp.status, 200)
@@ -693,13 +694,18 @@ class ProcessesTests(ContractCase):
         self.assertEqual(set(row), {"pid", "ppid", "name", "user", "cpu_pct", "mem", "command",
                                     "start", "path", "files_path"})
         self.assertTrue(any("simpleadmin" in r["command"] for r in body["processes"]))
-        resp = client.post("/api/processes/start", {"command": "sleep 30"})
+        resp = client.post("/api/processes/start", {"command": self.SLEEP})
         self.assertEqual(resp.status, 201)
         pid = resp.json()["pid"]
         started = self.rows(client)[pid]
-        self.assertEqual(started["command"], "sleep 30")
+        self.assertEqual(started["command"], self.SLEEP)
+        if KIND == "ps":  # Windows can't ask a program without a window to stop
+            resp = client.post("/api/processes/end", {"pid": pid, "start": started["start"],
+                                                      "force": False})
+            self.assertEqual((resp.status, resp.json()["error"]), (409, "needs_force"))
+            self.assertIn(pid, self.rows(client))
         resp = client.post("/api/processes/end", {"pid": pid, "start": started["start"],
-                                                  "force": False})
+                                                  "force": KIND == "ps"})
         self.assertEqual(resp.status, 204)
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and pid in self.rows(client):
@@ -710,7 +716,7 @@ class ProcessesTests(ContractCase):
         _, client = self.logged_in()
         for body, status, code in (
                 ({"pid": "1", "start": "x", "force": False}, 400, "bad_request"),
-                ({"pid": 1, "start": "x", "force": False}, 400, "protected"),
+                ({"pid": 4 if KIND == "ps" else 1, "start": "x", "force": False}, 400, "protected"),
                 ({"pid": 999999, "start": "x", "force": False}, 404, "not_found")):
             resp = client.post("/api/processes/end", body)
             self.assertEqual((resp.status, resp.json()["error"]), (status, code), body)
@@ -738,7 +744,6 @@ class ProcessesTests(ContractCase):
                         "an automatic refresh kept the server up")
 
 
-@unittest.skipIf(KIND == "ps", "Windows ports and details follow the Windows server (CLAUDE.md)")
 class ProcessDetailsTests(ContractCase):
     PORT_KEYS = {"proto", "family", "local", "local_port", "remote", "remote_port", "state",
                  "pid", "name", "user"}
@@ -771,7 +776,9 @@ class ProcessDetailsTests(ContractCase):
         self.assertEqual(set(info), self.INFO_KEYS)
         self.assertEqual(info["pid"], pid)
         self.assertIsNotNone(info["cwd"])
-        self.assertEqual(info["cwd_files_path"], os.path.realpath(info["cwd"])[1:] or None)
+        # Files isn't built on Windows yet, so nothing there leads to it
+        self.assertEqual(info["cwd_files_path"], None if KIND == "ps"
+                         else os.path.realpath(info["cwd"])[1:] or None)
         self.assertGreater(info["files_total"], 0)
         self.assertIsNone(info["files_note"])
         self.assertIn("simpleadmin", info["command"])
@@ -1654,10 +1661,17 @@ class NotOnWindowsYetTests(ContractCase):
     def test_unbuilt_sections_are_off(self):
         _, client = self.logged_in()  # every feature on in the settings
         features = client.get("/api/system").json()["features"]
-        self.assertEqual([name for name, on in features.items() if on], ["dashboard"])
-        self.assertEqual(set(features) - {"dashboard"},
-                         {"files", "editor", "processes", "terminal", "services", "logs", "users",
+        self.assertEqual([name for name, on in features.items() if on], ["dashboard", "processes"])
+        self.assertEqual(set(features) - {"dashboard", "processes"},
+                         {"files", "editor", "terminal", "services", "logs", "users",
                           "updates", "power"})
+
+    def test_a_command_can_be_started_before_the_terminal_is_built(self):
+        _, client = self.logged_in()
+        self.assertIs(client.get("/api/system").json()["start_commands"], True)
+        for off in ("terminal", "processes"):
+            _, client = self.logged_in(FEATURES={off: False})
+            self.assertIs(client.get("/api/system").json()["start_commands"], False)
 
     def test_routes_without_a_switch_say_so(self):
         running, client = self.logged_in()
@@ -1690,7 +1704,6 @@ class SessionRemainingContractTests(ContractCase):
         self.assertEqual(other.get("/api/system").json()["session_timeout_s"], 30 * 60)
 
 
-@unittest.skipIf(KIND == "ps", "Windows processes follow the Windows server (CLAUDE.md)")
 class ProcessPathTests(ContractCase):
     def server_row(self, running, client):
         rows = client.get("/api/processes").json()["processes"]
@@ -1699,6 +1712,10 @@ class ProcessPathTests(ContractCase):
     def test_the_program_and_where_files_finds_it(self):
         running, client = self.logged_in(FILE_ROOT="/")
         row = self.server_row(running, client)
+        if KIND == "ps":
+            self.assertRegex(row["path"], r"(?i)^[a-z]:\\.*\\(powershell|pwsh)\.exe$")
+            self.assertIsNone(row["files_path"])  # Files isn't built on Windows yet
+            return
         self.assertTrue(row["path"].startswith("/"), row)
         self.assertIn("python", os.path.basename(row["path"]).lower())
         self.assertEqual(row["files_path"], os.path.realpath(row["path"])[1:])

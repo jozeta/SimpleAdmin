@@ -300,6 +300,7 @@ namespace SimpleAdmin
         readonly LoginLimiter limiter = new LoginLimiter();
         readonly RefusalLog refusals = new RefusalLog();
         readonly GpuReader gpu;
+        readonly Processes processes = new Processes();
         public readonly Sessions Sessions;
         public readonly IdleTracker Idle;
 
@@ -729,8 +730,18 @@ namespace SimpleAdmin
         {
             if (path == "/api/users" || path.StartsWith("/api/users/", StringComparison.Ordinal)) return "users";
             if (path == "/api/stats" || path == "/ws/stats" || path == "/api/hardware") return "dashboard";
+            if (path == "/api/processes" || path.StartsWith("/api/processes/", StringComparison.Ordinal)) return "processes";
             return null;
         }
+
+        bool SettingOn(string feature)
+        {
+            bool on;
+            return !o.Features.TryGetValue(feature, out on) || on;
+        }
+
+        // Running any command is as strong as the terminal, so it needs both switches.
+        bool MayStartCommands { get { return SettingOn("processes") && SettingOn("terminal"); } }
 
         // Routes the page asks for whatever the features say, without a Windows backend yet.
         static bool NotBuilt(string path)
@@ -742,8 +753,7 @@ namespace SimpleAdmin
         bool FeatureOn(Connection c, Request r)
         {
             string feature = FeatureFor(r.Path);
-            bool on;
-            if (feature == null || !o.Features.TryGetValue(feature, out on) || on) return true;
+            if (feature == null || (SettingOn(feature) && (r.Path != "/api/processes/start" || MayStartCommands))) return true;
             SendJsonError(c, r, 403, "feature_off", FeatureOffText);
             return false;
         }
@@ -765,9 +775,10 @@ namespace SimpleAdmin
             switch (path)
             {
                 case "/api/session": case "/api/system": case "/api/stats": case "/ws/stats":
-                case "/api/security": case "/api/hardware": case "/api/sessions": allowed = "GET"; break;
+                case "/api/security": case "/api/hardware": case "/api/sessions":
+                case "/api/processes": case "/api/processes/ports": case "/api/processes/info": allowed = "GET"; break;
                 case "/api/login": case "/api/logout": case "/api/keepalive": case "/api/stop":
-                case "/api/sessions/end": allowed = "POST"; break;
+                case "/api/sessions/end": case "/api/processes/end": case "/api/processes/start": allowed = "POST"; break;
                 case "/api/users": allowed = "GET POST"; break;
                 default: allowed = UsersAction.IsMatch(path) ? "POST" : null; break;
             }
@@ -804,8 +815,11 @@ namespace SimpleAdmin
                 SendJsonError(c, r, 501, "not_supported", NotYetText);
                 return;
             }
-            Idle.Touch();  // only requests that pass every check count as activity
-            Sessions.Touch(token);
+            if (!IsAutoRefresh(r))
+            {
+                Idle.Touch();  // only requests that pass every check count as activity
+                Sessions.Touch(token);
+            }
             switch (path)
             {
                 case "/api/logout":
@@ -815,6 +829,8 @@ namespace SimpleAdmin
                     break;
                 case "/api/system": SendJson(c, r, 200, SystemBody(), null); break;
                 case "/api/stats": SendJson(c, r, 200, StatsBody(token), null); break;
+                case "/api/processes": case "/api/processes/ports": case "/api/processes/info":
+                case "/api/processes/end": case "/api/processes/start": ApiProcesses(c, r); break;
                 case "/api/keepalive": Respond(c, r, 204, null, null, null); break;
                 case "/api/stop":
                     r.Close = true;
@@ -822,6 +838,100 @@ namespace SimpleAdmin
                     RequestStop();
                     break;
             }
+        }
+
+        // ?auto=1 on these: a page refreshing itself, not activity.
+        static bool IsAutoRefresh(Request r)
+        {
+            if (r.Path != "/api/processes" && r.Path != "/api/processes/ports") return false;
+            string value;
+            return Query(r).TryGetValue("auto", out value) && value == "1";
+        }
+
+        static string Unescape(string text)
+        {
+            List<byte> bytes = new List<byte>();
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+                byte code;
+                if (ch == '+') bytes.Add(32);
+                else if (ch != '%') bytes.AddRange(Utf8Strict.GetBytes(ch.ToString()));
+                else if (i + 2 < text.Length && byte.TryParse(text.Substring(i + 1, 2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out code))
+                {
+                    bytes.Add(code);
+                    i += 2;
+                }
+                else bytes.Add(37);
+            }
+            return Utf8Strict.GetString(bytes.ToArray());
+        }
+
+        // The query string by name; a repeated name is refused.
+        static Dictionary<string, string> Query(Request r)
+        {
+            Dictionary<string, string> found = new Dictionary<string, string>(StringComparer.Ordinal);
+            int mark = r.Target.IndexOf('?');
+            if (mark < 0 || mark == r.Target.Length - 1) return found;
+            foreach (string pair in r.Target.Substring(mark + 1).Split('&'))
+            {
+                int equals = pair.IndexOf('=');
+                string name, value;
+                try
+                {
+                    if (equals < 0) throw new ArgumentException();
+                    name = Unescape(pair.Substring(0, equals));
+                    value = Unescape(pair.Substring(equals + 1));
+                }
+                catch (ArgumentException) { throw new BadRequestException(400, "bad_request", "The query string is malformed."); }  // also bad UTF-8
+                if (found.ContainsKey(name)) throw new BadRequestException(400, "bad_request", Log.Printable(name, 80) + " is given twice.");
+                found[name] = value;
+            }
+            return found;
+        }
+
+        void ApiProcesses(Connection c, Request r)
+        {
+            try
+            {
+                if (r.Path == "/api/processes") SendJson(c, r, 200, processes.Listing(), null);
+                else if (r.Path == "/api/processes/ports") SendJson(c, r, 200, processes.Ports(), null);
+                else if (r.Path == "/api/processes/info")
+                {
+                    string pid, start;
+                    Dictionary<string, string> query = Query(r);
+                    query.TryGetValue("pid", out pid);
+                    query.TryGetValue("start", out start);
+                    SendJson(c, r, 200, processes.Info(pid, start), null);
+                }
+                else if (r.Path == "/api/processes/end") EndProcess(c, r);
+                else StartProcess(c, r);
+            }
+            catch (ProcessException e) { SendJsonError(c, r, e.Status, e.Code, e.Message); }
+        }
+
+        void EndProcess(Connection c, Request r)
+        {
+            IDictionary<string, object> body = ReadJson(c, r) as IDictionary<string, object>;
+            if (body == null) throw new BadRequestException(400, "bad_request", "Send pid, start and force.");
+            object pid = Get(body, "pid"), force = Get(body, "force");
+            string start = Get(body, "start") as string;
+            if (!(pid is double) || (double)pid < 0 || (double)pid > uint.MaxValue || (double)pid != Math.Floor((double)pid) || start == null || !(force is bool))
+                throw new BadRequestException(400, "bad_request", "Send pid as a whole number, start as text and force as true or false.");
+            processes.End((long)(double)pid, start, (bool)force);
+            Log.Say("Process " + (long)(double)pid + ((bool)force ? " force-ended" : " asked to end") + " (from " + r.Ip + ")");
+            Respond(c, r, 204, null, null, null);
+        }
+
+        void StartProcess(Connection c, Request r)
+        {
+            IDictionary<string, object> body = ReadJson(c, r) as IDictionary<string, object>;
+            string command = body == null ? null : Get(body, "command") as string;
+            if (command == null) throw new BadRequestException(400, "bad_request", "Send command as text.");
+            long pid = processes.Start(command);
+            string program = Log.Printable(command.Trim().Split(' ', '\t')[0], 80);
+            Log.Say("Started " + program + " as process " + pid + " (from " + r.Ip + ")");
+            SendJson(c, r, 201, Obj("pid", pid), null);
         }
 
         void ApiSession(Connection c, Request r)
@@ -892,13 +1002,12 @@ namespace SimpleAdmin
             foreach (string name in ServerOptions.FeatureNames)
             {
                 // The other sections have no Windows backend yet: reported off, so the menu hides them.
-                bool on;
-                features[name] = name == "dashboard" && (!o.Features.TryGetValue(name, out on) || on);
+                features[name] = (name == "dashboard" || name == "processes") && SettingOn(name);
             }
             return Obj("hostname", o.Hostname, "os", Get(info, "os"), "os_version", Get(info, "os_version"),
                 "uptime_s", Get(info, "uptime_s"), "ips", o.Ips,
                 "reach", Reachability.Of(o.Networks, interfaceAddresses, listening, o.Ips, scheme, o.Port), "elevated", Get(info, "elevated"),
-                "features", features, "version", o.Version, "idle_timeout_s", Number(o.IdleTimeoutSeconds),
+                "features", features, "start_commands", MayStartCommands, "version", o.Version, "idle_timeout_s", Number(o.IdleTimeoutSeconds),
                 "session_timeout_s", Number(o.SessionTimeoutSeconds),
                 "refresh", Obj("dashboard_s", Number(o.DashboardRefreshSeconds), "processes_s", Number(o.ProcessesRefreshSeconds)),
                 "read_only", false);  // READ_ONLY is not a setting of the Windows server yet
