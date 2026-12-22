@@ -1581,6 +1581,7 @@ class MoreSettingsContractTests(ContractCase):
         _, client = self.logged_in(DASHBOARD_REFRESH_SECONDS=5, PROCESSES_REFRESH_SECONDS=1.5)
         self.assertEqual(client.get("/api/system").json()["refresh"],
                          {"dashboard_s": 5, "processes_s": 1.5})
+        self.assertIs(client.get("/api/system").json()["read_only"], False)
 
     def test_a_session_without_activity_ends(self):
         _, client = self.logged_in(SESSION_TIMEOUT_MINUTES=0.05)  # 3 s
@@ -1591,6 +1592,26 @@ class MoreSettingsContractTests(ContractCase):
         resp = client.get("/api/system")
         self.assertEqual((resp.status, resp.json()["error"]), (401, "not_logged_in"))
         self.assertFalse(client.get("/api/session").json()["authenticated"])
+
+    def test_the_log_file_gets_the_console_lines_and_who_signed_in(self):
+        log = Path(tempfile.mkdtemp()) / "sa.log"
+        self.addCleanup(shutil.rmtree, log.parent, True)
+        running = self.start(LOG_FILE=str(log))
+        client = running.client()
+        self.assertEqual(client.login("wrong").status, 401)
+        self.assertEqual(client.login("wrong").status, 401)  # collapsed: one line a minute
+        self.assertEqual(client.login().status, 200)
+        self.assertEqual(client.post("/api/logout").status, 204)
+        want = ["Ctrl+C to stop", "Login failed: wrong password (from 127.0.0.1)",
+                "Logged in (from 127.0.0.1)", "Logged out (from 127.0.0.1)"]
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and "Logged out" not in log.read_text(encoding="utf-8"):
+            time.sleep(0.1)
+        lines = log.read_text(encoding="utf-8").splitlines()
+        for line in lines:
+            self.assertRegex(line, r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \S")
+        self.assertEqual([line[20:] for line in lines][-4:], want)
+        self.assertIn(want[2], running.output())
 
     def test_the_dashboard_stream_ends_with_the_session(self):
         running, client = self.logged_in(SESSION_TIMEOUT_MINUTES=0.05, DASHBOARD_REFRESH_SECONDS=1)

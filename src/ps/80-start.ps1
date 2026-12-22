@@ -41,6 +41,7 @@ function Invoke-SaMain {
         Write-SaLine ('Error: ' + $_.Exception.Message)
         return 1
     }
+    [SimpleAdmin.Log]::SetFile($settings.LogFile)
     if ($settings.Password -eq '') {
         Write-SaLine 'Warning: PASSWORD is empty. Anyone on the allowed networks can log in.'
     }
@@ -64,6 +65,9 @@ function Invoke-SaMain {
     $options.Bind = $settings.Bind
     $options.Certificate = $cert
     $options.IdleTimeoutSeconds = $settings.IdleTimeoutSeconds
+    $options.SessionTimeoutSeconds = $settings.SessionTimeoutSeconds
+    $options.DashboardRefreshSeconds = $settings.DashboardRefreshSeconds
+    $options.ProcessesRefreshSeconds = $settings.ProcessesRefreshSeconds
     $options.Networks = $settings.Networks
     $options.Version = $SaVersion
     $options.Hostname = $hostname

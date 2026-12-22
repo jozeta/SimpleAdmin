@@ -68,7 +68,50 @@ Describe 'Get-SaSettings' {
         $head = [IO.File]::ReadAllText((Join-Path $RepoRoot 'src/templates/head.ps1'))
         $names = [regex]::Matches($head, '(?m)^\$([A-Z_]+) = ') | ForEach-Object { $_.Groups[1].Value }
         $names.Count | Should -BeGreaterThan 10
-        @($names | Where-Object { $SaSettingNames -notcontains $_ }) -join ', ' | Should -BeExactly 'SESSION_TIMEOUT_MINUTES, DASHBOARD_REFRESH_SECONDS, PROCESSES_REFRESH_SECONDS, MAX_TERMINALS, LOG_FILE'
+        @($names | Where-Object { $SaSettingNames -notcontains $_ }) -join ', ' | Should -BeExactly ''
+    }
+    It 'the optional settings have the Python defaults' {
+        $s = Get-SaSettings -Config (New-TestConfig)
+        $s.SessionTimeoutSeconds | Should -Be 1800
+        $s.DashboardRefreshSeconds | Should -Be 2
+        $s.ProcessesRefreshSeconds | Should -Be 3
+        $s.MaxTerminals | Should -Be 8
+        $s.LogFile | Should -BeNullOrEmpty
+    }
+    It 'reads the optional settings' {
+        $c = New-TestConfig
+        $c.SESSION_TIMEOUT_MINUTES = 0.5; $c.DASHBOARD_REFRESH_SECONDS = 1
+        $c.PROCESSES_REFRESH_SECONDS = 10.5; $c.MAX_TERMINALS = 2; $c.LOG_FILE = '%TEMP%\sa.log'
+        $s = Get-SaSettings -Config $c
+        $s.SessionTimeoutSeconds | Should -Be 30
+        $s.DashboardRefreshSeconds | Should -Be 1
+        $s.ProcessesRefreshSeconds | Should -Be 10.5
+        $s.MaxTerminals | Should -Be 2
+        $s.LogFile | Should -Be (Join-Path $env:TEMP 'sa.log')
+        $c.SESSION_TIMEOUT_MINUTES = 0
+        (Get-SaSettings -Config $c).SessionTimeoutSeconds | Should -Be 0
+        $c.LOG_FILE = 'sa.log'
+        (Get-SaSettings -Config $c).LogFile | Should -Be (Join-Path (Get-Location -PSProvider FileSystem).ProviderPath 'sa.log')
+    }
+    It 'refuses wrong optional settings, not-a-number too' {
+        $minutes = 'SESSION_TIMEOUT_MINUTES must be a number of minutes from 0 to 10080 (a week)'
+        $dash = 'DASHBOARD_REFRESH_SECONDS must be a number of seconds from 1 to 60'
+        $procs = 'PROCESSES_REFRESH_SECONDS must be a number of seconds from 1 to 60'
+        $terms = 'MAX_TERMINALS must be a whole number from 1 to 64'
+        $cases = @(
+            @('SESSION_TIMEOUT_MINUTES', -1, $minutes), @('SESSION_TIMEOUT_MINUTES', '5', $minutes),
+            @('SESSION_TIMEOUT_MINUTES', 10081, $minutes), @('SESSION_TIMEOUT_MINUTES', [double]::NaN, $minutes),
+            @('DASHBOARD_REFRESH_SECONDS', 0.5, $dash), @('DASHBOARD_REFRESH_SECONDS', 61, $dash),
+            @('DASHBOARD_REFRESH_SECONDS', [double]::PositiveInfinity, $dash),
+            @('PROCESSES_REFRESH_SECONDS', 0, $procs), @('PROCESSES_REFRESH_SECONDS', $true, $procs),
+            @('MAX_TERMINALS', 0, $terms), @('MAX_TERMINALS', 65, $terms), @('MAX_TERMINALS', 2.5, $terms),
+            @('LOG_FILE', 5, 'LOG_FILE must be text (a file path, or empty)')
+        )
+        foreach ($case in $cases) {
+            $c = New-TestConfig
+            $c[$case[0]] = $case[1]
+            { Get-SaSettings -Config $c } | Should -Throw -ExpectedMessage $case[2] -Because "$($case[0]) = $($case[1])"
+        }
     }
 }
 

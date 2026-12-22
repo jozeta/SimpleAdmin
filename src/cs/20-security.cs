@@ -128,82 +128,175 @@ namespace SimpleAdmin
         }
     }
 
-    // In-memory session tokens (256 random bits, URL-safe base64).
+    // In-memory session tokens (256 random bits, URL-safe base64) with the time of their last
+    // activity. One left without activity for the timeout ends (SESSION_TIMEOUT_MINUTES; 0 = never).
     public sealed class Sessions
     {
+        readonly double timeout;
+        readonly Func<double> now;
         readonly object gate = new object();
-        readonly Dictionary<string, bool> tokens = new Dictionary<string, bool>(StringComparer.Ordinal);
+        readonly Dictionary<string, double> lastActive = new Dictionary<string, double>(StringComparer.Ordinal);
         readonly RandomNumberGenerator random = RandomNumberGenerator.Create();
+
+        public Sessions() : this(0, null) { }
+        public Sessions(double timeoutSeconds) : this(timeoutSeconds, null) { }
+        public Sessions(double timeoutSeconds, Func<double> now)
+        {
+            timeout = timeoutSeconds;
+            this.now = now ?? Clock.Default;
+        }
 
         public string Create()
         {
             byte[] b = new byte[32];
-            lock (gate) { random.GetBytes(b); }
-            string token = Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-            lock (gate) { tokens[token] = true; }
-            return token;
+            lock (gate)
+            {
+                random.GetBytes(b);
+                string token = Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+                lastActive[token] = now();
+                return token;
+            }
         }
 
-        public bool Valid(string token)
+        // Whether the session is live; an expired one is dropped. Hold the lock.
+        bool Live(string token)
         {
-            if (token == null) return false;
-            lock (gate) { return tokens.ContainsKey(token); }
+            double last;
+            if (token == null || !lastActive.TryGetValue(token, out last)) return false;
+            if (timeout <= 0 || now() - last <= timeout) return true;
+            lastActive.Remove(token);
+            return false;
         }
+
+        // Looking a session up is not activity.
+        public bool Valid(string token) { lock (gate) { return Live(token); } }
+
+        // Seconds this session has left without activity; null when sessions don't time out.
+        public double? Remaining(string token)
+        {
+            if (timeout <= 0) return null;
+            lock (gate)
+            {
+                double last;
+                if (token == null || !lastActive.TryGetValue(token, out last)) return 0;
+                return Math.Max(0, timeout - (now() - last));
+            }
+        }
+
+        // Activity on this session; an ended one stays ended.
+        public void Touch(string token) { lock (gate) { if (Live(token)) lastActive[token] = now(); } }
 
         public void Drop(string token)
         {
             if (token == null) return;
-            lock (gate) { tokens.Remove(token); }
+            lock (gate) { lastActive.Remove(token); }
         }
 
-        public void Clear() { lock (gate) { tokens.Clear(); } }
+        public void Clear() { lock (gate) { lastActive.Clear(); } }
     }
 
-    // At most one "Refused connection" line per address per Window seconds; the next line for that
-    // address says how many refusals were not printed.
+    // At most one line of each wording per address per Window seconds: refused connections, failed
+    // and refused logins. Those come from people who aren't logged in, so a burst of them must not
+    // flood the console or LOG_FILE. The next line for that address says how many were not printed.
+    // Each wording has its own table, so refused connections can't crowd out failed logins. An IPv6
+    // network (/64) gets PerNet addresses of its own; past that, one machine may be taking address
+    // after address, and the network is counted as one. A full table holds new addresses back to
+    // one line a minute, which says so, rather than forgetting an address it is counting.
     public sealed class RefusalLog
     {
+        public const string RefusedText = "Refused connection from {0} (not in ALLOWED_NETWORKS)";
         const double Window = 60;
-        const int MaxIps = 1024;
+        const int MaxIps = 1024, PerNet = 4;
+
         sealed class Seen { public double Printed; public int Since; }
+
+        sealed class Table
+        {
+            public readonly Dictionary<string, Seen> Ips = new Dictionary<string, Seen>();
+            public readonly Dictionary<string, Dictionary<string, double>> Nets = new Dictionary<string, Dictionary<string, double>>();
+            // The last line that said the table is full, and how many it has held back since.
+            public double FullAt = double.NegativeInfinity;
+            public int Held;
+            // Clearing out old entries walks a whole table: each at most once a Window, as it runs
+            // in the accept loop for every refused connection.
+            public double IpsPruned = double.NegativeInfinity, NetsPruned = double.NegativeInfinity;
+        }
 
         readonly Func<double> now;
         readonly object gate = new object();
-        readonly Dictionary<string, Seen> seen = new Dictionary<string, Seen>();
+        readonly Dictionary<string, Table> tables = new Dictionary<string, Table>();
 
         public RefusalLog() : this(null) { }
         public RefusalLog(Func<double> now) { this.now = now ?? Clock.Default; }
 
-        public string Note(string ip)
+        static bool MayPrune(ref double last, double t)
         {
-            int more;
+            if (t - last < Window) return false;
+            last = t;
+            return true;
+        }
+
+        static void Drop<T>(Dictionary<string, T> from, Predicate<T> stale)
+        {
+            List<string> keys = new List<string>();
+            foreach (KeyValuePair<string, T> kv in from) if (stale(kv.Value)) keys.Add(kv.Key);
+            foreach (string key in keys) from.Remove(key);
+        }
+
+        public string Note(string ip) { return Note(ip, RefusedText); }
+
+        // The line to print for this address (text with {0} for it), or null to stay quiet.
+        public string Note(string ip, string text)
+        {
             lock (gate)
             {
                 double t = now();
+                Table table;
+                if (!tables.TryGetValue(text, out table)) tables[text] = table = new Table();
+                string key = Key(table, ip, t);
                 Seen entry;
-                seen.TryGetValue(ip, out entry);
+                table.Ips.TryGetValue(key, out entry);
                 if (entry != null && t - entry.Printed < Window) { entry.Since++; return null; }
-                more = entry != null ? entry.Since : 0;
-                if (entry == null && seen.Count >= MaxIps)
+                if (entry == null && table.Ips.Count >= MaxIps && MayPrune(ref table.IpsPruned, t))
                 {
-                    List<string> drop = new List<string>();
-                    foreach (KeyValuePair<string, Seen> kv in seen) if (t - kv.Value.Printed >= Window) drop.Add(kv.Key);
-                    foreach (string k in drop) seen.Remove(k);
-                    while (seen.Count >= MaxIps)
-                    {
-                        string oldest = null;
-                        double oldestTime = double.MaxValue;
-                        foreach (KeyValuePair<string, Seen> kv in seen)
-                            if (kv.Value.Printed < oldestTime) { oldest = kv.Key; oldestTime = kv.Value.Printed; }
-                        seen.Remove(oldest);
-                    }
+                    Drop(table.Ips, s => t - s.Printed >= Window);
+                    Drop(table.Nets, m => m.Count == 0);
                 }
+                string line = text.Replace("{0}", key);
+                if (entry == null && table.Ips.Count >= MaxIps)
+                {
+                    if (t - table.FullAt < Window) { table.Held++; return null; }
+                    string held = table.Held > 0 ? "; " + table.Held + " not shown" : "";
+                    table.FullAt = t;
+                    table.Held = 0;
+                    return line + " (too many addresses at once: lines from new ones are held back to one a minute" + held + ")";
+                }
+                int more = entry != null ? entry.Since : 0;
                 Seen fresh = new Seen();
                 fresh.Printed = t;
-                seen[ip] = fresh;
+                table.Ips[key] = fresh;
+                return more > 0 ? line + " (" + more + " more)" : line;
             }
-            string line = "Refused connection from " + ip + " (not in ALLOWED_NETWORKS)";
-            return more > 0 ? line + " (" + more + " more)" : line;
+        }
+
+        // What an address is counted and shown as: itself, or its IPv6 /64.
+        static string Key(Table table, string ip, double t)
+        {
+            string net = Net.LimiterKey(ip);
+            if (!net.EndsWith("/64", StringComparison.Ordinal)) return ip;
+            Dictionary<string, double> members;
+            if (!table.Nets.TryGetValue(net, out members))
+            {
+                if (table.Nets.Count >= MaxIps && MayPrune(ref table.NetsPruned, t))
+                    Drop(table.Nets, m => { foreach (double seen in m.Values) if (t - seen < Window) return false; return true; });
+                if (table.Nets.Count >= MaxIps) return net;  // no room to tell its devices apart
+                table.Nets[net] = members = new Dictionary<string, double>();
+            }
+            Drop(members, seen => t - seen >= Window);
+            string address = Net.Normalize(ip).ToString();
+            if (!members.ContainsKey(address) && members.Count >= PerNet) return net;
+            members[address] = t;
+            return address;
         }
     }
 

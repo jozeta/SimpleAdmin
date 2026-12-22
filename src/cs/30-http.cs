@@ -23,31 +23,6 @@ namespace SimpleAdmin
         string Invoke(string name, string jsonArgs);
     }
 
-    public static class Log
-    {
-        static readonly object Gate = new object();
-
-        // One console line; safe from any thread.
-        public static void Say(string line)
-        {
-            lock (Gate)
-            {
-                Console.Out.WriteLine(line);
-                Console.Out.Flush();
-            }
-        }
-
-        // Request data made safe for one console line (no control characters).
-        public static string Printable(string text, int limit)
-        {
-            if (text == null) return "";
-            if (text.Length > limit) text = text.Substring(0, limit);
-            StringBuilder sb = new StringBuilder(text.Length);
-            foreach (char c in text) sb.Append(char.IsControl(c) ? '?' : c);
-            return sb.ToString();
-        }
-    }
-
     public sealed class Asset
     {
         public readonly string ContentType;
@@ -72,6 +47,9 @@ namespace SimpleAdmin
         public X509Certificate2 Certificate;  // null: plain HTTP (HTTPS = $false)
         public SslProtocols Protocols = DefaultProtocols();
         public double IdleTimeoutSeconds = 1800;
+        public double SessionTimeoutSeconds = 1800;
+        public double DashboardRefreshSeconds = 2;
+        public double ProcessesRefreshSeconds = 3;
         public Network[] Networks = new Network[0];
         public string Version = "";
         public string Hostname = "";
@@ -302,7 +280,6 @@ namespace SimpleAdmin
         const int HeaderDeadlineMs = 15000;
         const int BodyDeadlineMs = 15000;
         const int WsSendTimeoutMs = 2000;
-        const double WsPushSeconds = 2.0;
         const double WsPollSeconds = 0.25;
         const string CookieName = "sa_session";
         const string JsonType = "application/json; charset=utf-8";
@@ -323,7 +300,7 @@ namespace SimpleAdmin
         readonly LoginLimiter limiter = new LoginLimiter();
         readonly RefusalLog refusals = new RefusalLog();
         readonly GpuReader gpu;
-        public readonly Sessions Sessions = new Sessions();
+        public readonly Sessions Sessions;
         public readonly IdleTracker Idle;
 
         Socket listener;
@@ -340,6 +317,7 @@ namespace SimpleAdmin
             scheme = options.Certificate != null ? "https" : "http";
             allowedHosts = HostRules.AllowedHosts(options.HostNames, options.HostAddresses);
             Idle = new IdleTracker(options.IdleTimeoutSeconds);
+            Sessions = new Sessions(options.SessionTimeoutSeconds);
             gpu = new GpuReader(actions);
         }
 
@@ -421,8 +399,7 @@ namespace SimpleAdmin
             string ip = remote.ToString();
             if (!Net.IsAllowed(remote, o.Networks))
             {
-                string line = refusals.Note(ip);
-                if (line != null) Log.Say(line);
+                SayOnce(ip, RefusalLog.RefusedText);
                 socket.Close();
                 return;
             }
@@ -812,14 +789,16 @@ namespace SimpleAdmin
                 return;
             }
             Idle.Touch();  // only requests that pass every check count as activity
+            Sessions.Touch(token);
             switch (path)
             {
                 case "/api/logout":
                     Sessions.Drop(token);
+                    Log.Say("Logged out (from " + r.Ip + ")");
                     Respond(c, r, 204, null, null, Cookie("", true));
                     break;
                 case "/api/system": SendJson(c, r, 200, SystemBody(), null); break;
-                case "/api/stats": SendJson(c, r, 200, StatsBody(), null); break;
+                case "/api/stats": SendJson(c, r, 200, StatsBody(token), null); break;
                 case "/api/keepalive": Respond(c, r, 204, null, null, null); break;
                 case "/api/stop":
                     r.Close = true;
@@ -850,6 +829,7 @@ namespace SimpleAdmin
             if (wait > 0)
             {
                 int retry = Math.Max(1, (int)Math.Ceiling(wait));
+                SayOnce(r.Ip, "Login refused: too many attempts (from {0})");
                 SendJson(c, r, 429, Obj("error", "too_many_attempts", "retry_after", retry,
                     "message", "Too many attempts. Try again in " + retry + " seconds."),
                     new string[] { "Retry-After", retry.ToString(CultureInfo.InvariantCulture) });
@@ -857,12 +837,22 @@ namespace SimpleAdmin
             }
             if (!Security.PasswordsMatch(password, o.Password))
             {
+                SayOnce(r.Ip, "Login failed: wrong password (from {0})");
                 SendJsonError(c, r, 401, "wrong_password", "Wrong password.");
                 return;
             }
             limiter.Succeeded(r.Ip);
             Idle.Touch();
-            SendJson(c, r, 200, Obj("ok", true), Cookie(Sessions.Create(), false));
+            string token = Sessions.Create();
+            Log.Say("Logged in (from " + r.Ip + ")");
+            SendJson(c, r, 200, Obj("ok", true), Cookie(token, false));
+        }
+
+        // A line about someone not logged in, at most once a minute per address (RefusalLog).
+        void SayOnce(string ip, string text)
+        {
+            string line = refusals.Note(ip, text);
+            if (line != null) Log.Say(line);
         }
 
         static IDictionary<string, object> ActionResult(string json)
@@ -887,21 +877,32 @@ namespace SimpleAdmin
                 bool on;
                 features[name] = !o.Features.TryGetValue(name, out on) || on;
             }
-            double timeout = o.IdleTimeoutSeconds;
-            object timeoutValue = timeout == Math.Floor(timeout) ? (object)(long)timeout : timeout;
             return Obj("hostname", o.Hostname, "os", Get(info, "os"), "os_version", Get(info, "os_version"),
                 "uptime_s", Get(info, "uptime_s"), "ips", o.Ips, "elevated", Get(info, "elevated"),
-                "features", features, "version", o.Version, "idle_timeout_s", timeoutValue);
+                "features", features, "version", o.Version, "idle_timeout_s", Number(o.IdleTimeoutSeconds),
+                "session_timeout_s", Number(o.SessionTimeoutSeconds),
+                "refresh", Obj("dashboard_s", Number(o.DashboardRefreshSeconds), "processes_s", Number(o.ProcessesRefreshSeconds)),
+                "read_only", false);  // READ_ONLY is not a setting of the Windows server yet
         }
 
-        OrderedDictionary StatsBody()
+        // A whole number without its decimals in JSON.
+        static object Number(double value)
+        {
+            return value == Math.Floor(value) ? (object)(long)value : value;
+        }
+
+        static object Tenths(double? value)
+        {
+            return value.HasValue ? (object)Math.Round(value.Value, 1) : null;
+        }
+
+        OrderedDictionary StatsBody(string token)
         {
             double? gpuPct = gpu.Latest();  // before the sample: a cold reader may wait briefly
             IDictionary<string, object> s = ActionResult(actions.Invoke("stats", "{}"));
-            double? left = Idle.Remaining();
             return Obj("ts", Get(s, "ts"), "cpu_pct", Get(s, "cpu_pct"), "mem", Get(s, "mem"), "disks", Get(s, "disks"),
                 "gpu_pct", gpuPct.HasValue ? (object)gpuPct.Value : null,
-                "idle_remaining_s", left.HasValue ? (object)Math.Round(left.Value, 1) : null);
+                "idle_remaining_s", Tenths(Idle.Remaining()), "session_remaining_s", Tenths(Sessions.Remaining(token)));
         }
 
         // ---- WebSocket
@@ -953,15 +954,15 @@ namespace SimpleAdmin
             while (true)
             {
                 if (stopping) { WsClose(c, 1001); return; }
-                if (!Sessions.Valid(token)) { WsClose(c, 1008); return; }  // logged out: the socket must not outlive it
+                if (!Sessions.Valid(token)) { WsClose(c, 1008); return; }  // logged out or timed out: the socket must not outlive it
                 double now = Clock.Monotonic();
                 if (now >= nextPush)
                 {
                     byte[] payload;
-                    try { payload = Encoding.UTF8.GetBytes(Json.Write(StatsBody())); }
+                    try { payload = Encoding.UTF8.GetBytes(Json.Write(StatsBody(token))); }
                     catch (Exception) { WsClose(c, 1011); return; }
                     WsSend(c, payload, WebSocket.Text);
-                    nextPush = now + WsPushSeconds;
+                    nextPush = now + o.DashboardRefreshSeconds;
                 }
                 while (true)
                 {

@@ -1,6 +1,7 @@
 # Settings: validates the config block values (same rules and messages as the Python server).
 $SaFeatureNames = @('dashboard', 'files', 'editor', 'processes', 'terminal', 'services', 'logs', 'updates', 'power', 'users')
-$SaSettingNames = @('PASSWORD', 'ALLOW_EMPTY_PASSWORD', 'PORT', 'BIND', 'HTTPS', 'FILE_ROOT', 'IDLE_TIMEOUT_MINUTES', 'ALLOWED_NETWORKS', 'SHELL', 'FEATURES', 'STATE_DIR')
+$SaSettingNames = @('PASSWORD', 'ALLOW_EMPTY_PASSWORD', 'PORT', 'BIND', 'HTTPS', 'FILE_ROOT', 'IDLE_TIMEOUT_MINUTES', 'ALLOWED_NETWORKS', 'SHELL', 'FEATURES', 'STATE_DIR',
+    'SESSION_TIMEOUT_MINUTES', 'DASHBOARD_REFRESH_SECONDS', 'PROCESSES_REFRESH_SECONDS', 'MAX_TERMINALS', 'LOG_FILE')
 
 function Test-SaWholeNumber($Value) {
     return $Value -is [int] -or $Value -is [long] -or $Value -is [int16] -or $Value -is [byte]
@@ -60,6 +61,13 @@ function Get-SaSettings {
         $features[$name] = $value
     }
 
+    $minutes = { param($v) (Test-SaNumber $v) -and $v -ge 0 -and $v -le 10080 }
+    $seconds = { param($v) (Test-SaNumber $v) -and $v -ge 1 -and $v -le 60 }
+    $session = & $optional 'SESSION_TIMEOUT_MINUTES' 30 $minutes 'a number of minutes from 0 to 10080 (a week)'
+    $dashboard = & $optional 'DASHBOARD_REFRESH_SECONDS' 2 $seconds 'a number of seconds from 1 to 60'
+    $processes = & $optional 'PROCESSES_REFRESH_SECONDS' 3 $seconds 'a number of seconds from 1 to 60'
+    $terminals = & $optional 'MAX_TERMINALS' 8 { param($v) (Test-SaWholeNumber $v) -and $v -ge 1 -and $v -le 64 } 'a whole number from 1 to 64'
+    $logFile = & $optional 'LOG_FILE' '' $text 'text (a file path, or empty)'
     $allowEmpty = & $optional 'ALLOW_EMPTY_PASSWORD' $false { param($v) $v -is [bool] } 'True or False ($true or $false)'
     if ($password -eq '' -and -not $allowEmpty) {
         $why = 'PASSWORD is empty, so anyone on the allowed networks could log in.'
@@ -68,17 +76,28 @@ function Get-SaSettings {
 
     if ($fileRoot -eq '') { $fileRoot = [Environment]::GetFolderPath('UserProfile') }
     if ($stateDir -eq '') { $stateDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SimpleAdmin' }
+    if ($logFile -ne '') {
+        $logFile = [Environment]::ExpandEnvironmentVariables($logFile)
+        if (-not [IO.Path]::IsPathRooted($logFile)) {
+            $logFile = Join-Path (Get-Location -PSProvider FileSystem).ProviderPath $logFile
+        }
+    }
     @{
-        Password           = $password
-        Port               = [int]$port
-        Bind               = $bind
-        Https              = $https
-        FileRoot           = [Environment]::ExpandEnvironmentVariables($fileRoot)
-        IdleTimeoutSeconds = [double]$idle * 60
-        Networks           = $networks
-        Shell              = $shell
-        Features           = $features
-        StateDir           = [Environment]::ExpandEnvironmentVariables($stateDir)
+        Password                = $password
+        Port                    = [int]$port
+        Bind                    = $bind
+        Https                   = $https
+        FileRoot                = [Environment]::ExpandEnvironmentVariables($fileRoot)
+        IdleTimeoutSeconds      = [double]$idle * 60
+        Networks                = $networks
+        Shell                   = $shell
+        Features                = $features
+        StateDir                = [Environment]::ExpandEnvironmentVariables($stateDir)
+        SessionTimeoutSeconds   = [double]$session * 60
+        DashboardRefreshSeconds = [double]$dashboard
+        ProcessesRefreshSeconds = [double]$processes
+        MaxTerminals            = [int]$terminals
+        LogFile                 = $logFile
     }
 }
 
@@ -108,7 +127,7 @@ function Read-SaUtf8TextSettings {
         if ($null -eq $left -or $null -eq $right) { continue }
         $name = $left.VariablePath.UserPath.ToUpperInvariant()
         $value = $right.Expression -as [Management.Automation.Language.StringConstantExpressionAst]
-        if ($null -ne $value -and @('PASSWORD', 'BIND', 'FILE_ROOT', 'SHELL', 'STATE_DIR') -contains $name) {
+        if ($null -ne $value -and @('PASSWORD', 'BIND', 'FILE_ROOT', 'SHELL', 'STATE_DIR', 'LOG_FILE') -contains $name) {
             $found[$name] = $value.Value
         }
     }

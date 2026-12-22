@@ -11,6 +11,9 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Windows: Defender with real-time protection doesn't flag the script (checked with a downloaded, unblocked copy on Windows 11).
 - Windows: the page opens at once. The server no longer waits 10 seconds, and then closes the connection, on a second request that is about as long as the one before it on the same connection, or shorter.
 - Windows (security): SimpleAdmin no longer starts with an empty `PASSWORD`; it stops with a message naming `ALLOW_EMPTY_PASSWORD`, which brings back a start without one, with a warning.
+- Windows (security): `SESSION_TIMEOUT_MINUTES` works: a browser is logged out after that long without activity (30 minutes unless changed), and its live stats end with it. Before, a login lasted until SimpleAdmin stopped.
+- Windows: `DASHBOARD_REFRESH_SECONDS`, `PROCESSES_REFRESH_SECONDS` and `LOG_FILE` work, and `MAX_TERMINALS` is checked at start. The log file is readable only by the account that runs SimpleAdmin and is never written through a link.
+- Windows: the console (and `LOG_FILE`) says who logged in and out, and which addresses failed to, at most once a minute per address.
 - The repository keeps LF line endings (`.gitattributes`), so a Windows checkout builds the same `dist/` files.
 
 ## 0.8.0 (2026-12-22)

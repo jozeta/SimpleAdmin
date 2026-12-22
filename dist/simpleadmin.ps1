@@ -21418,6 +21418,163 @@ namespace SimpleAdmin
     }
 }
 
+// The console log, and the same lines in LOG_FILE with the date and time.
+namespace SimpleAdmin
+{
+    using System;
+    using System.ComponentModel;
+    using System.Globalization;
+    using System.Runtime.InteropServices;
+    using System.Security.Principal;
+    using System.Text;
+    using Microsoft.Win32.SafeHandles;
+
+    public static class Log
+    {
+        static readonly object Gate = new object();
+        static string file;
+
+        // Also write every console line to this file (LOG_FILE), or stop with null.
+        public static void SetFile(string path)
+        {
+            lock (Gate) { file = string.IsNullOrEmpty(path) ? null : path; }
+        }
+
+        // One console line, and the same line with the date and time in LOG_FILE if set; safe from
+        // any thread. A log file that can't be written is reported once and then left alone.
+        public static void Say(string line)
+        {
+            lock (Gate)
+            {
+                Print(line);
+                if (file == null) return;
+                try
+                {
+                    string time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                    PrivateFile.Append(file, Encoding.UTF8.GetBytes(time + " " + line + "\r\n"));
+                }
+                catch (Exception e)
+                {
+                    Print("LOG_FILE " + file + " can't be written (" + e.Message.Trim().TrimEnd('.') + "): writing to it stopped.");
+                    file = null;
+                }
+            }
+        }
+
+        static void Print(string line)
+        {
+            Console.Out.WriteLine(line);
+            Console.Out.Flush();
+        }
+
+        // Request data made safe for one console line (no control characters).
+        public static string Printable(string text, int limit)
+        {
+            if (text == null) return "";
+            if (text.Length > limit) text = text.Substring(0, limit);
+            StringBuilder sb = new StringBuilder(text.Length);
+            foreach (char c in text) sb.Append(char.IsControl(c) ? '?' : c);
+            return sb.ToString();
+        }
+    }
+
+    // Appends to a regular file of this account that only this account can read. Never through a
+    // link (one planted in a shared folder can't send an administrator's log into a system file):
+    // the open file itself is checked, so nothing can be swapped in between.
+    static class PrivateFile
+    {
+        const uint AppendData = 0x4, ReadAttributes = 0x80, ReadControl = 0x20000, WriteDac = 0x40000, Synchronize = 0x100000;
+        const uint ShareReadWrite = 0x3, OpenAlways = 4;
+        // Open a link itself, not its target; a pipe's owner can't act as this account.
+        const uint OpenReparsePoint = 0x200000, AnonymousPipes = 0x100000;
+        const uint TypeDisk = 1, AttributeDirectory = 0x10, AttributeReparsePoint = 0x400;
+        const int FileObject = 1;
+        const uint OwnerInfo = 0x1, DaclInfo = 0x4, ProtectedDacl = 0x80000000;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct SecurityAttributes { public int Length; public IntPtr Descriptor; public int Inherit; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct FileInfo
+        {
+            public uint Attributes, CreatedLow, CreatedHigh, AccessedLow, AccessedHigh, WrittenLow, WrittenHigh;
+            public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern SafeFileHandle CreateFileW(string name, uint access, uint share, ref SecurityAttributes security, uint creation, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern uint GetFileType(SafeFileHandle handle);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInfo info);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool WriteFile(SafeFileHandle handle, byte[] data, int length, out int written, IntPtr overlapped);
+        [DllImport("kernel32.dll")]
+        static extern IntPtr LocalFree(IntPtr memory);
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string sddl, uint revision, out IntPtr descriptor, IntPtr size);
+        [DllImport("advapi32.dll", SetLastError = true)]
+        static extern bool GetSecurityDescriptorDacl(IntPtr descriptor, out bool present, out IntPtr dacl, out bool defaulted);
+        [DllImport("advapi32.dll")]
+        static extern int GetSecurityInfo(SafeFileHandle handle, int type, uint what, out IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl, out IntPtr descriptor);
+        [DllImport("advapi32.dll")]
+        static extern int SetSecurityInfo(SafeFileHandle handle, int type, uint what, IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl);
+
+        static void Check(bool ok) { if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error()); }
+        static void Check(int error) { if (error != 0) throw new Win32Exception(error); }
+
+        public static void Append(string path, byte[] data)
+        {
+            SecurityIdentifier user, owner;
+            using (WindowsIdentity me = WindowsIdentity.GetCurrent())
+            {
+                user = me.User;
+                owner = me.Owner;  // an administrator's new files belong to the Administrators group
+            }
+            IntPtr mine = IntPtr.Zero;
+            // This account alone, nothing inherited from the folder.
+            Check(ConvertStringSecurityDescriptorToSecurityDescriptorW("D:P(A;;FA;;;" + user.Value + ")", 1, out mine, IntPtr.Zero));
+            try
+            {
+                SecurityAttributes security = new SecurityAttributes();
+                security.Length = Marshal.SizeOf(typeof(SecurityAttributes));
+                security.Descriptor = mine;  // a new file is private from the start
+                using (SafeFileHandle handle = CreateFileW(path, AppendData | ReadAttributes | ReadControl | WriteDac | Synchronize,
+                    ShareReadWrite, ref security, OpenAlways, OpenReparsePoint | AnonymousPipes, IntPtr.Zero))
+                {
+                    Check(!handle.IsInvalid);
+                    FileInfo info = new FileInfo();
+                    bool regular = GetFileType(handle) == TypeDisk;
+                    if (regular) Check(GetFileInformationByHandle(handle, out info));
+                    // One link only: a planted hard link would name another file.
+                    if (!regular || (info.Attributes & (AttributeDirectory | AttributeReparsePoint)) != 0 || info.Links != 1
+                        || !OwnedBy(handle, user, owner))
+                        throw new InvalidOperationException("not a regular file of this account with one name");
+                    bool present, defaulted;
+                    IntPtr dacl;
+                    Check(GetSecurityDescriptorDacl(mine, out present, out dacl, out defaulted));
+                    Check(SetSecurityInfo(handle, FileObject, DaclInfo | ProtectedDacl, IntPtr.Zero, IntPtr.Zero, dacl, IntPtr.Zero));
+                    int written;
+                    Check(WriteFile(handle, data, data.Length, out written, IntPtr.Zero));
+                }
+            }
+            finally { LocalFree(mine); }
+        }
+
+        static bool OwnedBy(SafeFileHandle handle, SecurityIdentifier user, SecurityIdentifier owner)
+        {
+            IntPtr sid, descriptor;
+            Check(GetSecurityInfo(handle, FileObject, OwnerInfo, out sid, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out descriptor));
+            try
+            {
+                SecurityIdentifier found = new SecurityIdentifier(sid);
+                return found.Equals(user) || found.Equals(owner);
+            }
+            finally { LocalFree(descriptor); }
+        }
+    }
+}
+
 // Password check, login back-off, sessions, the refusal log and the idle timer.
 // Clocks are Func<double> in seconds (monotonic by default) so the tests can drive them.
 namespace SimpleAdmin
@@ -21548,82 +21705,175 @@ namespace SimpleAdmin
         }
     }
 
-    // In-memory session tokens (256 random bits, URL-safe base64).
+    // In-memory session tokens (256 random bits, URL-safe base64) with the time of their last
+    // activity. One left without activity for the timeout ends (SESSION_TIMEOUT_MINUTES; 0 = never).
     public sealed class Sessions
     {
+        readonly double timeout;
+        readonly Func<double> now;
         readonly object gate = new object();
-        readonly Dictionary<string, bool> tokens = new Dictionary<string, bool>(StringComparer.Ordinal);
+        readonly Dictionary<string, double> lastActive = new Dictionary<string, double>(StringComparer.Ordinal);
         readonly RandomNumberGenerator random = RandomNumberGenerator.Create();
+
+        public Sessions() : this(0, null) { }
+        public Sessions(double timeoutSeconds) : this(timeoutSeconds, null) { }
+        public Sessions(double timeoutSeconds, Func<double> now)
+        {
+            timeout = timeoutSeconds;
+            this.now = now ?? Clock.Default;
+        }
 
         public string Create()
         {
             byte[] b = new byte[32];
-            lock (gate) { random.GetBytes(b); }
-            string token = Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-            lock (gate) { tokens[token] = true; }
-            return token;
+            lock (gate)
+            {
+                random.GetBytes(b);
+                string token = Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+                lastActive[token] = now();
+                return token;
+            }
         }
 
-        public bool Valid(string token)
+        // Whether the session is live; an expired one is dropped. Hold the lock.
+        bool Live(string token)
         {
-            if (token == null) return false;
-            lock (gate) { return tokens.ContainsKey(token); }
+            double last;
+            if (token == null || !lastActive.TryGetValue(token, out last)) return false;
+            if (timeout <= 0 || now() - last <= timeout) return true;
+            lastActive.Remove(token);
+            return false;
         }
+
+        // Looking a session up is not activity.
+        public bool Valid(string token) { lock (gate) { return Live(token); } }
+
+        // Seconds this session has left without activity; null when sessions don't time out.
+        public double? Remaining(string token)
+        {
+            if (timeout <= 0) return null;
+            lock (gate)
+            {
+                double last;
+                if (token == null || !lastActive.TryGetValue(token, out last)) return 0;
+                return Math.Max(0, timeout - (now() - last));
+            }
+        }
+
+        // Activity on this session; an ended one stays ended.
+        public void Touch(string token) { lock (gate) { if (Live(token)) lastActive[token] = now(); } }
 
         public void Drop(string token)
         {
             if (token == null) return;
-            lock (gate) { tokens.Remove(token); }
+            lock (gate) { lastActive.Remove(token); }
         }
 
-        public void Clear() { lock (gate) { tokens.Clear(); } }
+        public void Clear() { lock (gate) { lastActive.Clear(); } }
     }
 
-    // At most one "Refused connection" line per address per Window seconds; the next line for that
-    // address says how many refusals were not printed.
+    // At most one line of each wording per address per Window seconds: refused connections, failed
+    // and refused logins. Those come from people who aren't logged in, so a burst of them must not
+    // flood the console or LOG_FILE. The next line for that address says how many were not printed.
+    // Each wording has its own table, so refused connections can't crowd out failed logins. An IPv6
+    // network (/64) gets PerNet addresses of its own; past that, one machine may be taking address
+    // after address, and the network is counted as one. A full table holds new addresses back to
+    // one line a minute, which says so, rather than forgetting an address it is counting.
     public sealed class RefusalLog
     {
+        public const string RefusedText = "Refused connection from {0} (not in ALLOWED_NETWORKS)";
         const double Window = 60;
-        const int MaxIps = 1024;
+        const int MaxIps = 1024, PerNet = 4;
+
         sealed class Seen { public double Printed; public int Since; }
+
+        sealed class Table
+        {
+            public readonly Dictionary<string, Seen> Ips = new Dictionary<string, Seen>();
+            public readonly Dictionary<string, Dictionary<string, double>> Nets = new Dictionary<string, Dictionary<string, double>>();
+            // The last line that said the table is full, and how many it has held back since.
+            public double FullAt = double.NegativeInfinity;
+            public int Held;
+            // Clearing out old entries walks a whole table: each at most once a Window, as it runs
+            // in the accept loop for every refused connection.
+            public double IpsPruned = double.NegativeInfinity, NetsPruned = double.NegativeInfinity;
+        }
 
         readonly Func<double> now;
         readonly object gate = new object();
-        readonly Dictionary<string, Seen> seen = new Dictionary<string, Seen>();
+        readonly Dictionary<string, Table> tables = new Dictionary<string, Table>();
 
         public RefusalLog() : this(null) { }
         public RefusalLog(Func<double> now) { this.now = now ?? Clock.Default; }
 
-        public string Note(string ip)
+        static bool MayPrune(ref double last, double t)
         {
-            int more;
+            if (t - last < Window) return false;
+            last = t;
+            return true;
+        }
+
+        static void Drop<T>(Dictionary<string, T> from, Predicate<T> stale)
+        {
+            List<string> keys = new List<string>();
+            foreach (KeyValuePair<string, T> kv in from) if (stale(kv.Value)) keys.Add(kv.Key);
+            foreach (string key in keys) from.Remove(key);
+        }
+
+        public string Note(string ip) { return Note(ip, RefusedText); }
+
+        // The line to print for this address (text with {0} for it), or null to stay quiet.
+        public string Note(string ip, string text)
+        {
             lock (gate)
             {
                 double t = now();
+                Table table;
+                if (!tables.TryGetValue(text, out table)) tables[text] = table = new Table();
+                string key = Key(table, ip, t);
                 Seen entry;
-                seen.TryGetValue(ip, out entry);
+                table.Ips.TryGetValue(key, out entry);
                 if (entry != null && t - entry.Printed < Window) { entry.Since++; return null; }
-                more = entry != null ? entry.Since : 0;
-                if (entry == null && seen.Count >= MaxIps)
+                if (entry == null && table.Ips.Count >= MaxIps && MayPrune(ref table.IpsPruned, t))
                 {
-                    List<string> drop = new List<string>();
-                    foreach (KeyValuePair<string, Seen> kv in seen) if (t - kv.Value.Printed >= Window) drop.Add(kv.Key);
-                    foreach (string k in drop) seen.Remove(k);
-                    while (seen.Count >= MaxIps)
-                    {
-                        string oldest = null;
-                        double oldestTime = double.MaxValue;
-                        foreach (KeyValuePair<string, Seen> kv in seen)
-                            if (kv.Value.Printed < oldestTime) { oldest = kv.Key; oldestTime = kv.Value.Printed; }
-                        seen.Remove(oldest);
-                    }
+                    Drop(table.Ips, s => t - s.Printed >= Window);
+                    Drop(table.Nets, m => m.Count == 0);
                 }
+                string line = text.Replace("{0}", key);
+                if (entry == null && table.Ips.Count >= MaxIps)
+                {
+                    if (t - table.FullAt < Window) { table.Held++; return null; }
+                    string held = table.Held > 0 ? "; " + table.Held + " not shown" : "";
+                    table.FullAt = t;
+                    table.Held = 0;
+                    return line + " (too many addresses at once: lines from new ones are held back to one a minute" + held + ")";
+                }
+                int more = entry != null ? entry.Since : 0;
                 Seen fresh = new Seen();
                 fresh.Printed = t;
-                seen[ip] = fresh;
+                table.Ips[key] = fresh;
+                return more > 0 ? line + " (" + more + " more)" : line;
             }
-            string line = "Refused connection from " + ip + " (not in ALLOWED_NETWORKS)";
-            return more > 0 ? line + " (" + more + " more)" : line;
+        }
+
+        // What an address is counted and shown as: itself, or its IPv6 /64.
+        static string Key(Table table, string ip, double t)
+        {
+            string net = Net.LimiterKey(ip);
+            if (!net.EndsWith("/64", StringComparison.Ordinal)) return ip;
+            Dictionary<string, double> members;
+            if (!table.Nets.TryGetValue(net, out members))
+            {
+                if (table.Nets.Count >= MaxIps && MayPrune(ref table.NetsPruned, t))
+                    Drop(table.Nets, m => { foreach (double seen in m.Values) if (t - seen < Window) return false; return true; });
+                if (table.Nets.Count >= MaxIps) return net;  // no room to tell its devices apart
+                table.Nets[net] = members = new Dictionary<string, double>();
+            }
+            Drop(members, seen => t - seen >= Window);
+            string address = Net.Normalize(ip).ToString();
+            if (!members.ContainsKey(address) && members.Count >= PerNet) return net;
+            members[address] = t;
+            return address;
         }
     }
 
@@ -21787,31 +22037,6 @@ namespace SimpleAdmin
         string Invoke(string name, string jsonArgs);
     }
 
-    public static class Log
-    {
-        static readonly object Gate = new object();
-
-        // One console line; safe from any thread.
-        public static void Say(string line)
-        {
-            lock (Gate)
-            {
-                Console.Out.WriteLine(line);
-                Console.Out.Flush();
-            }
-        }
-
-        // Request data made safe for one console line (no control characters).
-        public static string Printable(string text, int limit)
-        {
-            if (text == null) return "";
-            if (text.Length > limit) text = text.Substring(0, limit);
-            StringBuilder sb = new StringBuilder(text.Length);
-            foreach (char c in text) sb.Append(char.IsControl(c) ? '?' : c);
-            return sb.ToString();
-        }
-    }
-
     public sealed class Asset
     {
         public readonly string ContentType;
@@ -21836,6 +22061,9 @@ namespace SimpleAdmin
         public X509Certificate2 Certificate;  // null: plain HTTP (HTTPS = $false)
         public SslProtocols Protocols = DefaultProtocols();
         public double IdleTimeoutSeconds = 1800;
+        public double SessionTimeoutSeconds = 1800;
+        public double DashboardRefreshSeconds = 2;
+        public double ProcessesRefreshSeconds = 3;
         public Network[] Networks = new Network[0];
         public string Version = "";
         public string Hostname = "";
@@ -22066,7 +22294,6 @@ namespace SimpleAdmin
         const int HeaderDeadlineMs = 15000;
         const int BodyDeadlineMs = 15000;
         const int WsSendTimeoutMs = 2000;
-        const double WsPushSeconds = 2.0;
         const double WsPollSeconds = 0.25;
         const string CookieName = "sa_session";
         const string JsonType = "application/json; charset=utf-8";
@@ -22087,7 +22314,7 @@ namespace SimpleAdmin
         readonly LoginLimiter limiter = new LoginLimiter();
         readonly RefusalLog refusals = new RefusalLog();
         readonly GpuReader gpu;
-        public readonly Sessions Sessions = new Sessions();
+        public readonly Sessions Sessions;
         public readonly IdleTracker Idle;
 
         Socket listener;
@@ -22104,6 +22331,7 @@ namespace SimpleAdmin
             scheme = options.Certificate != null ? "https" : "http";
             allowedHosts = HostRules.AllowedHosts(options.HostNames, options.HostAddresses);
             Idle = new IdleTracker(options.IdleTimeoutSeconds);
+            Sessions = new Sessions(options.SessionTimeoutSeconds);
             gpu = new GpuReader(actions);
         }
 
@@ -22185,8 +22413,7 @@ namespace SimpleAdmin
             string ip = remote.ToString();
             if (!Net.IsAllowed(remote, o.Networks))
             {
-                string line = refusals.Note(ip);
-                if (line != null) Log.Say(line);
+                SayOnce(ip, RefusalLog.RefusedText);
                 socket.Close();
                 return;
             }
@@ -22576,14 +22803,16 @@ namespace SimpleAdmin
                 return;
             }
             Idle.Touch();  // only requests that pass every check count as activity
+            Sessions.Touch(token);
             switch (path)
             {
                 case "/api/logout":
                     Sessions.Drop(token);
+                    Log.Say("Logged out (from " + r.Ip + ")");
                     Respond(c, r, 204, null, null, Cookie("", true));
                     break;
                 case "/api/system": SendJson(c, r, 200, SystemBody(), null); break;
-                case "/api/stats": SendJson(c, r, 200, StatsBody(), null); break;
+                case "/api/stats": SendJson(c, r, 200, StatsBody(token), null); break;
                 case "/api/keepalive": Respond(c, r, 204, null, null, null); break;
                 case "/api/stop":
                     r.Close = true;
@@ -22614,6 +22843,7 @@ namespace SimpleAdmin
             if (wait > 0)
             {
                 int retry = Math.Max(1, (int)Math.Ceiling(wait));
+                SayOnce(r.Ip, "Login refused: too many attempts (from {0})");
                 SendJson(c, r, 429, Obj("error", "too_many_attempts", "retry_after", retry,
                     "message", "Too many attempts. Try again in " + retry + " seconds."),
                     new string[] { "Retry-After", retry.ToString(CultureInfo.InvariantCulture) });
@@ -22621,12 +22851,22 @@ namespace SimpleAdmin
             }
             if (!Security.PasswordsMatch(password, o.Password))
             {
+                SayOnce(r.Ip, "Login failed: wrong password (from {0})");
                 SendJsonError(c, r, 401, "wrong_password", "Wrong password.");
                 return;
             }
             limiter.Succeeded(r.Ip);
             Idle.Touch();
-            SendJson(c, r, 200, Obj("ok", true), Cookie(Sessions.Create(), false));
+            string token = Sessions.Create();
+            Log.Say("Logged in (from " + r.Ip + ")");
+            SendJson(c, r, 200, Obj("ok", true), Cookie(token, false));
+        }
+
+        // A line about someone not logged in, at most once a minute per address (RefusalLog).
+        void SayOnce(string ip, string text)
+        {
+            string line = refusals.Note(ip, text);
+            if (line != null) Log.Say(line);
         }
 
         static IDictionary<string, object> ActionResult(string json)
@@ -22651,21 +22891,32 @@ namespace SimpleAdmin
                 bool on;
                 features[name] = !o.Features.TryGetValue(name, out on) || on;
             }
-            double timeout = o.IdleTimeoutSeconds;
-            object timeoutValue = timeout == Math.Floor(timeout) ? (object)(long)timeout : timeout;
             return Obj("hostname", o.Hostname, "os", Get(info, "os"), "os_version", Get(info, "os_version"),
                 "uptime_s", Get(info, "uptime_s"), "ips", o.Ips, "elevated", Get(info, "elevated"),
-                "features", features, "version", o.Version, "idle_timeout_s", timeoutValue);
+                "features", features, "version", o.Version, "idle_timeout_s", Number(o.IdleTimeoutSeconds),
+                "session_timeout_s", Number(o.SessionTimeoutSeconds),
+                "refresh", Obj("dashboard_s", Number(o.DashboardRefreshSeconds), "processes_s", Number(o.ProcessesRefreshSeconds)),
+                "read_only", false);  // READ_ONLY is not a setting of the Windows server yet
         }
 
-        OrderedDictionary StatsBody()
+        // A whole number without its decimals in JSON.
+        static object Number(double value)
+        {
+            return value == Math.Floor(value) ? (object)(long)value : value;
+        }
+
+        static object Tenths(double? value)
+        {
+            return value.HasValue ? (object)Math.Round(value.Value, 1) : null;
+        }
+
+        OrderedDictionary StatsBody(string token)
         {
             double? gpuPct = gpu.Latest();  // before the sample: a cold reader may wait briefly
             IDictionary<string, object> s = ActionResult(actions.Invoke("stats", "{}"));
-            double? left = Idle.Remaining();
             return Obj("ts", Get(s, "ts"), "cpu_pct", Get(s, "cpu_pct"), "mem", Get(s, "mem"), "disks", Get(s, "disks"),
                 "gpu_pct", gpuPct.HasValue ? (object)gpuPct.Value : null,
-                "idle_remaining_s", left.HasValue ? (object)Math.Round(left.Value, 1) : null);
+                "idle_remaining_s", Tenths(Idle.Remaining()), "session_remaining_s", Tenths(Sessions.Remaining(token)));
         }
 
         // ---- WebSocket
@@ -22717,15 +22968,15 @@ namespace SimpleAdmin
             while (true)
             {
                 if (stopping) { WsClose(c, 1001); return; }
-                if (!Sessions.Valid(token)) { WsClose(c, 1008); return; }  // logged out: the socket must not outlive it
+                if (!Sessions.Valid(token)) { WsClose(c, 1008); return; }  // logged out or timed out: the socket must not outlive it
                 double now = Clock.Monotonic();
                 if (now >= nextPush)
                 {
                     byte[] payload;
-                    try { payload = Encoding.UTF8.GetBytes(Json.Write(StatsBody())); }
+                    try { payload = Encoding.UTF8.GetBytes(Json.Write(StatsBody(token))); }
                     catch (Exception) { WsClose(c, 1011); return; }
                     WsSend(c, payload, WebSocket.Text);
-                    nextPush = now + WsPushSeconds;
+                    nextPush = now + o.DashboardRefreshSeconds;
                 }
                 while (true)
                 {
@@ -23034,7 +23285,8 @@ function Import-SaCore {
 
 # Settings: validates the config block values (same rules and messages as the Python server).
 $SaFeatureNames = @('dashboard', 'files', 'editor', 'processes', 'terminal', 'services', 'logs', 'updates', 'power', 'users')
-$SaSettingNames = @('PASSWORD', 'ALLOW_EMPTY_PASSWORD', 'PORT', 'BIND', 'HTTPS', 'FILE_ROOT', 'IDLE_TIMEOUT_MINUTES', 'ALLOWED_NETWORKS', 'SHELL', 'FEATURES', 'STATE_DIR')
+$SaSettingNames = @('PASSWORD', 'ALLOW_EMPTY_PASSWORD', 'PORT', 'BIND', 'HTTPS', 'FILE_ROOT', 'IDLE_TIMEOUT_MINUTES', 'ALLOWED_NETWORKS', 'SHELL', 'FEATURES', 'STATE_DIR',
+    'SESSION_TIMEOUT_MINUTES', 'DASHBOARD_REFRESH_SECONDS', 'PROCESSES_REFRESH_SECONDS', 'MAX_TERMINALS', 'LOG_FILE')
 
 function Test-SaWholeNumber($Value) {
     return $Value -is [int] -or $Value -is [long] -or $Value -is [int16] -or $Value -is [byte]
@@ -23094,6 +23346,13 @@ function Get-SaSettings {
         $features[$name] = $value
     }
 
+    $minutes = { param($v) (Test-SaNumber $v) -and $v -ge 0 -and $v -le 10080 }
+    $seconds = { param($v) (Test-SaNumber $v) -and $v -ge 1 -and $v -le 60 }
+    $session = & $optional 'SESSION_TIMEOUT_MINUTES' 30 $minutes 'a number of minutes from 0 to 10080 (a week)'
+    $dashboard = & $optional 'DASHBOARD_REFRESH_SECONDS' 2 $seconds 'a number of seconds from 1 to 60'
+    $processes = & $optional 'PROCESSES_REFRESH_SECONDS' 3 $seconds 'a number of seconds from 1 to 60'
+    $terminals = & $optional 'MAX_TERMINALS' 8 { param($v) (Test-SaWholeNumber $v) -and $v -ge 1 -and $v -le 64 } 'a whole number from 1 to 64'
+    $logFile = & $optional 'LOG_FILE' '' $text 'text (a file path, or empty)'
     $allowEmpty = & $optional 'ALLOW_EMPTY_PASSWORD' $false { param($v) $v -is [bool] } 'True or False ($true or $false)'
     if ($password -eq '' -and -not $allowEmpty) {
         $why = 'PASSWORD is empty, so anyone on the allowed networks could log in.'
@@ -23102,17 +23361,28 @@ function Get-SaSettings {
 
     if ($fileRoot -eq '') { $fileRoot = [Environment]::GetFolderPath('UserProfile') }
     if ($stateDir -eq '') { $stateDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SimpleAdmin' }
+    if ($logFile -ne '') {
+        $logFile = [Environment]::ExpandEnvironmentVariables($logFile)
+        if (-not [IO.Path]::IsPathRooted($logFile)) {
+            $logFile = Join-Path (Get-Location -PSProvider FileSystem).ProviderPath $logFile
+        }
+    }
     @{
-        Password           = $password
-        Port               = [int]$port
-        Bind               = $bind
-        Https              = $https
-        FileRoot           = [Environment]::ExpandEnvironmentVariables($fileRoot)
-        IdleTimeoutSeconds = [double]$idle * 60
-        Networks           = $networks
-        Shell              = $shell
-        Features           = $features
-        StateDir           = [Environment]::ExpandEnvironmentVariables($stateDir)
+        Password                = $password
+        Port                    = [int]$port
+        Bind                    = $bind
+        Https                   = $https
+        FileRoot                = [Environment]::ExpandEnvironmentVariables($fileRoot)
+        IdleTimeoutSeconds      = [double]$idle * 60
+        Networks                = $networks
+        Shell                   = $shell
+        Features                = $features
+        StateDir                = [Environment]::ExpandEnvironmentVariables($stateDir)
+        SessionTimeoutSeconds   = [double]$session * 60
+        DashboardRefreshSeconds = [double]$dashboard
+        ProcessesRefreshSeconds = [double]$processes
+        MaxTerminals            = [int]$terminals
+        LogFile                 = $logFile
     }
 }
 
@@ -23142,7 +23412,7 @@ function Read-SaUtf8TextSettings {
         if ($null -eq $left -or $null -eq $right) { continue }
         $name = $left.VariablePath.UserPath.ToUpperInvariant()
         $value = $right.Expression -as [Management.Automation.Language.StringConstantExpressionAst]
-        if ($null -ne $value -and @('PASSWORD', 'BIND', 'FILE_ROOT', 'SHELL', 'STATE_DIR') -contains $name) {
+        if ($null -ne $value -and @('PASSWORD', 'BIND', 'FILE_ROOT', 'SHELL', 'STATE_DIR', 'LOG_FILE') -contains $name) {
             $found[$name] = $value.Value
         }
     }
@@ -23408,6 +23678,7 @@ function Invoke-SaMain {
         Write-SaLine ('Error: ' + $_.Exception.Message)
         return 1
     }
+    [SimpleAdmin.Log]::SetFile($settings.LogFile)
     if ($settings.Password -eq '') {
         Write-SaLine 'Warning: PASSWORD is empty. Anyone on the allowed networks can log in.'
     }
@@ -23431,6 +23702,9 @@ function Invoke-SaMain {
     $options.Bind = $settings.Bind
     $options.Certificate = $cert
     $options.IdleTimeoutSeconds = $settings.IdleTimeoutSeconds
+    $options.SessionTimeoutSeconds = $settings.SessionTimeoutSeconds
+    $options.DashboardRefreshSeconds = $settings.DashboardRefreshSeconds
+    $options.ProcessesRefreshSeconds = $settings.ProcessesRefreshSeconds
     $options.Networks = $settings.Networks
     $options.Version = $SaVersion
     $options.Hostname = $hostname

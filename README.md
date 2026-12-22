@@ -139,8 +139,7 @@ fingerprint. Stop it with Ctrl+C, with the Stop button in the UI, or let the idl
 All settings are at the top of the file, in a clearly marked block grouped into signing in,
 network, sections in the menu, refresh, files and terminal, and advanced. Edit them in any text
 editor and start SimpleAdmin again. A setting with a wrong value stops it at start with a message
-that names the setting. The Windows server reads the newer settings (session timeout, read-only
-mode, refresh, terminals, log file) once it is merged.
+that names the setting. The Windows server doesn't have `READ_ONLY` and `EXTRA_HOSTS` yet.
 
 | Setting | Default | What it does |
 |---|---|---|
