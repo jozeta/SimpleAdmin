@@ -18,6 +18,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Windows (security): the login back-off is the one of the macOS/Linux server since 0.8.0: a few devices failing to log in can no longer hold everyone else back (past 60 failures in 15 minutes, addresses with fewer than 2 failures of their own share one try every 20 s), no 15 minutes hold more than 217 failed attempts however many addresses are used, and someone who logged in within the hour can mistype once.
 - Windows: the dashboard's system card says whether other devices on the local network, and the internet, can reach SimpleAdmin, as on macOS and Linux.
 - Windows: sections that aren't built yet are left out of the menu, and Security, the Hardware card and the Sessions dialog say "Not available on Windows yet." instead of showing an error.
+- Windows: at start it says when an active network is set to Public, where other devices can't reach SimpleAdmin until it is set to Private in Windows Settings; the warning without administrator rights no longer promises more than the temporary firewall rule gives.
 - The repository keeps LF line endings (`.gitattributes`), so a Windows checkout builds the same `dist/` files.
 
 ## 0.8.0 (2026-12-22)

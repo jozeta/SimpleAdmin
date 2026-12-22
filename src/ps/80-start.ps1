@@ -95,10 +95,10 @@ function Invoke-SaMain {
                 try { $firewall = Add-SaFirewallRule -Port $settings.Port }
                 catch { Write-SaLine ('Warning: the temporary firewall rule could not be added (' + $_.Exception.Message + '). Other devices may be blocked.') }
             } else {
-                $why = 'Warning: SimpleAdmin is not running as administrator, so Windows Firewall may block other devices.'
-                $how = 'To let them in, start it as administrator: it then adds a temporary rule for port ' + $settings.Port + ' and removes it on stop.'
-                Write-SaLine ($why + ' ' + $how)
+                Write-SaLine (Get-SaNotElevatedWarning -Port $settings.Port)
             }
+            $public = Get-SaPublicNetworkWarning
+            if ($public) { Write-SaLine $public }
         }
         foreach ($ip in [SimpleAdmin.Addresses]::ListenAddresses($settings.Bind, $ips)) {
             Write-SaLine ('Listening on ' + $server.Scheme + '://' + [SimpleAdmin.Addresses]::UrlHost($ip) + ':' + $settings.Port)

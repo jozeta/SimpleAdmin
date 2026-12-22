@@ -182,7 +182,8 @@ that names the setting. The Windows server doesn't have `READ_ONLY` and `EXTRA_H
   **Log out** for your own.
 - **Reach it through the Windows firewall** (once the Windows server is released): run it as
   administrator. It then adds a temporary
-  firewall rule for its port and removes it when it stops.
+  firewall rule for its port and removes it when it stops. The rule is for networks set to Private
+  only: SimpleAdmin says at start when one is set to Public (Windows Settings > Network & internet).
 - **Find something in the logs:** open **Logs**. It shows critical, error and warning entries of
   the last 15 minutes, newest first. Type in the search box (Text finds the words anywhere, Word
   only whole words, Regex a regular expression; **Match case** for exact case), pick levels, a time

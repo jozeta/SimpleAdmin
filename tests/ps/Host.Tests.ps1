@@ -214,6 +214,38 @@ Describe 'Stats' {
     }
 }
 
+Describe 'Public networks' {
+    It 'names every active network that is Public, in one line' {
+        Mock Get-NetConnectionProfile {
+            [pscustomobject]@{ Name = 'Home 3'; NetworkCategory = 'Public' }
+            [pscustomobject]@{ Name = 'Tailscale'; NetworkCategory = 'Private' }
+            [pscustomobject]@{ Name = "Caf$([char]0xE9)`r`n$([char]27)[2J"; NetworkCategory = 'Public' }
+            [pscustomobject]@{ Name = 'Work'; NetworkCategory = 'DomainAuthenticated' }
+        }
+        $line = Get-SaPublicNetworkWarning
+        $line | Should -HaveCount 1
+        $line | Should -BeExactly ("Warning: Windows has these networks set to Public: Home 3, Caf$([char]0xE9)???[2J. " +
+            'Other devices on them can''t reach SimpleAdmin until they are set to Private in Windows Settings (Network & internet).')
+    }
+    It 'says it for one network' {
+        Mock Get-NetConnectionProfile { [pscustomobject]@{ Name = 'Home 3'; NetworkCategory = 'Public' } }
+        Get-SaPublicNetworkWarning | Should -BeExactly ('Warning: Windows has the network Home 3 set to Public. ' +
+            'Other devices on it can''t reach SimpleAdmin until it is set to Private in Windows Settings (Network & internet).')
+    }
+    It 'says nothing without a Public network, or when Windows can''t tell' {
+        Mock Get-NetConnectionProfile { [pscustomobject]@{ Name = 'Home'; NetworkCategory = 'Private' } }
+        Get-SaPublicNetworkWarning | Should -BeNullOrEmpty
+        Mock Get-NetConnectionProfile { throw 'no such class' }
+        Get-SaPublicNetworkWarning | Should -BeNullOrEmpty
+    }
+    It 'the warning without administrator rights promises only networks set to Private' {
+        $line = Get-SaNotElevatedWarning -Port 8443
+        $line | Should -BeLike 'Warning: SimpleAdmin is not running as administrator*'
+        $line | Should -BeLike '*temporary firewall rule for port 8443*networks set to Private only*'
+        $line | Should -Not -BeLike '*let them in*'
+    }
+}
+
 Describe 'Firewall' {
     BeforeDiscovery {
         $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
