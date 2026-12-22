@@ -7,11 +7,15 @@ local network, and stop it when you're done. It needs no installation, packages 
 - **macOS and Linux:** `simpleadmin.py` (Python 3.9 or newer, standard library only)
 - **Windows:** `simpleadmin.ps1` (the built-in Windows PowerShell 5.1)
 
-**Version:** 0.7.2 · **Status:** early development. Every section works on the macOS/Linux
+**Version:** 0.7.3 · **Status:** early development. Every section works on the macOS/Linux
 server; the Windows server is next. Sections not built for Windows yet are described as they
 will be in version 1.0. The [milestones](#roadmap) show what exists so far.
 
 ## What's new
+
+### 0.7.3
+
+- Fixed: below 1024 px (a tablet in portrait), Processes lists programs as cards, so names and the tree stay readable (the table's Name column was too narrow there).
 
 ### 0.7.2
 

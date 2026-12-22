@@ -651,7 +651,8 @@ body { min-height: 100dvh; }
 .sa-proc-cmd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sa-proc-cmd-full { margin: 0; font-family: var(--lg-mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow: auto; }
 .sa-proc-end { padding-inline: 10px; }
-@media (max-width: 767.98px) {
+/* Cards below 1024 px: a tablet with the sidebar leaves the table's Name column too narrow. */
+@media (max-width: 1023.98px) {
   .sa-procs, .sa-procs tbody { display: block; }
   .sa-procs thead { display: none; }
   .sa-procs tbody tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: 2px var(--lg-space-s); padding: var(--lg-space-s) var(--lg-space-m); align-items: center; }
@@ -850,6 +851,10 @@ body { min-height: 100dvh; }
 .sa-procs .sa-proc-nested { padding-left: calc(12px + min(var(--sa-depth, 0), 4) * var(--sa-indent, 6px)); }
 @container sa-proc (min-width: 900px) { .sa-procs .sa-proc-nested { --sa-indent: 14px; } }
 .sa-procs .sa-proc-nested .sa-proc-name::before { content: "└ "; color: var(--lg-muted); font-weight: 400; }
+/* cards have no cell padding to add the indent to */
+@media (max-width: 1023.98px) {
+  .sa-procs .sa-proc-nested { padding-left: calc(min(var(--sa-depth, 0), 4) * var(--sa-indent, 6px)); }
+}
 .sa-port-note { margin: 0; }
 .sa-ports { table-layout: fixed; }
 .sa-ports td { vertical-align: middle; height: auto; padding: 4px 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }

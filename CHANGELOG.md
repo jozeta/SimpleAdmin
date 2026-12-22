@@ -4,6 +4,10 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+## 0.7.3 (2026-12-22)
+
+- Fixed: below 1024 px (a tablet in portrait), Processes lists programs as cards, so names and the tree stay readable (the table's Name column was too narrow there).
+
 ## 0.7.2 (2026-12-22)
 
 - Fixed: SimpleAdmin could hang at start-up, before printing anything, where looking up the computer's own name never answers (no network, a name no DNS server knows). It now waits at most 2 seconds for it and starts without those addresses.
