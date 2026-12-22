@@ -46,7 +46,9 @@ def read_uid_min(text: str) -> int:
 
 
 def _passwd_rows(text: str):
-    for line in text.splitlines():
+    # Rows end at \n only: splitlines() also breaks at U+2028 and friends, which a user can put
+    # in their own GECOS field with chfn to split their row and hide the account.
+    for line in text.split("\n"):
         f = line.split(":")
         if len(f) < 7 or not f[0]:
             continue
@@ -73,7 +75,7 @@ def parse_passwd_gids(text: str) -> Dict[str, int]:
 
 def parse_getent_group(text: str, uid_min: int = 1000) -> List[Group]:
     groups = []
-    for line in text.splitlines():
+    for line in text.split("\n"):
         f = line.split(":")
         if len(f) < 4 or not f[0]:
             continue
@@ -88,7 +90,7 @@ def parse_getent_group(text: str, uid_min: int = 1000) -> List[Group]:
 
 
 def _shadow_rows(text: str):
-    for line in text.splitlines():
+    for line in text.split("\n"):
         f = line.split(":")
         if f[0]:
             yield f

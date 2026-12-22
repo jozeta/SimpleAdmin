@@ -21973,6 +21973,7 @@ ADMIN_GROUPS: Dict[str, Tuple[str, ...]] = {
 }
 _NAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 _FULL_NAME_MAX = 64
+_LINE_SEPARATORS = "\x85\u2028\u2029"  # Unicode line breaks: str.splitlines() splits at them
 _PASSWORD_MAX = 256
 _PASSWORD_MAX_BYTES = 512  # the terminal line buffer holds 1024; stay well inside it
 
@@ -22034,7 +22035,8 @@ def validate_name(s) -> str:
 def validate_full_name(s) -> str:
     if not isinstance(s, str) or len(s) > _FULL_NAME_MAX:
         raise AccountError(400, "bad_request", "The full name must be at most 64 characters.")
-    if ":" in s or "," in s or any(ord(c) < 32 or ord(c) == 127 for c in s):
+    if ":" in s or "," in s or any(ord(c) < 32 or ord(c) == 127 or c in _LINE_SEPARATORS
+                                   for c in s):
         raise AccountError(
             400, "bad_request", "The full name must not contain control characters, : or ,.")
     if s.startswith("-"):  # a system tool would read it as an option
@@ -22262,7 +22264,9 @@ def read_uid_min(text: str) -> int:
 
 
 def _passwd_rows(text: str):
-    for line in text.splitlines():
+    # Rows end at \n only: splitlines() also breaks at U+2028 and friends, which a user can put
+    # in their own GECOS field with chfn to split their row and hide the account.
+    for line in text.split("\n"):
         f = line.split(":")
         if len(f) < 7 or not f[0]:
             continue
@@ -22289,7 +22293,7 @@ def parse_passwd_gids(text: str) -> Dict[str, int]:
 
 def parse_getent_group(text: str, uid_min: int = 1000) -> List[Group]:
     groups = []
-    for line in text.splitlines():
+    for line in text.split("\n"):
         f = line.split(":")
         if len(f) < 4 or not f[0]:
             continue
@@ -22304,7 +22308,7 @@ def parse_getent_group(text: str, uid_min: int = 1000) -> List[Group]:
 
 
 def _shadow_rows(text: str):
-    for line in text.splitlines():
+    for line in text.split("\n"):
         f = line.split(":")
         if f[0]:
             yield f
@@ -22705,7 +22709,7 @@ def parse_dscl_names(text: str) -> Dict[str, str]:
     """Rows of `dscl . -list /Users RealName`; a value may sit on the next, indented line."""
     names: Dict[str, str] = {}
     last = None
-    for line in text.splitlines():
+    for line in text.split("\n"):  # \n only: a real name may hold U+2028 and the like
         if not line.strip():
             continue
         if line[0].isspace():
@@ -23505,7 +23509,7 @@ def _linux_checks(system):
 def parse_passwd_uid0(text):
     """Account names other than root with user ID 0 in /etc/passwd."""
     names = []
-    for line in (text or "").splitlines():
+    for line in (text or "").split("\n"):  # \n only, as the C library reads it
         if line.lstrip().startswith(("#", "+", "-")):
             continue
         fields = line.split(":")
@@ -23522,7 +23526,7 @@ def parse_passwd_uid0(text):
 
 def parse_shadow_empty(text):
     """Accounts whose password field in /etc/shadow is empty: they sign in with none."""
-    return [f[0] for f in (line.split(":") for line in (text or "").splitlines())
+    return [f[0] for f in (line.split(":") for line in (text or "").split("\n"))
             if len(f) >= 2 and f[0] and not f[0].startswith(("#", "+", "-")) and f[1] == ""]
 
 

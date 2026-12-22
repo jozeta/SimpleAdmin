@@ -96,6 +96,10 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(rows["nobody"], -2)
         self.assertEqual(sa.parse_dscl_list("bad line x\n\n"), [])
 
+    def test_a_real_name_with_a_line_separator_stays_one_row(self):
+        names = sa.parse_dscl_names("alice    Al\u2028ice\nbob    Bob\n")
+        self.assertEqual(names, {"alice": "Al\u2028ice", "bob": "Bob"})
+
     def test_groups(self):
         g = sa.parse_dscl_groups(fixture("dscl_groups.txt"))
         self.assertEqual(g["admin"], ["root", "alice"])

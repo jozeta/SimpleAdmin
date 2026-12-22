@@ -4,6 +4,8 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+- Fixed (security): a local user could hide their account from Users, and make lock, delete and password reset on it fail, by putting a Unicode line separator (U+2028) in their full name with `chfn`. Account lists now end a row only at a line break, and SimpleAdmin refuses such characters in a full name.
+
 ## 0.7.3 (2026-12-22)
 
 - Fixed: below 1024 px (a tablet in portrait), Processes lists programs as cards, so names and the tree stay readable (the table's Name column was too narrow there).

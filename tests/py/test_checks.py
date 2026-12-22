@@ -88,6 +88,11 @@ class LinuxParserTests(unittest.TestCase):
                                               "c:x: 0:0::/:/bin/sh\nd:x:abc:0::/:/bin/sh\n"),
                          ["a", "b", "c"])
 
+    def test_passwd_and_shadow_rows_end_only_at_a_newline(self):
+        text = "ba\u2028ck:x:0:0:a\u2029b:/:/bin/sh\n"
+        self.assertEqual(sa.parse_passwd_uid0(text), ["ba\u2028ck"])
+        self.assertEqual(sa.parse_shadow_empty("gu\x85est::19000:0:99999:7:::\n"), ["gu\x85est"])
+
     def test_empty_passwords(self):
         text = ("root:$6$abc:19000:0:99999:7:::\nguest::19000:0:99999:7:::\n"
                 "daemon:*:19000:0:99999:7:::\nlocked:!:19000::::::\n")

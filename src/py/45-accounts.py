@@ -12,6 +12,7 @@ ADMIN_GROUPS: Dict[str, Tuple[str, ...]] = {
 }
 _NAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 _FULL_NAME_MAX = 64
+_LINE_SEPARATORS = "\x85\u2028\u2029"  # Unicode line breaks: str.splitlines() splits at them
 _PASSWORD_MAX = 256
 _PASSWORD_MAX_BYTES = 512  # the terminal line buffer holds 1024; stay well inside it
 
@@ -73,7 +74,8 @@ def validate_name(s) -> str:
 def validate_full_name(s) -> str:
     if not isinstance(s, str) or len(s) > _FULL_NAME_MAX:
         raise AccountError(400, "bad_request", "The full name must be at most 64 characters.")
-    if ":" in s or "," in s or any(ord(c) < 32 or ord(c) == 127 for c in s):
+    if ":" in s or "," in s or any(ord(c) < 32 or ord(c) == 127 or c in _LINE_SEPARATORS
+                                   for c in s):
         raise AccountError(
             400, "bad_request", "The full name must not contain control characters, : or ,.")
     if s.startswith("-"):  # a system tool would read it as an option

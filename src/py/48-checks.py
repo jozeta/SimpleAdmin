@@ -609,7 +609,7 @@ def _linux_checks(system):
 def parse_passwd_uid0(text):
     """Account names other than root with user ID 0 in /etc/passwd."""
     names = []
-    for line in (text or "").splitlines():
+    for line in (text or "").split("\n"):  # \n only, as the C library reads it
         if line.lstrip().startswith(("#", "+", "-")):
             continue
         fields = line.split(":")
@@ -626,7 +626,7 @@ def parse_passwd_uid0(text):
 
 def parse_shadow_empty(text):
     """Accounts whose password field in /etc/shadow is empty: they sign in with none."""
-    return [f[0] for f in (line.split(":") for line in (text or "").splitlines())
+    return [f[0] for f in (line.split(":") for line in (text or "").split("\n"))
             if len(f) >= 2 and f[0] and not f[0].startswith(("#", "+", "-")) and f[1] == ""]
 
 
