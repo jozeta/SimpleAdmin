@@ -26237,7 +26237,7 @@ namespace SimpleAdmin
         static ApiException Outside() { return new ApiException(403, "outside_root", "That is outside the folder SimpleAdmin may use (FILE_ROOT)."); }
         static ApiException NotAFolder() { return new ApiException(400, "not_a_folder", "That is a file, not a folder."); }
         static ApiException NotAFile(string message) { return new ApiException(400, "not_a_file", message); }
-        static ApiException IntoItself() { return new ApiException(400, "into_itself", "A folder can't go into itself or a folder inside it."); }
+        static ApiException IntoItself() { return new ApiException(400, "into_itself", "A folder can't go inside itself."); }
         static ApiException NoSpace() { return new ApiException(507, "no_space", "There isn't enough free space."); }
         static ApiException ThroughLink()
         {

@@ -6,7 +6,8 @@ import path from "node:path";
 import { test, expect, login } from "./fixtures.js";
 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "sa-files-"));
-const HOSTILE = "<img src=x onerror=alert(1)>.txt";
+// Windows allows no < or > in a name
+const HOSTILE = process.platform === "win32" ? "&lt;img src=x onerror=alert(1)&gt;.txt" : "<img src=x onerror=alert(1)>.txt";
 
 test.use({ serverSettings: { FILE_ROOT: ROOT } });
 

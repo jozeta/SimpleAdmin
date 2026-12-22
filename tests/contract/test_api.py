@@ -724,7 +724,8 @@ class FilesTests(ContractCase):
     @unittest.skipUnless(KIND == "ps", "Windows' own rules for names")
     def test_windows_names(self):
         client = self.client()
-        for name in ("a:b", "a.txt:stream", "a\\b", "NUL", "com1.txt", "dot.", "space ", "a?", "a<b"):
+        for name in ("a:b", "a.txt:stream", "a\\b", "NUL", "com1.txt", "dot.", "space ", "a?",
+                     "a<b"):
             resp = client.post("/api/files/new", {"path": "", "name": name})
             self.assertEqual((resp.status, resp.json()["error"]), (400, "bad_name"), name)
         for path in ("docs\\a.txt", "docs/a.txt:stream", "docs/a.txt::$DATA", "C:"):
@@ -1480,7 +1481,8 @@ class TerminalTests(ContractCase):
         # too, and dash (Ubuntu's sh) doesn't replace itself with pgrep
         if KIND == "ps":
             script = ("Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "
-                      "$_.CommandLine -like '*%s*' } | ForEach-Object { $_.ProcessId }" % pattern)
+                      "$_.CommandLine -like '*" + pattern + "*' } | "
+                      "ForEach-Object { $_.ProcessId }")
             return subprocess.run(["powershell", "-NoProfile", "-Command", script],
                                   capture_output=True, text=True).stdout.split()
         return subprocess.run(["pgrep", "-f", pattern], capture_output=True,
@@ -1540,7 +1542,7 @@ class TerminalCommandsTests(ContractCase):
         state = running.tmp / "state" / "terminal-commands.json"
         if KIND == "ps":  # this account alone, nothing inherited
             acl = subprocess.run(["powershell", "-NoProfile", "-Command",
-                                  "[IO.File]::GetAccessControl('%s').Sddl" % state],
+                                  f"[IO.File]::GetAccessControl('{state}').Sddl"],
                                  capture_output=True, text=True).stdout
             self.assertRegex(acl, r"D:PA?I?\(A;;FA;;;[^)]*\)\s*$")
         else:

@@ -300,8 +300,32 @@ class WebSocket:
     def send_binary(self, data: bytes):
         self._send_frame(0x2, data)
 
+    def _frame(self):
+        """The next frame as (opcode, payload). Taken from the buffer only once all of it is
+        there: a timeout halfway must not lose its first bytes."""
+        def need(n):
+            while len(self._buf) < n:
+                chunk = self.sock.recv(65536)
+                if not chunk:
+                    raise ConnectionError("websocket closed by peer")
+                self._buf += chunk
+
+        need(2)
+        start, length = 2, self._buf[1] & 0x7F
+        if length == 126:
+            need(4)
+            start, length = 4, struct.unpack(">H", self._buf[2:4])[0]
+        elif length == 127:
+            need(10)
+            start, length = 10, struct.unpack(">Q", self._buf[2:10])[0]
+        need(start + length)
+        opcode, payload = self._buf[0] & 0x0F, self._buf[start:start + length]
+        self._buf = self._buf[start + length:]
+        return opcode, payload
+
     def recv_message(self, timeout=5.0):
-        """Next data message as ("text", str) or ("binary", bytes); errors as recv_text."""
+        """Next data message as ("text", str) or ("binary", bytes); raises TimeoutError if none
+        arrives, ConnectionError on close."""
         deadline = time.monotonic() + timeout
         while True:
             remaining = deadline - time.monotonic()
@@ -309,16 +333,9 @@ class WebSocket:
                 raise TimeoutError(f"no websocket message within {timeout:.1f} s")
             self.sock.settimeout(remaining)
             try:
-                b1, b2 = self._read(2)
-                length = b2 & 0x7F
-                if length == 126:
-                    length = struct.unpack(">H", self._read(2))[0]
-                elif length == 127:
-                    length = struct.unpack(">Q", self._read(8))[0]
-                payload = self._read(length)
+                opcode, payload = self._frame()
             except socket.timeout:
                 raise TimeoutError(f"no websocket message within {timeout:.1f} s") from None
-            opcode = b1 & 0x0F
             if opcode == 0x1:
                 return "text", payload.decode("utf-8")
             if opcode == 0x2:
@@ -332,33 +349,12 @@ class WebSocket:
                 self._send_frame(0xA, payload)
 
     def recv_text(self, timeout=5.0):
-        """Next text message; raises TimeoutError if none arrives, ConnectionError on close."""
+        """Next text message; other messages are skipped. Errors as recv_message."""
         deadline = time.monotonic() + timeout
         while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError(f"no websocket message within {timeout:.1f} s")
-            self.sock.settimeout(remaining)
-            try:
-                b1, b2 = self._read(2)
-                length = b2 & 0x7F
-                if length == 126:
-                    length = struct.unpack(">H", self._read(2))[0]
-                elif length == 127:
-                    length = struct.unpack(">Q", self._read(8))[0]
-                payload = self._read(length)
-            except socket.timeout:
-                raise TimeoutError(f"no websocket message within {timeout:.1f} s") from None
-            opcode = b1 & 0x0F
-            if opcode == 0x1:
-                return payload.decode("utf-8")
-            if opcode == 0x8:
-                self.closed = True
-                if len(payload) >= 2:
-                    self.close_code = struct.unpack(">H", payload[:2])[0]
-                raise ConnectionError("websocket closed by server")
-            if opcode == 0x9:
-                self._send_frame(0xA, payload)
+            kind, message = self.recv_message(max(0.0, deadline - time.monotonic()))
+            if kind == "text":
+                return message
 
     def close(self):
         if not self.closed:
