@@ -513,16 +513,40 @@ See `docs/superpowers/specs/2026-12-21-remote-screen-idea.md`.
     <td width="50%"><img src="docs/screenshots/login-light-375.png" alt="Login screen on a phone, light theme"><br>Login on a phone (light theme)</td>
   </tr>
   <tr>
+    <td width="50%"><img src="docs/screenshots/hardware-dark-1280.png" alt="Hardware card with the CPU, memory, machine and two disks with their health, beside the Temperatures card with every reading, dark theme"><br>Hardware and temperatures on the dashboard (dark theme)</td>
+    <td width="50%"><img src="docs/screenshots/sessions-dark-1280.png" alt="Sessions dialog listing this browser and a phone, with Sign out, dark theme"><br>Every signed-in browser, and signing one out (dark theme)</td>
+  </tr>
+  <tr>
     <td width="50%"><img src="docs/screenshots/files-dark-1280.png" alt="Files section listing folders and files with icons, dark theme"><br>Files, with icons by file type (dark theme)</td>
     <td width="50%"><img src="docs/screenshots/editor-light-1280.png" alt="Text editor with a coloured YAML file and line numbers, light theme"><br>The editor, with colours and line numbers (light theme)</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/files-search-dark-1280.png" alt="Files search for backup, with matching names and two lines found inside files, dark theme"><br>Files: search names and contents (dark theme)</td>
+    <td width="50%"><img src="docs/screenshots/files-perms-light-1280.png" alt="Properties of a file with the permissions editor: read, write and execute boxes and the octal value, light theme"><br>Properties with the permissions editor (light theme)</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/files-select-dark-1280.png" alt="Three files ticked, with a bar to copy, move or delete them all, dark theme"><br>Files: tick several and act on all of them (dark theme)</td>
+    <td width="50%"><img src="docs/screenshots/read-only-light-1280.png" alt="Files in read-only mode: a banner says so and the change buttons are locked, light theme"><br>Read-only mode: look, but change nothing (light theme)</td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/processes-light-1280.png" alt="Processes sorted by CPU, with End buttons, light theme"><br>Processes, sorted by CPU (light theme)</td>
     <td width="50%"><img src="docs/screenshots/terminal-dark-1280.png" alt="Terminal running a shell, dark theme"><br>A real terminal in the browser (dark theme)</td>
   </tr>
   <tr>
+    <td width="50%"><img src="docs/screenshots/processes-tree-dark-1280.png" alt="Processes as a tree, each one under the process that started it, dark theme"><br>Processes as a tree (dark theme)</td>
+    <td width="50%"><img src="docs/screenshots/process-details-light-1280.png" alt="Process details: CPU and memory, command line, parent, working folder and open files, light theme"><br>A process's details and open files (light theme)</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/processes-ports-light-1280.png" alt="Ports in use, listening and connected, with the program and user behind each, light theme"><br>Processes: the ports in use (light theme)</td>
+    <td width="50%"><img src="docs/screenshots/terminal-commands-light-1280.png" alt="Terminal with the saved commands menu open, light theme"><br>Saved commands in the terminal (light theme)</td>
+  </tr>
+  <tr>
     <td width="50%"><img src="docs/screenshots/services-dark-1280.png" alt="Services with their state, one failed, and Start, Stop and Restart buttons, dark theme"><br>Services: start, stop and restart (dark theme)</td>
     <td width="50%"><img src="docs/screenshots/logs-light-1280.png" alt="Logs search with the overview chart, levels, top sources and matching entries, light theme"><br>Logs: search, overview and the entries (light theme)</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/services-scheduled-dark-1280.png" alt="Scheduled tasks: systemd timers and cron jobs with when they run next, their last result, and one that is off, dark theme"><br>Services: scheduled tasks (dark theme)</td>
+    <td width="50%"></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/security-light-1280.png" alt="Security checks, two needing attention and the rest OK, light theme"><br>Security checks (light theme)</td>

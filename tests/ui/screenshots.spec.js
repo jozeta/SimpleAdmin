@@ -21,17 +21,62 @@ const USERS = {
 
 test.skip(!process.env.SA_SHOTS, "set SA_SHOTS=1 to write the README screenshots");
 
+// A made-up machine: name, addresses, system, hardware, memory, disks and sensors, so no shot shows
+// the computer that took it. CPU and GPU load follow a made-up curve, so a busy test machine
+// doesn't show as a server at 100 %.
+const GB = 1e9;
+const HARDWARE = {
+  cpu: { model: "Intel(R) Core(TM) i7-13700", cores: 16, threads: 24 },
+  memory_total: 32 * GB,
+  machine: { vendor: "Dell Inc.", model: "OptiPlex 7010" },
+  disks: [
+    { name: "nvme0n1", model: "Samsung SSD 980 PRO 512GB", size: 512 * GB, type: "nvme", removable: false,
+      mounts: ["/", "/boot/efi"], smart: { health: "passed", temperature_c: 41, power_on_hours: 8760 }, smart_note: null },
+    { name: "sda", model: "WDC WD20EFZX-68AWUN0", size: 2000 * GB, type: "hdd", removable: false,
+      mounts: ["/srv/backups"], smart: { health: "passed", temperature_c: 34, power_on_hours: 21904 }, smart_note: null },
+  ],
+  read_at: Math.floor(Date.now() / 1000) - 30,
+};
+const SENSORS = {
+  temps: [
+    { label: "coretemp Package id 0", c: 52, high: 84, crit: 100 },
+    { label: "nvme Composite", c: 41.9, high: 82.8, crit: 84.8 },
+    { label: "drivetemp sda", c: 34, high: 60, crit: 70 },
+    { label: "acpitz", c: 27.8, high: null, crit: null },
+  ],
+  fans: [{ label: "dell_smm CPU fan", rpm: 1180 }],
+};
+async function fakeMachine(page, system = {}) {
+  await page.route("**/api/system", async (route) => {
+    const res = await route.fetch();
+    const body = { ...(await res.json()), hostname: "studio-server", os: "Linux", os_version: "Ubuntu 24.04.1 LTS", uptime_s: 12 * 86400 + 3 * 3600 + 41 * 60, elevated: true,
+      ips: ["192.168.1.20", "fd00::20"], reach: { lan: { reachable: true, url: "https://192.168.1.20:8443" }, internet: "blocked" }, ...system };
+    await route.fulfill({ response: res, json: body });
+  });
+  await page.route("**/api/hardware*", (route) => route.fulfill({ json: HARDWARE }));
+  await page.routeWebSocket("**/ws/stats", (ws) => {
+    const upstream = ws.connectToServer();
+    upstream.onMessage((msg) => {
+      const frame = JSON.parse(msg);
+      if ("cpu_pct" in frame) {
+        const share = frame.mem && frame.mem.total ? frame.mem.used / frame.mem.total : 0.5;
+        frame.mem = { total: HARDWARE.memory_total, used: Math.round(HARDWARE.memory_total * (0.3 + share * 0.2)) };
+        frame.disks = [{ mount: "/", total: 468 * GB, used: 201 * GB }, { mount: "/srv/backups", total: 1800 * GB, used: 1262 * GB }];
+        frame.sensors = SENSORS;
+        const t = Number(frame.ts) || 0;
+        frame.cpu_pct = Math.round((14 + 9 * Math.sin(t / 5) + 4 * Math.sin(t / 2.3)) * 10) / 10;
+        frame.gpu_pct = Math.round((6 + 4 * Math.sin(t / 4)) * 10) / 10;
+      }
+      ws.send(JSON.stringify(frame));
+    });
+  });
+}
+
 for (const scheme of ["dark", "light"]) {
   for (const width of [1280, 375]) {
     test(`screenshots ${scheme} ${width}`, async ({ page, server }) => {
       test.setTimeout(60_000);
-      // A made-up machine name and address, so the shots don't show the computer that took them.
-      await page.route("**/api/system", async (route) => {
-        const res = await route.fetch();
-        const body = { ...(await res.json()), hostname: "studio-server", elevated: true, ips: ["192.168.1.20", "fd00::20"],
-          reach: { lan: { reachable: true, url: "https://192.168.1.20:8443" }, internet: "blocked" } };
-        await route.fulfill({ response: res, json: body });
-      });
+      await fakeMachine(page);
       await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
       await page.setViewportSize({ width, height: width === 375 ? 812 : 860 });
       await page.goto(server.base_url + "/");
@@ -40,6 +85,7 @@ for (const scheme of ["dark", "light"]) {
       await login(page, server);
       // Let the charts collect some samples first.
       await page.waitForFunction(() => Number(document.querySelector("[data-samples]")?.dataset.samples) >= 8, null, { timeout: 30_000 });
+      await page.locator(".sa-hw").getByText("OptiPlex 7010").waitFor();
       await page.mouse.move(0, 0);
       await page.screenshot({ path: `docs/screenshots/dashboard-${scheme}-${width}.png`, fullPage: width > 375 });
       // The users list, with made-up accounts.
@@ -61,23 +107,47 @@ for (const dir of ["Documents", "Projects/website", "backups", "photos"]) fs.mkd
 fs.writeFileSync(path.join(DEMO_ROOT, "notes.md"), "# Studio server\n\n- Backups run at 02:00\n- Renew the certificate in March\n");
 fs.writeFileSync(path.join(DEMO_ROOT, "config.yaml"), "# Website settings\nserver:\n  name: studio-server\n  port: 8080 # behind nginx\n  workers: 4\nbackup:\n  folder: /srv/backups\n  keep_days: 30\n  compress: true\nnotify:\n  - anna@example.com\n");
 fs.writeFileSync(path.join(DEMO_ROOT, "deploy.sh"), "#!/bin/sh\nset -eu\nrsync -a site/ /var/www/site/\necho \"Deployed at $(date +%H:%M)\"\n");
+fs.chmodSync(path.join(DEMO_ROOT, "deploy.sh"), 0o755);
 fs.writeFileSync(path.join(DEMO_ROOT, "report.pdf"), Buffer.alloc(184_320, 1));
 fs.writeFileSync(path.join(DEMO_ROOT, "photos", "harbour.jpg"), Buffer.alloc(2_400_000, 2));
 fs.writeFileSync(path.join(DEMO_ROOT, ".env.example"), "PORT=8080\n");
 
-const proc = (pid, name, cpu, mem, user = "anna", command = name) => ({ pid, ppid: 1, name, user, cpu_pct: cpu, mem, command, start: String(pid * 7), path: null, files_path: null });
-const PROCESSES = { me: "anna", elevated: true, total_mem: 16e9, processes: [
-  proc(1, "systemd", 0.1, 12e6, "root", "/sbin/init"),
-  proc(812, "sshd", 0.0, 8e6, "root", "sshd: /usr/sbin/sshd -D"),
-  proc(1104, "postgres", 3.2, 412e6, "postgres", "/usr/lib/postgresql/16/bin/postgres -D /var/lib/postgresql/16/main"),
-  proc(1290, "nginx", 0.8, 24e6, "www-data", "nginx: worker process"),
-  proc(2210, "node", 12.4, 286e6, "anna", "node /srv/site/server.js --port 8080"),
-  proc(2301, "python3", 1.1, 64e6, "anna", "python3 simpleadmin.py"),
-  proc(2877, "rsync", 7.9, 18e6, "anna", "rsync -a site/ /var/www/site/"),
-  proc(3011, "ffmpeg", 41.6, 520e6, "anna", "ffmpeg -i harbour.mov -c:v libx264 harbour.mp4"),
-  proc(3150, "bash", 0.0, 5e6, "anna", "-bash"),
-  proc(3388, "cron", 0.0, 3e6, "root", "/usr/sbin/cron -f"),
+const proc = (pid, ppid, name, cpu, mem, user = "anna", command = name) => ({ pid, ppid, name, user, cpu_pct: cpu, mem, command, start: String(pid * 7), path: null, files_path: null });
+const PROCESSES = { me: "anna", elevated: true, total_mem: 32e9, processes: [
+  proc(1, 0, "systemd", 0.1, 12e6, "root", "/sbin/init"),
+  proc(812, 1, "sshd", 0.0, 8e6, "root", "sshd: /usr/sbin/sshd -D"),
+  proc(1104, 1, "postgres", 3.2, 412e6, "postgres", "/usr/lib/postgresql/16/bin/postgres -D /var/lib/postgresql/16/main"),
+  proc(1131, 1104, "postgres", 0.4, 38e6, "postgres", "postgres: 16/main: checkpointer"),
+  proc(1288, 1, "nginx", 0.0, 9e6, "root", "nginx: master process /usr/sbin/nginx"),
+  proc(1290, 1288, "nginx", 0.8, 24e6, "www-data", "nginx: worker process"),
+  proc(2210, 1, "node", 12.4, 286e6, "anna", "node /srv/site/server.js --port 8080"),
+  proc(2301, 3150, "python3", 1.1, 64e6, "anna", "python3 simpleadmin.py"),
+  proc(2877, 3150, "rsync", 7.9, 18e6, "anna", "rsync -a site/ /var/www/site/"),
+  proc(3011, 3150, "ffmpeg", 41.6, 520e6, "anna", "ffmpeg -i harbour.mov -c:v libx264 harbour.mp4"),
+  proc(3140, 812, "sshd", 0.0, 6e6, "anna", "sshd: anna@pts/0"),
+  proc(3150, 3140, "bash", 0.0, 5e6, "anna", "-bash"),
+  proc(3388, 1, "cron", 0.0, 3e6, "root", "/usr/sbin/cron -f"),
 ] };
+const port = (o) => ({ proto: "tcp", family: 4, local: "0.0.0.0", local_port: 80, remote: null, remote_port: null, state: "listen", pid: 1288, name: "nginx", user: "root", ...o });
+const PORTS = { complete: true, ports: [
+  port({ local_port: 22, pid: 812, name: "sshd" }),
+  port({ family: 6, local: "::", local_port: 22, pid: 812, name: "sshd" }),
+  port({}),
+  port({ local_port: 443 }),
+  port({ local: "127.0.0.1", local_port: 5432, pid: 1104, name: "postgres", user: "postgres" }),
+  port({ local: "127.0.0.1", local_port: 8080, pid: 2210, name: "node", user: "anna" }),
+  port({ local_port: 8443, pid: 2301, name: "python3", user: "anna" }),
+  port({ proto: "udp", local: "127.0.0.53", local_port: 53, pid: 655, name: "systemd-resolve", user: "systemd-resolve" }),
+  port({ local: "192.168.1.20", local_port: 22, remote: "192.168.1.31", remote_port: 52114, state: "established", pid: 3140, name: "sshd", user: "anna" }),
+  port({ local: "192.168.1.20", local_port: 8443, remote: "192.168.1.31", remote_port: 52230, state: "established", pid: 2301, name: "python3", user: "anna" }),
+] };
+const PROCESS_INFO = {
+  pid: 2210, ppid: 1, parent: { pid: 1, name: "systemd" }, children: [],
+  command: "node /srv/site/server.js --port 8080", cwd: "/srv/site", cwd_files_path: null, started: NOW - 3 * 86400 - 4 * 3600, user: "anna", threads: 11,
+  files: [{ fd: 0, path: "/dev/null" }, { fd: 1, path: "/var/log/site/out.log" }, { fd: 2, path: "/var/log/site/error.log" },
+    { fd: 18, path: "/srv/site/data/sessions.db" }, { fd: 21, path: "socket:[48213]" }, { fd: 22, path: "socket:[48990]" }],
+  files_total: 6, files_note: null,
+};
 
 const svc = (id, name, state, description, over = {}) => ({ id, name, state, description, detail: null, pid: state === "running" ? 900 + name.length : null, boot: "enabled", scope: "system", needs_admin: true, ...over });
 const SERVICES = { supported: true, manager: "systemd", elevated: true, services: [
@@ -89,6 +159,48 @@ const SERVICES = { supported: true, manager: "systemd", elevated: true, services
   svc("cron.service", "cron", "running", "Regular background program processing daemon"),
   svc("smartd.service", "smartd", "running", "Self Monitoring and Reporting Technology (SMART) Daemon"),
   svc("bluetooth.service", "bluetooth", "stopped", "Bluetooth service", { boot: "disabled" }),
+] };
+
+const task = (o) => ({ source: "systemd-timer", schedule: null, schedule_text: null, next: null, last: null, last_result: null, command: null,
+  user: "root", file: null, files_path: null, enabled: true, off_reason: null, ...o });
+const SCHEDULED = { notes: [], tasks: [
+  task({ id: "systemd-timer:apt-daily.timer", name: "apt-daily", schedule: "*-*-* 06,18:00:00", next: NOW + 4 * 3600, last: NOW - 8 * 3600,
+    last_result: { ok: true, text: "Succeeded" }, command: "/usr/lib/apt/apt.systemd.daily update", file: "/lib/systemd/system/apt-daily.timer" }),
+  task({ id: "systemd-timer:logrotate.timer", name: "logrotate", schedule: "daily", schedule_text: "every day at 00:00", next: NOW + 9 * 3600, last: NOW - 15 * 3600,
+    last_result: { ok: true, text: "Succeeded" }, command: "/usr/sbin/logrotate /etc/logrotate.conf", file: "/lib/systemd/system/logrotate.timer" }),
+  task({ id: "systemd-timer:backup.timer", name: "backup", schedule: "*-*-* 02:00:00", schedule_text: "every day at 02:00", next: NOW + 11 * 3600, last: NOW - 13 * 3600,
+    last_result: { ok: false, text: "Exit status 23" }, command: "/usr/local/bin/backup-to-nas", file: "/etc/systemd/system/backup.timer" }),
+  task({ id: "systemd-timer:fstrim.timer", name: "fstrim", schedule: "weekly", schedule_text: "every Monday at 00:00", next: NOW + 5 * 86400, last: NOW - 2 * 86400,
+    last_result: { ok: true, text: "Succeeded" }, command: "/sbin/fstrim --listed-in /etc/fstab:/proc/self/mountinfo --verbose", file: "/lib/systemd/system/fstrim.timer" }),
+  task({ id: "cron:crontab-anna:1", source: "cron", name: "certbot renew", schedule: "30 3 * * 1", schedule_text: "every Monday at 03:30", next: NOW + 5 * 86400 + 3600,
+    command: "certbot renew --quiet", user: "anna" }),
+  task({ id: "cron:crontab-anna:2", source: "cron", name: "site stats", schedule: "*/15 * * * *", schedule_text: "every 15 minutes", next: NOW + 600,
+    command: "/srv/site/bin/stats --update", user: "anna" }),
+  task({ id: "systemd-timer:man-db.timer", name: "man-db", schedule: "daily", schedule_text: "every day at 00:00", enabled: false,
+    off_reason: "The timer isn't active.", command: "/usr/bin/mandb --quiet", file: "/lib/systemd/system/man-db.timer" }),
+] };
+
+const SEARCH = { truncated: false, reason: null, skipped: 0, results: [
+  { path: "backups", kind: "dir", size: 0, mtime: NOW - 3600, line: null, snippet: null },
+  { path: "backups/site-2026-12-21.tar.gz", kind: "file", size: 48_211_968, mtime: NOW - 13 * 3600, line: null, snippet: null },
+  { path: "backups/site-2026-12-20.tar.gz", kind: "file", size: 47_902_310, mtime: NOW - 37 * 3600, line: null, snippet: null },
+  { path: "backups/postgres-2026-12-21.sql.gz", kind: "file", size: 12_582_912, mtime: NOW - 13 * 3600, line: null, snippet: null },
+  { path: "Projects/website/backup.sh", kind: "file", size: 812, mtime: NOW - 20 * 86400, line: null, snippet: null },
+  { path: "notes.md", kind: "file", size: 82, mtime: NOW - 2 * 86400, line: 3, snippet: "- Backups run at 02:00" },
+  { path: "config.yaml", kind: "file", size: 214, mtime: NOW - 86400, line: 5, snippet: "backup:" },
+] };
+
+const iso = (t) => new Date(t * 1000).toISOString().replace(/\.\d+Z$/, "Z");
+const SESSIONS = { sessions: [
+  { id: "k3Vd9QmT2xLa", ip: "192.168.1.31", browser: "Firefox on Linux", since: iso(NOW - 2 * 3600), last_active: iso(NOW - 5), current: true },
+  { id: "R7pWc4ZnE0bY", ip: "192.168.1.47", browser: "Safari on iPhone", since: iso(NOW - 26 * 60), last_active: iso(NOW - 4 * 60), current: false },
+] };
+
+const COMMANDS = { version: 4, commands: [
+  { name: "Disk use", command: "df -h /" },
+  { name: "Biggest folders here", command: "du -sh * | sort -rh | head" },
+  { name: "Follow the site log", command: "tail -f /var/log/site/out.log" },
+  { name: "Restart the site", command: "sudo systemctl restart site" },
 ] };
 
 const entry = (ago, level, source, message, over = {}) => ({ id: `e${ago}`, time: NOW - ago, level, source, pid: 812, user: "root", unit: `${source}.service`, message, fields: {}, ...over });
@@ -161,53 +273,144 @@ const TERMINAL = [
 
 // Each of these is in the README in one theme only, alternating, so only that one is written.
 const THEME = { files: "dark", editor: "light", processes: "light", terminal: "dark", services: "dark", logs: "light",
-  security: "light", updates: "dark", power: "dark", "logs-375": "dark", "updates-375": "light" };
+  security: "light", updates: "dark", power: "dark", "logs-375": "dark", "updates-375": "light",
+  hardware: "dark", "files-search": "dark", "files-perms": "light", "files-select": "dark", "processes-ports": "light",
+  "processes-tree": "dark", "process-details": "light", "services-scheduled": "dark", "terminal-commands": "light",
+  sessions: "dark", "read-only": "light" };
 
 test.describe("sections", () => {
   test.use({ serverSettings: { FILE_ROOT: DEMO_ROOT } });
+
+  // Made-up answers for every section; the files themselves are the real ones in DEMO_ROOT.
+  async function fakeSections(page) {
+    await page.route(/\/api\/processes(\?.*)?$/, (route) => route.fulfill({ json: PROCESSES }));
+    await page.route(/\/api\/processes\/ports(\?.*)?$/, (route) => route.fulfill({ json: PORTS }));
+    await page.route(/\/api\/processes\/info\?/, (route) => route.fulfill({ json: PROCESS_INFO }));
+    await page.route("**/api/services", (route) => route.fulfill({ json: SERVICES }));
+    await page.route("**/api/services/scheduled", (route) => route.fulfill({ json: SCHEDULED }));
+    await page.route("**/api/logs/summary?*", (route) => route.fulfill({ json: logSummary() }));
+    await page.route("**/api/logs?*", (route) => route.fulfill({ json: { source: "system", kind: "journald", entries: LOG_ENTRIES, more: false, next: null, partial: false, partial_reason: null, elevated: true, notes: [] } }));
+    await page.route(/\/api\/security(\?.*)?$/, (route) => route.fulfill({ json: SECURITY }));
+    await page.route(/\/api\/updates(\?.*)?$/, (route) => route.fulfill({ json: UPDATES }));
+    await page.route(/\/api\/updates\/job\?/, (route) => route.fulfill({ json: { job: UPDATES.job, lines: JOB_LINES, next: JOB_LINES.length, dropped: 0 } }));
+    await page.route("**/api/power", (route) => route.fulfill({ json: { elevated: true, actions: ["restart", "shutdown"], how: { restart: "systemctl reboot", shutdown: "systemctl poweroff" }, busy: null } }));
+    await page.route("**/api/files/search?*", (route) => route.fulfill({ json: SEARCH }));
+    // The real file's details, with a made-up owner in place of the account that runs the tests.
+    await page.route("**/api/files/info?*", async (route) => {
+      const res = await route.fetch();
+      await route.fulfill({ response: res, json: { ...(await res.json()), owner: "anna", group: "anna" } });
+    });
+    await page.route("**/api/sessions", (route) => route.fulfill({ json: SESSIONS }));
+    await page.route("**/api/terminal/commands", (route) => (route.request().method() === "GET" ? route.fulfill({ json: COMMANDS }) : route.fallback()));
+    await page.routeWebSocket(/\/ws\/terminal/, (ws) => { ws.send(Buffer.from(TERMINAL)); });
+  }
+  const shooter = (page, scheme) => async (name, width = 1280, options = {}) => {
+    if (THEME[width === 1280 ? name : `${name}-${width}`] !== scheme) return;
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: `docs/screenshots/${name}-${scheme}-${width}.png`, ...options });
+  };
+  const opener = (page) => async (section, ready) => {
+    await page.locator(".sa-sidebar, .sa-tabbar").locator(`a[data-section=${section}]:visible`).click();
+    await ready();
+  };
+  const rowOf = (page, name) => page.locator(`.sa-file[data-name="${name}"]`);
+
   for (const scheme of ["dark", "light"]) {
     test(`section screenshots ${scheme}`, async ({ page, server }) => {
       test.setTimeout(120_000);
-      await page.route("**/api/system", async (route) => {
-        const res = await route.fetch();
-        const body = { ...(await res.json()), hostname: "studio-server", elevated: true, ips: ["192.168.1.20", "fd00::20"],
-          reach: { lan: { reachable: true, url: "https://192.168.1.20:8443" }, internet: "blocked" } };
-        await route.fulfill({ response: res, json: body });
-      });
-      await page.route(/\/api\/processes(\?.*)?$/, (route) => route.fulfill({ json: PROCESSES }));
-      await page.route("**/api/services", (route) => route.fulfill({ json: SERVICES }));
-      await page.route("**/api/logs/summary?*", (route) => route.fulfill({ json: logSummary() }));
-      await page.route("**/api/logs?*", (route) => route.fulfill({ json: { source: "system", kind: "journald", entries: LOG_ENTRIES, more: false, next: null, partial: false, partial_reason: null, elevated: true, notes: [] } }));
-      await page.route(/\/api\/security(\?.*)?$/, (route) => route.fulfill({ json: SECURITY }));
-      await page.route(/\/api\/updates(\?.*)?$/, (route) => route.fulfill({ json: UPDATES }));
-      await page.route(/\/api\/updates\/job\?/, (route) => route.fulfill({ json: { job: UPDATES.job, lines: JOB_LINES, next: JOB_LINES.length, dropped: 0 } }));
-      await page.route("**/api/power", (route) => route.fulfill({ json: { elevated: true, actions: ["restart", "shutdown"], how: { restart: "systemctl reboot", shutdown: "systemctl poweroff" }, busy: null } }));
-      await page.routeWebSocket(/\/ws\/terminal/, (ws) => { ws.send(Buffer.from(TERMINAL)); });
+      await fakeMachine(page);
+      await fakeSections(page);
       await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
-      const shoot = async (name, width = 1280) => {
-        if (THEME[width === 1280 ? name : `${name}-${width}`] !== scheme) return;
-        await page.mouse.move(0, 0);
-        await page.screenshot({ path: `docs/screenshots/${name}-${scheme}-${width}.png` });
-      };
-      const open = async (section, ready) => {
-        await page.locator(".sa-sidebar, .sa-tabbar").locator(`a[data-section=${section}]:visible`).click();
-        await ready();
-      };
+      const shoot = shooter(page, scheme);
+      const open = opener(page);
       await page.setViewportSize({ width: 1280, height: 860 });
       await page.goto(server.base_url + "/");
       await login(page, server);
+
+      // the dashboard's Hardware and Temperatures cards, every reading shown, cropped to them
+      const hwRow = page.locator(".sa-hw-row");
+      await hwRow.getByText("OptiPlex 7010").waitFor();
+      await page.locator(".sa-temps summary").click();
+      await page.locator(".sa-temps .sa-temp-row").first().waitFor();
+      await hwRow.scrollIntoViewIfNeeded();
+      const box = await hwRow.boundingBox();
+      await shoot("hardware", 1280, { fullPage: true, clip: { x: box.x - 16, y: box.y + (await page.evaluate(() => window.scrollY)) - 16, width: box.width + 32, height: box.height + 32 } });
+
+      // the Sessions dialog, with this browser and one other
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.getByRole("button", { name: "Sessions" }).click();
+      const sessions = page.getByRole("dialog", { name: "Sessions" });
+      await sessions.getByText("Safari on iPhone").waitFor();
+      await page.waitForTimeout(400);  // the dialog scales in
+      await shoot("sessions");
+      await page.keyboard.press("Escape");
+
       await open("files", () => page.getByText("config.yaml").waitFor());
       await shoot("files");
+      // search, names and contents
+      const search = page.getByRole("searchbox", { name: "Search in this folder" });
+      await page.getByLabel("Search contents too").check();
+      await search.fill("backup");
+      await search.press("Enter");
+      await page.locator(".sa-result").nth(SEARCH.results.length - 1).waitFor();
+      await shoot("files-search");
+      await search.press("Escape");
+      await rowOf(page, "config.yaml").waitFor();
+      // several ticked, with the actions for all of them
+      for (const name of ["config.yaml", "deploy.sh", "notes.md"]) await rowOf(page, name).getByRole("checkbox").check();
+      await page.getByRole("toolbar", { name: "Selected items" }).waitFor();
+      await shoot("files-select");
+      await page.keyboard.press("Escape");
+      await page.getByRole("toolbar", { name: "Selected items" }).waitFor({ state: "hidden" });
+      // Properties with the permissions editor
+      await rowOf(page, "deploy.sh").locator(".sa-file-name").click({ button: "right" });
+      await page.locator(".sa-files-menu").getByRole("menuitem", { name: "Properties" }).click();
+      const props = page.getByRole("dialog", { name: "deploy.sh" });
+      await props.locator(".sa-perm-value").waitFor();
+      await props.getByRole("checkbox", { name: "Group can write" }).check();
+      await page.waitForTimeout(400);
+      await shoot("files-perms");
+      await page.keyboard.press("Escape");
+      await props.waitFor({ state: "hidden" });
+
       await page.getByText("config.yaml").click();
       await page.locator("dialog.sa-editor").getByText("keep_days").waitFor();
       await shoot("editor");
       await page.keyboard.press("Escape");
+
       await open("processes", () => page.getByText("ffmpeg").first().waitFor());
       await shoot("processes");
+      await page.getByLabel("Tree").check();
+      await page.locator('.sa-proc[data-depth="2"]').first().waitFor();
+      await shoot("processes-tree");
+      await page.getByLabel("Tree").uncheck();
+      await page.getByRole("button", { name: "Details of node, PID 2210" }).click();
+      const details = page.getByRole("dialog", { name: "node" });
+      await details.getByText("/srv/site/data/sessions.db").waitFor();
+      await page.waitForTimeout(400);
+      await shoot("process-details");
+      await page.keyboard.press("Escape");
+      await details.waitFor({ state: "hidden" });
+      await page.locator(".sa-proc-views").getByText("Ports", { exact: true }).click();
+      await page.getByLabel("Listening only").uncheck();
+      await page.locator(".sa-port").nth(PORTS.ports.length - 1).waitFor();
+      await shoot("processes-ports");
+      await page.locator(".sa-proc-views").getByText("Programs", { exact: true }).click();
+
       await open("terminal", () => page.locator(".sa-term-host .xterm-rows").getByText("load average").waitFor());
       await shoot("terminal");
+      await page.getByRole("button", { name: "Commands" }).click();
+      await page.getByRole("menu", { name: "Saved commands" }).getByRole("menuitem", { name: /Disk use/ }).waitFor();
+      await shoot("terminal-commands");
+      await page.keyboard.press("Escape");
+
       await open("services", () => page.getByText("Nightly backup to the NAS").waitFor());
       await shoot("services");
+      await page.locator(".sa-svc-views").getByText("Scheduled", { exact: true }).click();
+      await page.getByText("certbot renew").first().waitFor();
+      await shoot("services-scheduled");
+      await page.locator(".sa-svc-views").getByText("Services", { exact: true }).click();
+
       await open("logs", () => page.getByText("Failed password for invalid user admin").waitFor());
       await shoot("logs");
       await open("security", () => page.getByText("SSH accepts passwords").waitFor());
@@ -225,4 +428,18 @@ test.describe("sections", () => {
       await shoot("updates", 375);
     });
   }
+
+  // Read-only mode: the banner and the locked change controls, in Files.
+  test("read-only screenshot", async ({ page, server }) => {
+    const scheme = THEME["read-only"];
+    await fakeMachine(page, { read_only: true });
+    await fakeSections(page);
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await page.goto(server.base_url + "/");
+    await login(page, server);
+    await opener(page)("files", () => page.getByText("config.yaml").waitFor());
+    await page.getByRole("note").filter({ hasText: "Read-only mode" }).waitFor();
+    await shooter(page, scheme)("read-only");
+  });
 });
