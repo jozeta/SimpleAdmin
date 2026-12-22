@@ -276,6 +276,22 @@ F. Scheduled tasks, read-only (10).
 - UI: Services gets a "Services | Scheduled" switch, like Processes; a table with name, schedule,
   next run, last run and result, and source; a row opens a details modal with the command and the
   file it comes from ("Go to…" opens the file in Files). No "run now" in this round.
+- Built: each task also has `files_path` (the file relative to `FILE_ROOT`, as Processes has) and
+  `enabled` (launchd: loaded in its domain; systemd: the timer is active; cron: always true), shown
+  as **Off**. `last_result` is `null` or `{ok, text}`. (my call)
+- Built: one `systemctl list-timers --output=json` call, parsed as the text table when the systemd
+  version prints text instead, and one `systemctl show` each for all timers and all their
+  services, not one per unit. (my call)
+- Built: launchd's last result is the last exit status from `launchctl print system` and
+  `gui/<uid>` (the same two calls Services makes); launchd has no last run time, so `last` is
+  `null` there, and for cron. A plist's `StartCalendarInterval` entries get plain words and a next
+  run like cron (each entry is cron with fixed values); `StartInterval` gets words only.
+  (my call)
+- Built: `/etc/cron.{hourly,…}` scripts show `schedule` as the folder's name ("cron.daily") and
+  "every day" and the like, with no next run (anacron or run-parts decide the minute). (my call)
+- Built: the list comes soonest next run first; malformed plists outside `/System` give a note,
+  Apple's own (macOS ships one) don't; files over 1 MiB are skipped. The view switch is labelled
+  "View", since the Services filter already uses "Show". (my call)
 
 ## 23. Windows extras (built after the Windows merge)
 

@@ -34,8 +34,9 @@ will be in version 1.0. The [milestones](#roadmap) show what exists so far.
   sources; ready-made searches cover logins, sudo, account changes, crashes and the firewall.
   See [How to](#how-to).
 - **Services** (macOS and Linux): every systemd service or launchd job with whether it is running,
-  stopped or failed; start, stop and restart (each after a confirmation), and details of each. See
-  [How to](#how-to).
+  stopped or failed; start, stop and restart (each after a confirmation), and details of each.
+  **Scheduled** lists the tasks that run on a schedule (systemd timers, cron, launchd), read-only.
+  See [How to](#how-to).
 - **Security section** (macOS and Linux): a read-only list of this computer's basic protections
   (firewall, disk encryption, automatic updates and the updates waiting; on macOS also
   Gatekeeper, SIP, automatic login, the guest account, stealth mode and sharing; on Linux SSH,
@@ -74,7 +75,7 @@ Linux, and runs only while you need it.
 | Editor | Open and save text files (UTF-8, up to 1 MB) in the browser, with line numbers, syntax colours, "Line X of N, column C" and a check for changes made elsewhere |
 | Processes | Every process with name, PID, user, CPU and memory, sortable and searchable and refreshed every 3 s, as a list or a tree; the ports in use and the program behind each; a process's details (parent, children, working folder, open files, connections); end or force-end a process after a confirmation; start a command (macOS and Linux; Windows follows) |
 | Terminal | A real terminal (bash/zsh, or PowerShell on Windows) with colours and full-screen programs |
-| Services | Every service with its state; start, stop or restart one (systemd and launchd built; Windows services follow) |
+| Services | Every service with its state; start, stop or restart one; the scheduled tasks (systemd timers, cron and launchd jobs) with their next and last run, read-only (systemd and launchd built; Windows services and scheduled tasks follow) |
 | Logs | Search the system log (journald, the macOS unified log or syslog) and SimpleAdmin's own record of who did what: text, whole word or regular expression, levels, a time range, source, PID, user and terms to leave out; matches and up to five highlight terms marked; every field of an entry and the minutes around it; an overview timeline with counts by level and the busiest sources; ready-made searches for logins, sudo, account changes, crashes and the firewall; any file in /var/log, rotated `.gz` files too; export as CSV or JSON (macOS and Linux; Windows follows) |
 | Updates | See pending OS and package updates and apply all or some of them |
 | Power | Restart or shut down the machine |
@@ -287,6 +288,17 @@ mode, refresh, terminals, log file) once it is merged.
   a name for where the service is defined, its program and its last exit status. On Linux every
   change, and on macOS a system service, needs SimpleAdmin to run as administrator or root
   (greyed with a lock otherwise). Whether a service starts at boot is shown but not changed here.
+- **See what runs on a schedule:** open **Services** and choose **Scheduled** (the page address,
+  `#/services?view=scheduled`, opens it straight away). Linux lists systemd timers and cron
+  (`/etc/crontab`, `/etc/cron.d`, the scripts in `cron.daily` and its siblings, and every account's
+  crontab when SimpleAdmin runs as root, otherwise only yours); macOS lists launchd jobs with a
+  calendar or an interval and your crontab, with Apple's own hidden unless **Show Apple's tasks**
+  is ticked. Each task shows its schedule in plain words when it is a simple one ("every day at
+  03:15", "every 5 minutes", "every Monday to Friday at 22:00") and as written otherwise, its next
+  and last run (when known), the last result and where it comes from; **Off** means launchd hasn't
+  loaded it or the timer isn't active. Click a name for the command, the account it runs as and
+  the file it is defined in; **Go to file** opens that file in Files when it is inside
+  `FILE_ROOT`. Nothing here runs, changes or removes a task.
 - **Work with files:** open **Files**. It shows `FILE_ROOT` (the whole disk, `/` on macOS and Linux and `C:` on Windows, unless set) and
   can't go above it; links that point outside it are shown but can't be opened. Hidden files (names
   starting with a dot) appear only when **Show hidden files** is ticked; the browser remembers it. Click a folder to
