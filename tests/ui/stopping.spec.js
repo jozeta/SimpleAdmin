@@ -19,7 +19,10 @@ test("Stop answered 503 stopping shows the Stopped screen, not an error", async 
 
 test("any request answered 503 stopping shows the Stopped screen", async ({ page, server }) => {
   await page.route("**/api/hardware*", (route) => route.fulfill(STOPPING));
-  await login(page, server);
+  // logged in by hand: the Stopped screen may come before the Dashboard heading login() waits for
+  await page.goto(server.base_url + "/");
+  await page.getByLabel("Password").fill(server.password);
+  await page.getByRole("button", { name: "Log in" }).click();
   await expect(page.getByText(STOPPED)).toBeVisible();
   await expect(page.getByText("Your session ended")).toHaveCount(0);
 });
@@ -71,6 +74,25 @@ test.describe("in Files", () => {
     await expect(editor.getByText("SimpleAdmin has stopped, so your changes can't be saved.")).toBeVisible();
     await expect(text).toHaveValue(/precious/);
     await expect(page.locator(".lg-toast")).toHaveCount(0);
+    await expect(page.getByText(STOPPED)).toHaveCount(0);
+    await editor.getByRole("button", { name: "Close notes.txt" }).click();
+    await page.getByRole("button", { name: "Discard" }).click();
+    await expect(page.getByText(STOPPED)).toBeVisible();
+  });
+
+  test("unsaved editor text stays when SimpleAdmin goes away (no answer at all), then Stopped", async ({ page, server }) => {
+    await openFiles(page, server);
+    await row(page, "notes.txt").locator(".sa-file-name").click();
+    const editor = page.locator("dialog.sa-editor");
+    const text = editor.getByLabel("Contents of notes.txt");
+    await expect(text).toHaveValue("line one\n");
+    await text.press("End");
+    await text.type(" precious");
+    // nothing answers any more: the stats stream closes and the session check is refused
+    await page.route("**/api/**", (route) => route.abort("connectionrefused"));
+    await server.stop();
+    await expect(editor.getByText("SimpleAdmin has stopped, so your changes can't be saved.")).toBeVisible();
+    await expect(text).toHaveValue(/precious/);
     await expect(page.getByText(STOPPED)).toHaveCount(0);
     await editor.getByRole("button", { name: "Close notes.txt" }).click();
     await page.getByRole("button", { name: "Discard" }).click();

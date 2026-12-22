@@ -206,8 +206,8 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     try {
       session = await request("GET", "/api/session");
     } catch {
-      // nobody answers: the server has stopped (but a held editor keeps its text until it's done)
-      return ended || holding ? undefined : end(onStopped);
+      // nobody answers: the server has stopped (an editor with unsaved text is held first)
+      return stopped();
     }
     if (ended || holding) return undefined;
     if (!session || !session.authenticated) return sessionGone();
@@ -259,7 +259,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     try {
       await request("POST", "/api/logout");
     } catch (err) {
-      if (err.code === "network") return end(onStopped);
+      if (err.code === "network") return stopped();
       if (ended) return undefined; // stopping: the Stopped screen is already up
       if (err.status !== 401) {
         button.disabled = false;
