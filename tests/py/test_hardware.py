@@ -9,6 +9,8 @@ import plistlib
 import stat
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -98,6 +100,18 @@ class HwmonTests(unittest.TestCase):
     def test_missing_root(self):
         self.assertEqual(sa.read_hwmon("/nonexistent/hwmon"), ([], []))
 
+    def test_drivetemp_is_skipped(self):
+        # reading it sends the disk a command and keeps a hard disk from spinning down
+        t = Tree(self)
+        t.put("hwmon0/name", "drivetemp")
+        t.put("hwmon0/temp1_input", "35000")
+        t.put("hwmon1/name", "k10temp")
+        t.put("hwmon1/temp1_input", "41000")
+        with mock.patch.object(sa, "_hw_read", wraps=sa._hw_read) as read:
+            temps, _ = sa.read_hwmon(t.path())
+        self.assertEqual([x["label"] for x in temps], ["k10temp"])
+        self.assertNotIn(t.path("hwmon0/temp1_input"), [c.args[0] for c in read.call_args_list])
+
     def test_labels_are_trimmed_to_printable_text(self):
         t = Tree(self)
         t.put("hwmon0/name", "x" * 100)
@@ -149,31 +163,74 @@ class SensorsTests(unittest.TestCase):
     def test_nothing_is_none(self):
         self.assertIsNone(sa.read_sensors("linux", "/nonexistent/a", "/nonexistent/b"))
 
-    def test_cache_reads_at_most_every_ttl(self):
-        now = [100.0]
+    def test_reader_reads_on_its_own_thread_and_only_the_starter_waits(self):
+        started = threading.Event()
+        release = threading.Event()
         calls = []
 
         def read():
-            calls.append(now[0])
+            calls.append(threading.current_thread().name)
+            started.set()
+            release.wait(5)
             return {"temps": [], "fans": [{"label": "f", "rpm": len(calls)}]}
 
-        cache = sa.SensorsCache(read, ttl=10, clock=lambda: now[0])
-        self.assertEqual(cache.get()["fans"][0]["rpm"], 1)
-        now[0] = 109.9
-        self.assertEqual(cache.get()["fans"][0]["rpm"], 1)
-        now[0] = 110.0
-        self.assertEqual(cache.get()["fans"][0]["rpm"], 2)
-        self.assertEqual(calls, [100.0, 110.0])
+        r = sa.SensorsReader(read, interval=0.05, idle_stop=5, first_wait=0.1)
+        t0 = time.monotonic()
+        self.assertIsNone(r.latest())               # the starter waits at most first_wait
+        self.assertLess(time.monotonic() - t0, 1.0)
+        self.assertTrue(started.wait(1))
+        t0 = time.monotonic()
+        self.assertIsNone(r.latest())               # everyone else never waits
+        self.assertLess(time.monotonic() - t0, 0.05)
+        release.set()
+        deadline = time.monotonic() + 2
+        while r.latest() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(r.latest()["fans"][0]["label"], "f")
+        self.assertNotEqual(calls[0], threading.current_thread().name)
 
-    def test_cache_survives_a_failing_read(self):
-        cache = sa.SensorsCache(mock.Mock(side_effect=OSError("gone")), ttl=10)
-        self.assertIsNone(cache.get())
+    def test_reader_stops_when_nobody_asks(self):
+        calls = []
+        r = sa.SensorsReader(lambda: calls.append(1) or {"temps": [], "fans": []},
+                             interval=0.02, idle_stop=0.1, first_wait=1)
+        r.latest()
+        time.sleep(0.5)
+        count = len(calls)
+        time.sleep(0.2)
+        self.assertEqual(len(calls), count)
+        self.assertGreater(count, 0)
+
+    def test_reader_survives_a_failing_read(self):
+        r = sa.SensorsReader(mock.Mock(side_effect=OSError("gone")), interval=0.02,
+                             idle_stop=0.2, first_wait=1)
+        self.assertIsNone(r.latest())
 
     def test_stats_sample_carries_sensors(self):
         s = sa.StatsSampler()
-        with mock.patch.object(s._sensors, "get", return_value={"temps": [], "fans": []}):
-            body = s.sample_base()
-        self.assertEqual(body["sensors"], {"temps": [], "fans": []})
+        with mock.patch.object(s._sensors, "latest", return_value={"temps": [], "fans": []}):
+            self.assertEqual(s.sensors(), {"temps": [], "fans": []})
+            self.assertEqual(s.sample()["sensors"], {"temps": [], "fans": []})
+        self.assertNotIn("sensors", s.sample_base())
+
+    def test_server_reads_sensors_outside_the_stats_lock(self):
+        srv = sa.Server.__new__(sa.Server)
+        srv._sample_lock = threading.Lock()
+        held = []
+
+        class FakeSampler:
+            def gpu(self):
+                return None
+
+            def sensors(self):
+                held.append(srv._sample_lock.locked())
+                return {"temps": [], "fans": []}
+
+            def sample_base(self):
+                return {"ts": 1, "cpu_pct": 0.0, "mem": {}, "disks": []}
+
+        srv._sampler = FakeSampler()
+        self.assertEqual(srv.sample_stats()["sensors"], {"temps": [], "fans": []})
+        self.assertEqual(held, [False])
 
 
 # ---- E2: CPU, machine and disks on Linux -------------------------------------------------------
@@ -233,6 +290,14 @@ class MachineLinuxTests(unittest.TestCase):
         t.put("dmi/product_version", "ThinkPad X1 Carbon 6th")
         self.assertEqual(sa.read_machine_linux(t.path("dmi"), t.path("model")),
                          {"vendor": "LENOVO", "model": "ThinkPad X1 Carbon 6th (20KH006MMX)"})
+
+    def test_product_version_is_the_name_only_for_lenovo(self):
+        t = Tree(self)
+        t.put("dmi/sys_vendor", "Micro-Star International Co., Ltd.")
+        t.put("dmi/product_name", "MS-7C02")
+        t.put("dmi/product_version", "1.0")
+        self.assertEqual(sa.read_machine_linux(t.path("dmi"), t.path("model")),
+                         {"vendor": "Micro-Star International Co., Ltd.", "model": "MS-7C02"})
 
     def test_placeholders_and_device_tree(self):
         t = Tree(self)
@@ -298,6 +363,37 @@ class LinuxDisksTests(unittest.TestCase):
         self.assertEqual((sdb["type"], sdb["removable"], sdb["mounts"], sdb["model"]),
                          ("ssd", True, ["/media/usb stick"], None))
 
+    def test_a_disk_unplugged_while_read_keeps_its_first_size(self):
+        t = fake_block(self)
+        real_int = sa._hw_int
+        sizes = []
+
+        def flaky(path):
+            if path.endswith(os.path.join("sda", "size")):
+                sizes.append(path)
+                if len(sizes) > 1:
+                    return None
+            return real_int(path)
+
+        with mock.patch.object(sa, "_hw_int", side_effect=flaky):
+            disks = sa.linux_disks(t.path("block"), "", realpath=lambda p: p)
+        sda = next(d for d in disks if d["name"] == "sda")
+        self.assertEqual(sda["size"], 1953525168 * 512)
+        self.assertEqual(len(sizes), 1)
+
+    def test_one_failing_disk_is_skipped(self):
+        t = fake_block(self)
+        real_read = sa._hw_read
+
+        def broken(path, *args, **kwargs):
+            if path.endswith(os.path.join("sda", "queue", "rotational")):
+                raise RuntimeError("the disk went away halfway")
+            return real_read(path, *args, **kwargs)
+
+        with mock.patch.object(sa, "_hw_read", side_effect=broken):
+            disks = sa.linux_disks(t.path("block"), "", realpath=lambda p: p)
+        self.assertEqual([d["name"] for d in disks], ["nvme0n1", "sdb"])
+
     def test_unknown_type_without_queue(self):
         t = Tree(self)
         t.put("block/vda/size", "2048")
@@ -319,6 +415,18 @@ class SmartctlTests(unittest.TestCase):
         self.assertEqual(sa.parse_smartctl(fx("smartctl_sata_failed.json")),
                          ({"health": "failed", "temperature_c": 41, "power_on_hours": 43811},
                           None))
+
+    def test_a_sleeping_disk_is_not_woken(self):
+        self.assertEqual(sa.parse_smartctl(fx("smartctl_standby.json"), code=2),
+                         (None, "Asleep; health not read."))
+        disks = [{"name": "sda", "smart": None, "smart_note": None}]
+        run = mock.Mock(return_value=(2, fx("smartctl_standby.json"), ""))
+        sa.add_smart(disks, elevated=True, tool="/usr/sbin/smartctl", run=run)
+        self.assertEqual(disks[0]["smart_note"], "Asleep; health not read.")
+
+    def test_exit_2_without_standby_is_not_asleep(self):
+        smart, note = sa.parse_smartctl(fx("smartctl_usb_unknown.json"), code=2)
+        self.assertEqual(note, "This disk doesn't report its health.")
 
     def test_no_health_reported(self):
         smart, note = sa.parse_smartctl(fx("smartctl_usb_unknown.json"))
@@ -347,8 +455,8 @@ class SmartctlTests(unittest.TestCase):
         disks = [{"name": "nvme0n1", "smart": None, "smart_note": None}]
         run = mock.Mock(return_value=(0, fx("smartctl_nvme.json"), ""))
         sa.add_smart(disks, elevated=True, tool="/usr/sbin/smartctl", run=run)
-        run.assert_called_once_with(["/usr/sbin/smartctl", "-j", "-H", "-A", "/dev/nvme0n1"],
-                                    timeout=10)
+        run.assert_called_once_with(["/usr/sbin/smartctl", "-j", "-n", "standby", "-H", "-A",
+                                     "/dev/nvme0n1"], timeout=10)
         self.assertEqual(disks[0]["smart"]["health"], "passed")
         self.assertIsNone(disks[0]["smart_note"])
 
@@ -554,6 +662,31 @@ class MacosTests(unittest.TestCase):
         disks = sa.macos_disks(plist(DISKUTIL_LIST), info, [])
         self.assertEqual([d["name"] for d in disks], ["disk0"])
 
+    def test_a_garbled_plist_skips_that_disk(self):
+        garbled = b"<?xml version='1.0'?><plist><dict><key>Size</key"
+
+        def info(name):
+            return garbled if name == "disk4" else plist(DISKUTIL_INFO[name])
+        disks = sa.macos_disks(plist(DISKUTIL_LIST), info, [])
+        self.assertEqual([d["name"] for d in disks], ["disk0"])
+        self.assertEqual(sa.macos_disks(garbled, info, []), [])
+
+    def test_a_disk_that_fails_to_build_is_skipped(self):
+        class Broken(dict):
+            def get(self, key, default=None):
+                if key == "MediaName":
+                    raise RuntimeError("an answer shaped in a way nobody expected")
+                return super().get(key, default)
+
+        odd = Broken(DISKUTIL_INFO["disk4"])
+
+        def info(name):
+            return plist(DISKUTIL_INFO[name]) if name != "disk4" else odd
+        with mock.patch.object(sa, "_hw_plist", side_effect=lambda d: d if isinstance(d, dict)
+                               else plistlib.loads(d)):
+            disks = sa.macos_disks(plist(DISKUTIL_LIST), info, [])
+        self.assertEqual([d["name"] for d in disks], ["disk0"])
+
     def test_system_profiler(self):
         self.assertEqual(sa.parse_system_profiler(fx("system_profiler_hardware.json")),
                          {"vendor": "Apple", "model": "MacBook Air (Mac14,2)"})
@@ -574,16 +707,50 @@ DISK_KEYS = {"name", "model", "size", "type", "removable", "mounts", "smart", "s
 
 
 class HardwareCacheTests(unittest.TestCase):
-    def test_cached_for_60_s_and_refresh_bypasses(self):
+    def test_cached_for_60_s_and_refresh_bypasses_at_most_every_10_s(self):
         now = [0.0]
         collect = mock.Mock(side_effect=lambda: {"n": collect.call_count})
         hw = sa.Hardware(collect=collect, clock=lambda: now[0])
         self.assertEqual(hw.get(), {"n": 1})
+        now[0] = 9.9
+        self.assertEqual(hw.get(refresh=True), {"n": 1})   # too soon: the cached answer
         now[0] = 59.0
         self.assertEqual(hw.get(), {"n": 1})
         self.assertEqual(hw.get(refresh=True), {"n": 2})
         now[0] = 119.5
         self.assertEqual(hw.get(), {"n": 3})
+
+    def test_requests_during_a_collection_share_it(self):
+        release = threading.Event()
+        calls = []
+
+        def collect():
+            calls.append(1)
+            release.wait(5)
+            return {"n": len(calls)}
+
+        hw = sa.Hardware(collect=collect)
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(hw.get(refresh=True)))
+                   for _ in range(5)]
+        for th in threads:
+            th.start()
+        deadline = time.monotonic() + 2
+        while not calls and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.1)
+        release.set()
+        for th in threads:
+            th.join(5)
+        self.assertEqual(calls, [1])
+        self.assertEqual(results, [{"n": 1}] * 5)
+
+    def test_a_failed_collection_is_not_cached(self):
+        collect = mock.Mock(side_effect=[OSError("boom"), {"n": 2}])
+        hw = sa.Hardware(collect=collect)
+        with self.assertRaises(OSError):
+            hw.get()
+        self.assertEqual(hw.get(), {"n": 2})
 
     def test_linux_body(self):
         t = fake_block(self)
@@ -596,7 +763,8 @@ class HardwareCacheTests(unittest.TestCase):
                                 dmi=t.path("dmi"), dt_model=t.path("none"),
                                 mounts=t.path("mounts"), smartctl=None)
         self.assertEqual(set(body), KEYS)
-        self.assertEqual(body["cpu"]["threads"], 4)
+        self.assertEqual(body["cpu"]["cores"], 2)
+        self.assertEqual(body["cpu"]["threads"], os.cpu_count())  # the live count wins
         self.assertEqual(body["memory_total"], 16384000 * 1024)
         self.assertEqual(body["machine"], {"vendor": "Dell Inc.", "model": "OptiPlex 7070"})
         self.assertEqual(len(body["disks"]), 3)
@@ -604,6 +772,25 @@ class HardwareCacheTests(unittest.TestCase):
             self.assertEqual(set(disk), DISK_KEYS)
             self.assertEqual(disk["smart_note"],
                              "Install smartmontools and run as root to see disk health.")
+
+    def test_large_proc_files_are_read_whole(self):
+        t = fake_block(self)
+        flags = "x" * 300
+        many = "".join(f"processor\t: {n}\nmodel name\t: Big CPU\nphysical id\t: 0\n"
+                       f"core id\t\t: {n}\nflags\t\t: {flags}\n\n" for n in range(400))
+        self.assertGreater(len(many), 65536 * 2)
+        t.put("cpuinfo", many)
+        t.put("meminfo", fx("meminfo.txt"))
+        filler = "".join(f"tmpfs /run/user/{n} tmpfs rw 0 0\n" for n in range(3000))
+        self.assertGreater(len(filler), 65536)
+        t.put("mounts", filler + "/dev/sda1 /srv/data ext4 rw 0 0\n")
+        body = sa.collect_linux(elevated=False, proc=t.path(), sys_block=t.path("block"),
+                                dmi=t.path("dmi"), dt_model=t.path("none"),
+                                mounts=t.path("mounts"), smartctl=None)
+        self.assertEqual(body["cpu"]["cores"], 400)
+        self.assertEqual(body["cpu"]["threads"], os.cpu_count())
+        sda = next(d for d in body["disks"] if d["name"] == "sda")
+        self.assertEqual(sda["mounts"], ["/srv/data"])
 
     def test_linux_body_survives_missing_files(self):
         body = sa.collect_linux(elevated=False, proc="/nonexistent", sys_block="/nonexistent",

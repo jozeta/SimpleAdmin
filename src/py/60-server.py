@@ -1756,8 +1756,10 @@ class Server(ThreadingHTTPServer):
 
     def sample_stats(self):
         gpu = self._sampler.gpu()  # before the lock: a cold GPU reader can take a few seconds
+        sensors = self._sampler.sensors()  # likewise, the first sensors reading
         with self._sample_lock:
             body = self._sampler.sample_base()
+        body["sensors"] = sensors
         body["gpu_pct"] = gpu
         return body
 

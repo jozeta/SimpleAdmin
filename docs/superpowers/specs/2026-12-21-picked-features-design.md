@@ -244,6 +244,10 @@ F. Scheduled tasks, read-only (10).
   dropped as unset; thermal zones use their `hot` and `critical` trip points. The card shows the
   most worrying reading (critical, then high, then the hottest) with Normal / High / Critical as a
   word and an icon; fans show "Spinning" / "Stopped". `sensors` is `null` when nothing is found.
+  After review: the sensors are read on their own thread (like the GPU reader; it stops after 30 s
+  without stats), never inside the stats sample, and `drivetemp` chips are skipped (my call: disk
+  temperatures come from SMART on the Hardware card, and polling drivetemp sends the disk a
+  command that keeps a hard disk from spinning down).
 
 ## E2. Disk and hardware information (item 19)
 
@@ -272,9 +276,13 @@ F. Scheduled tasks, read-only (10).
   Supported" for a drive that lists SMART keys, so that answer is asked again once. Physical whole
   disks only (APFS containers, known from `diskutil list`, are not asked about; disk images skipped);
   mounts limited to the dashboard's list. `read_at` added to the body for a "Read at HH:MM" line.
-  The serial number is never read into the answer. DMI `product_version` goes in front of
-  `product_name` when it differs (Lenovo keeps the readable name there); DMI placeholders are
-  dropped; `/proc/device-tree/model` is the fallback (Raspberry Pi).
+  The serial number is never read into the answer. On Lenovo only, DMI `product_version` goes in
+  front of `product_name` when it differs (Lenovo keeps the readable name there; elsewhere it is a
+  revision like "1.0"); DMI placeholders are dropped; `/proc/device-tree/model` is the fallback
+  (Raspberry Pi). After review: smartctl runs with `-n standby`, so a sleeping disk is never woken
+  ("Asleep; health not read."); procfs files are read whole (up to 4 MiB) and threads come from
+  the live CPU count; one disk that can't be read is left out instead of failing the answer;
+  `?refresh=1` collects again at most every 10 s, and requests during a collection share it.
 
 ## F. Scheduled tasks, read-only (item 10)
 

@@ -1764,11 +1764,12 @@ class HardwareContractTests(ContractCase):
             else:
                 self.assertIn(disk["smart"]["health"], ("passed", "failed"))
 
-    def test_cached_until_refresh(self):
+    def test_cached_and_a_refresh_soon_after_is_not_a_new_collection(self):
         _, client = self.logged_in()
         first = client.get("/api/hardware").json()["read_at"]
         self.assertEqual(client.get("/api/hardware").json()["read_at"], first)
-        self.assertGreater(client.get("/api/hardware?refresh=1").json()["read_at"], first)
+        # refresh=1 collects again only 10 s after the last collection
+        self.assertEqual(client.get("/api/hardware?refresh=1").json()["read_at"], first)
 
     def test_refused_when_dashboard_off(self):
         _, client = self.logged_in(FEATURES={"dashboard": False})

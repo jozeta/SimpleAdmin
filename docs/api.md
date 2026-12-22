@@ -205,13 +205,16 @@ Python server (macOS and Linux); the Windows server follows when it is merged (c
 `{"temps": [{"label", "c", "high", "crit"}], "fans": [{"label", "rpm"}]}`, or `null` when this
 machine has nothing to read. `c`, `high` and `crit` are degrees Celsius with one decimal; `high`
 and `crit` are the sensor's own limits, `null` when it gives none. Read at most every 10 s and
-reused in between, so the 2 s sample stays cheap.
+reused in between, on a thread of their own (never inside the stats sample), which stops after
+30 s without a stats request; the request that starts it waits at most 1 s for the first reading.
 
 - Linux: every `/sys/class/hwmon/hwmon*` chip: `temp<N>_input` (millidegrees) with `temp<N>_label`,
   `temp<N>_max` → `high` and `temp<N>_crit` → `crit`; `fan<N>_input` (rpm) with `fan<N>_label`. The
   label is the chip's `name` plus the sensor's label, or plus its number when a chip has several
   unlabelled ones. Readings outside −40…150 °C are left out (unset or broken sensors), and limits
-  of 0 or 200 °C and over. When hwmon has no temperatures, `/sys/class/thermal/thermal_zone*`
+  of 0 or 200 °C and over. `drivetemp` chips (disk temperatures) are skipped: each reading sends
+  the disk a command and keeps a hard disk from spinning down; disk temperatures are in
+  `/api/hardware` instead. When hwmon has no temperatures, `/sys/class/thermal/thermal_zone*`
   (`type`, `temp`, and the `hot` and `critical` trip points as `high` and `crit`).
 - macOS: always `null`: its sensors need root and `powermetrics`, which is slow and differs by chip.
 
@@ -231,17 +234,22 @@ reused in between, so the 2 s sample stays cheap.
 - Any field the system doesn't give is `null` (`machine` as a whole when neither vendor nor model
   is known). `size` and `memory_total` are bytes; `read_at` is when this answer was collected
   (seconds since 1970).
-- Collected at most once a minute and reused; `refresh=1` collects again. One collection runs at a
-  time.
+- Collected at most once a minute and reused; `refresh=1` collects again, but only when the last
+  collection is at least 10 s old (otherwise the cached answer). One collection runs at a time; a
+  request that comes in while one runs waits for it and gets its answer, so requests never queue
+  up collections. A collection that fails is not cached.
 - `type` is `ssd`, `hdd`, `nvme` or `unknown`. `mounts` are the disk's mount points as the
   dashboard lists them.
 - Linux: `/proc/cpuinfo` (`model name`, else `Hardware`; cores from distinct `physical id` +
-  `core id` pairs, else the thread count), `MemTotal` from `/proc/meminfo`, `/sys/class/dmi/id`
-  (`sys_vendor`, `product_name`, and `product_version` in front when it differs; placeholders such
+  `core id` pairs, else the thread count; threads from the live CPU count), `MemTotal` from
+  `/proc/meminfo` (procfs files read whole, up to 4 MiB), `/sys/class/dmi/id` (`sys_vendor`,
+  `product_name`, and on Lenovo `product_version` in front when it differs; placeholders such
   as "To Be Filled By O.E.M." are dropped), else `/proc/device-tree/model`. Disks are
   `/sys/block/*` without loop, RAM, zram, device-mapper, md, nbd and empty drives: `size`
   (512-byte sectors), `removable`, `queue/rotational` and `device/model`; `nvme*` names are `nvme`.
-  Mounts come from `/proc/mounts`, with LVM and LUKS volumes traced to the disks under them.
+  Mounts come from `/proc/mounts`, with LVM and LUKS volumes traced to the disks under them. A disk
+  that can't be read (unplugged meanwhile, a garbled `diskutil` answer) is left out; it never
+  fails the whole answer.
 - macOS: `sysctl -n machdep.cpu.brand_string hw.physicalcpu hw.logicalcpu hw.memsize`,
   `system_profiler SPHardwareDataType -json` once (15 s timeout; the serial number is never kept),
   `diskutil list -plist` and `diskutil info -plist <disk>` (10 s timeouts) for the physical whole
@@ -249,18 +257,20 @@ reused in between, so the 2 s sample stays cheap.
   stored on them. A "Not Supported" SMART answer for a drive that lists SMART keys (diskutil was
   busy) is asked again once. diskutil's own SMART verdict (`Verified` → `passed`, `Failing` → `failed`) and,
   where the drive reports them, its temperature and power-on hours fill `smart` without root.
-- `smart` from `smartctl -j -H -A /dev/<name>` (an argument list, 10 s timeout) only when SimpleAdmin
+- `smart` from `smartctl -j -n standby -H -A /dev/<name>` (an argument list, 10 s timeout) only when SimpleAdmin
   runs as root and a trusted `smartctl` is found in `/usr/sbin`, `/usr/bin`, `/sbin`, `/bin`,
   `/usr/local/sbin` or `/usr/local/bin` (never `PATH`, never Homebrew's folders): its real path is a
   regular, executable file owned by root that group and others can't change, and every folder up
   to `/` is owned by root and not writable by group or others. Its exit code is a bit mask, so the
-  JSON is read whatever it is. `health` is `smart_status.passed`; `temperature_c` is
+  JSON is read whatever it is. `-n standby` leaves a sleeping disk asleep: smartctl then exits
+  with 2 and "Device is in STANDBY (or SLEEP) mode", and `smart_note` is "Asleep; health not
+  read." `health` is `smart_status.passed`; `temperature_c` is
   `temperature.current`; `power_on_hours` is `power_on_time.hours`.
 - `smart_note` says why `smart` is `null`: "Install smartmontools and run as root to see disk
   health." (or just one of the two when the other is met), "smartctl was found but isn't owned by
-  root, so it isn't run as root." (only untrusted copies were found), "Disk health needs smartmontools 7 or
-  newer.", "This disk doesn't report its health.", "Reading this disk's health didn't finish in
-  time." or "Reading this disk's health failed."
+  root, so it isn't run as root." (only untrusted copies were found), "Disk health needs
+  smartmontools 7 or newer.", "This disk doesn't report its health.", "Asleep; health not read.",
+  "Reading this disk's health didn't finish in time." or "Reading this disk's health failed."
 
 ## Users and groups
 

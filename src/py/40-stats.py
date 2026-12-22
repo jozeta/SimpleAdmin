@@ -310,7 +310,7 @@ class StatsSampler:
         self._host = None
         self._last_mem = (0, 0)
         self._gpu = GpuReader()
-        self._sensors = SensorsCache()  # 49-hardware: temperatures and fans, read every 10 s
+        self._sensors = SensorsReader()  # 49-hardware: temperatures and fans, on their own thread
 
     def _cpu_ticks(self):
         if self._mac:
@@ -390,19 +390,24 @@ class StatsSampler:
         should call this first."""
         return self._gpu.latest()
 
+    def sensors(self):
+        """The newest temperatures and fans; may wait briefly on a cold start, so callers
+        holding a lock should call this first."""
+        return self._sensors.latest()
+
     def sample_base(self):
-        """Everything but the GPU (sensors come from a cache, so this stays cheap)."""
+        """Everything but the GPU and the sensors."""
         total, used = self._memory()
         return {
             "ts": time.time(),
             "cpu_pct": self._cpu(),
             "mem": {"total": total, "used": used},
             "disks": self._disks(),
-            "sensors": self._sensors.get(),
         }
 
     def sample(self):
         body = self.sample_base()
+        body["sensors"] = self.sensors()
         body["gpu_pct"] = self.gpu()
         return body
 

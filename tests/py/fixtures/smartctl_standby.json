@@ -1,0 +1,6 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {"version": [7, 3], "svn_revision": "5338", "platform_info": "x86_64-linux-6.1.0", "exit_status": 2,
+               "messages": [{"string": "Device is in STANDBY mode, exit(2)", "severity": "information"}]},
+  "device": {"name": "/dev/sda", "info_name": "/dev/sda [SAT]", "type": "sat", "protocol": "ATA"}
+}

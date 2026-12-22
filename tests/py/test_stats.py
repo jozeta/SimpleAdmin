@@ -198,6 +198,9 @@ class GpuTests(unittest.TestCase):
                 held.append(srv._sample_lock.locked())
                 return 12.0
 
+            def sensors(self):
+                return None
+
             def sample_base(self):
                 return {"ts": 1, "cpu_pct": 0.0, "mem": {}, "disks": []}
 
