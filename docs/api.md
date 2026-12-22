@@ -1022,7 +1022,9 @@ The server calls the limiter before it compares the password, so parallel reques
 - Global fallback: while more than 30 failures across all addresses lie within the last 15 minutes,
   an address that already has 2 failures of its own waits at least 60 s. An address with fewer
   (and one that logged in within the hour) may still try, so a few addresses guessing can't lock
-  the owner out.
+  the owner out. Past 60 failures in the window there is no such allowance: every address except
+  one that logged in within the hour waits at least 60 s, so taking address after address gets
+  about 60 guesses per 15 minutes in all.
 
 ## Network allow-list
 

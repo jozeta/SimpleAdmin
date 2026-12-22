@@ -184,15 +184,39 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(lim.attempt("192.168.1.21"), 0)
         self.assertGreaterEqual(lim.attempt("192.168.1.21"), 60)  # the allowance is small
 
-    def test_global_backoff_still_bounds_many_addresses(self):
+    def test_rotating_addresses_is_bounded_by_the_ceiling(self):
         lim = sa.LoginLimiter()
         allowed = 0
-        for i in range(200):
+        for i in range(2000):
             for _ in range(4):
                 if lim.attempt(f"10.4.{i // 200}.{i % 200 + 1}") == 0:
                     allowed += 1
-        # past the global limit each fresh address gets GLOBAL_ALLOWANCE tries, not FREE
-        self.assertLessEqual(allowed, 31 + 200 * lim.GLOBAL_ALLOWANCE)
+        self.assertEqual(allowed, 2 * lim.GLOBAL_MAX + 1)
+        self.assertGreaterEqual(lim.attempt("10.9.9.9"), 60)  # a fresh address waits too
+
+    def test_eviction_gives_no_fresh_allowance_over_the_ceiling(self):
+        lim = sa.LoginLimiter()
+        lim.MAX_KEYS = 3
+        allowed = sum(lim.attempt(f"10.5.0.{i % 250 + 1}") == 0 for i in range(500))
+        self.assertLessEqual(allowed, 2 * lim.GLOBAL_MAX + 1)
+
+    def test_owner_gets_in_between_the_two_limits(self):
+        lim = sa.LoginLimiter()
+        for i in range(lim.GLOBAL_MAX + 5):
+            lim.attempt(f"10.6.0.{i + 1}")
+        self.assertEqual(lim.attempt("192.168.1.20"), 0)
+        lim.succeeded("192.168.1.20")
+
+    def test_recently_good_address_exempt_over_the_ceiling(self):
+        lim = sa.LoginLimiter()
+        lim.attempt("10.1.1.1")
+        lim.succeeded("10.1.1.1")
+        for i in range(3 * lim.GLOBAL_MAX):
+            for _ in range(4):
+                lim.attempt(f"10.7.0.{i + 1}")
+        self.assertGreater(len(lim._recent), 2 * lim.GLOBAL_MAX)
+        self.assertGreaterEqual(lim.attempt("10.8.8.8"), 60)
+        self.assertEqual(lim.attempt("10.1.1.1"), 0)
 
     def test_state_cap(self):
         clock = Clock()

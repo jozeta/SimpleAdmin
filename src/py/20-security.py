@@ -44,8 +44,10 @@ class LoginLimiter:
     Each key gets 4 free failures, then a wait of 30 s doubling to 900 s. When more than
     GLOBAL_MAX failures land inside GLOBAL_WINDOW across all keys, a key with GLOBAL_ALLOWANCE
     failures of its own waits >= 60 s. Keys with fewer (the owner, who hasn't been guessing) may
-    still try, so a few addresses on the network can't lock everyone out, and an attacker with
-    many addresses gets GLOBAL_ALLOWANCE tries from each instead of FREE.
+    still try, so a few addresses on the network can't lock everyone out. Past GLOBAL_CEILING
+    failures there is no allowance: every key but a recently good one waits, so an attacker taking
+    address after address (or pushing keys out of the table) gets about GLOBAL_CEILING guesses a
+    window in all.
     """
 
     FREE = 4
@@ -55,6 +57,7 @@ class LoginLimiter:
     GLOBAL_WINDOW = 900.0
     GLOBAL_WAIT = 60.0
     GLOBAL_ALLOWANCE = 2
+    GLOBAL_CEILING = 2 * GLOBAL_MAX
     DECAY = 900.0
     GOOD_TTL = 3600.0
     MAX_KEYS = 10000
@@ -82,8 +85,10 @@ class LoginLimiter:
             self._prune(now)
             entry = self._state.get(key)
             wait = max(0.0, entry[1] - now) if entry else 0.0
-            if len(self._recent) > self.GLOBAL_MAX and key not in self._good \
-                    and entry is not None and entry[0] >= self.GLOBAL_ALLOWANCE:
+            recent = len(self._recent)
+            if key not in self._good and (recent > self.GLOBAL_CEILING or (
+                    recent > self.GLOBAL_MAX and entry is not None
+                    and entry[0] >= self.GLOBAL_ALLOWANCE)):
                 return max(wait, self.GLOBAL_WAIT)
             if wait > 0:
                 return wait

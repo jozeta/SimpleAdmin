@@ -117,7 +117,8 @@ The design limits who can reach the login, protects the session, and keeps each 
 1. **A weak or empty password** on a reachable machine. Anyone who can reach the login owns the
    computer. Mitigations: the network allow-list, per-address and global login back-off (the
    global one still lets an address with fewer than 2 failures of its own try, so a few addresses
-   guessing can't lock the owner out), no start with an empty password unless
+   guessing can't lock the owner out; past 60 failures in 15 minutes only an address that logged
+   in within the hour may try, so many addresses get about 60 guesses in all), no start with an empty password unless
    `ALLOW_EMPTY_PASSWORD` is set (and then a start-up warning and a Security check), and the
    dashboard's reachability lines.
 2. **Exposure beyond the LAN.** An allow-list that admits public addresses, a router port forward, a
