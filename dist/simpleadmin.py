@@ -26321,6 +26321,11 @@ LSOF = "/usr/sbin/lsof"     # ships with macOS
 LSOF_TIMEOUT_S = 15
 PROC = "/proc"
 MAX_OPEN_FILES = 200        # open files listed in a process's details
+# A command line is a local user's argv, up to megabytes: read at most this many bytes of it,
+# and end a longer one with CUT_MARK
+LIST_COMMAND_MAX = 4096     # in the listing
+INFO_COMMAND_MAX = 256 * 1024  # in a process's details
+CUT_MARK = " …"
 NO_FILES_NOTE = "Run as root to see this program's open files."
 # /proc/net/tcp's st column
 TCP_STATES = {"01": "established", "02": "syn_sent", "03": "syn_recv", "04": "fin_wait1",
@@ -26361,6 +26366,17 @@ def parse_linux_status(text):
         elif key == "Uid" and value.split():
             out["uid"] = int(value.split()[0])
     return out
+
+
+def read_cmdline(path, limit):
+    """/proc/<pid>/cmdline as one line, at most limit bytes of it read; a longer one ends
+    in CUT_MARK."""
+    with open(path, "rb") as f:
+        data = f.read(limit + 1)
+    cut = len(data) > limit
+    argv = data[:limit].rstrip(b"\x00").split(b"\x00")
+    command = " ".join(a.decode("utf-8", "replace") for a in argv if a)
+    return command + CUT_MARK if cut else command
 
 
 def parse_macos_ps(main, args, user_of):
@@ -26639,25 +26655,25 @@ class Processes:
         out = {}
         st = os.stat("/")
         own_root = (st.st_dev, st.st_ino)
-        for entry in os.listdir("/proc"):
+        for entry in os.listdir(PROC):
             if not entry.isdigit():
                 continue
+            base = "%s/%s" % (PROC, entry)
             try:
-                with open("/proc/%s/stat" % entry, encoding="utf-8", errors="replace") as f:
+                with open(base + "/stat", encoding="utf-8", errors="replace") as f:
                     row = parse_linux_stat(f.read())
-                with open("/proc/%s/status" % entry, encoding="utf-8", errors="replace") as f:
+                with open(base + "/status", encoding="utf-8", errors="replace") as f:
                     uid = parse_linux_status(f.read())["uid"]
                 if uid is None:
-                    uid = os.stat("/proc/" + entry).st_uid
-                with open("/proc/%s/cmdline" % entry, "rb") as f:
-                    argv = f.read().rstrip(b"\x00").split(b"\x00")
+                    uid = os.stat(base).st_uid
+                command = read_cmdline(base + "/cmdline", LIST_COMMAND_MAX)
             except (OSError, ValueError, IndexError):
                 continue  # gone meanwhile, or unreadable
             row["uid"] = uid
-            row["command"] = " ".join(a.decode("utf-8", "replace") for a in argv if a)
+            row["command"] = command
             try:
-                exe = os.readlink("/proc/%s/exe" % entry)  # another user's: only as root
-                st = os.stat("/proc/%s/root" % entry)
+                exe = os.readlink(base + "/exe")  # another user's: only as root
+                st = os.stat(base + "/root")
                 its_root = (st.st_dev, st.st_ino)
             except OSError:
                 exe = its_root = None
@@ -26688,11 +26704,43 @@ class Processes:
                          "path": r["path"]})
         return rows
 
-    def _ps(self, *columns):
-        proc = subprocess.run([PS, "-axww", "-o", ",".join(c + "=" for c in columns)],
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              timeout=PS_TIMEOUT_S, env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"})
-        return proc.stdout.decode("utf-8", "replace")
+    def _ps(self, *columns, line_max=LIST_COMMAND_MAX + 32):
+        """ps's row for every process, each read up to line_max bytes: a longer one (a local
+        user's huge command line) ends in CUT_MARK, and the rest is skipped, never kept."""
+        proc = subprocess.Popen([PS, "-axww", "-o", ",".join(c + "=" for c in columns)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL,
+                                env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"})
+        timed_out = []
+
+        def stop():
+            timed_out.append(True)
+            proc.kill()
+        timer = threading.Timer(PS_TIMEOUT_S, stop)
+        timer.start()
+        lines = []
+        try:
+            while True:
+                line = proc.stdout.readline(line_max + 1)
+                if not line:
+                    break
+                if len(line) > line_max and not line.endswith(b"\n"):
+                    while True:  # skip the rest of this row
+                        rest = proc.stdout.readline(65536)
+                        if not rest or rest.endswith(b"\n"):
+                            break
+                    line = line[:line_max] + CUT_MARK.encode() + b"\n"
+                lines.append(line)
+            proc.wait()
+        finally:
+            timer.cancel()
+            proc.stdout.close()
+            if proc.poll() is None:  # only when reading failed
+                proc.kill()
+                proc.wait()
+        if timed_out:
+            raise subprocess.TimeoutExpired(PS, PS_TIMEOUT_S)
+        return b"".join(lines).decode("utf-8", "replace")
 
     def _macos(self):
         main = self._ps("pid", "ppid", "uid", "pcpu", "rss", "lstart", "comm")
@@ -26797,8 +26845,7 @@ class Processes:
                 stat = parse_linux_stat(f.read())
             with open(base + "/status", encoding="utf-8", errors="replace") as f:
                 status = f.read()
-            with open(base + "/cmdline", "rb") as f:
-                argv = f.read().rstrip(b"\x00").split(b"\x00")
+            command = read_cmdline(base + "/cmdline", INFO_COMMAND_MAX)
         except (OSError, ValueError, IndexError):
             raise ProcessError(404, "not_found", "That process has already ended.") from None
         uid = parse_linux_status(status)["uid"]
@@ -26848,8 +26895,7 @@ class Processes:
         return {"pid": pid, "ppid": stat["ppid"],
                 "parent": {"pid": stat["ppid"], "name": parent_name} if parent_name else None,
                 "children": children,
-                "command": " ".join(a.decode("utf-8", "replace") for a in argv if a)
-                or "[%s]" % stat["name"],
+                "command": command or "[%s]" % stat["name"],
                 "cwd": cwd, "cwd_here": cwd_here, "started": started,
                 "user": self._user(uid) if uid is not None else None,
                 "threads": int(threads) if threads and threads.isdigit() else None,
@@ -26858,7 +26904,8 @@ class Processes:
 
     def _macos_info(self, pid):
         rows = parse_macos_ps(self._ps("pid", "ppid", "uid", "pcpu", "rss", "lstart", "comm"),
-                              self._ps("pid", "args"), self._user)
+                              self._ps("pid", "args", line_max=INFO_COMMAND_MAX + 32),
+                              self._user)
         me = next((r for r in rows if r["pid"] == pid), None)
         if me is None:
             raise ProcessError(404, "not_found", "That process has already ended.")

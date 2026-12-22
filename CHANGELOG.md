@@ -4,6 +4,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+- Fixed (security): Processes reads at most 4 KB of each program's command line for the list (256 KB in its details) and ends a longer one with " …", so a local user's process with a huge command line can no longer run SimpleAdmin out of memory.
 - Fixed (security): a local user could hide their account from Users, and make lock, delete and password reset on it fail, by putting a Unicode line separator (U+2028) in their full name with `chfn`. Account lists now end a row only at a line break, and SimpleAdmin refuses such characters in a full name.
 
 ## 0.7.3 (2026-12-22)

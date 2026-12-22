@@ -535,8 +535,9 @@ system actions are built (contract tests skip for `ps` until then). `me` is the 
 runs as and `elevated` whether it has administrator rights. Each process: `name` (Linux: the kernel's
 short name; macOS: the program's file name), `user`, `cpu_pct` (percent of one core, so a busy
 multi-threaded program can pass 100; Linux measures it between this listing and the last one, or
-over 0.25 s on the first; macOS takes `ps`'s figure), `mem` (resident bytes), `command` (the full
-command line; a Linux kernel thread's is its name in brackets) and `start`, a token of when it
+over 0.25 s on the first; macOS takes `ps`'s figure), `mem` (resident bytes), `command` (the
+command line, at most its first 4096 bytes: a longer one ends in ` …`; a Linux kernel thread's is
+its name in brackets) and `start`, a token of when it
 started (Linux: clock ticks after boot; macOS: `ps`'s `lstart`).
 
 `path` is the full path of the process's program (macOS: `proc_pidpath`, else `ps`'s `comm`
@@ -586,7 +587,7 @@ not_found`, a `pid` that isn't a whole number or a missing `start` `400 bad_requ
 
 - `ppid`, and `parent` `{pid, name}` (`null` when there is none or it can't be read), `children`
   `[{pid, name}]` in PID order.
-- `command`: the full command line; `user`; `threads` (or `null`); `started`: when it started, in
+- `command`: the command line, at most its first 256 KB (a longer one ends in ` …`); `user`; `threads` (or `null`); `started`: when it started, in
   seconds since 1970 (UTC).
 - `cwd`: its working folder, or `null` when it can't be read. `cwd_files_path`: that folder relative
   to `FILE_ROOT` as Files names it, or `null` when outside `FILE_ROOT`, in another root (a Linux
