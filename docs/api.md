@@ -126,6 +126,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `GET /api/services/info?id=` | as above | `{id, name, path, program, pid, last_exit, boot, keepalive}`; `404 not_found` |
 | `GET /api/terminal/commands` | session; `terminal` on | `{version, commands:[{name, command}]}` (see "Saved commands") |
 | `POST /api/terminal/commands` `{version, commands}` | session + origin + header; `terminal` on | `200 {version, commands}`; `400 bad_request`; `409 stale`; `500 save_failed` |
+| `GET /api/services/scheduled` | as above | `{tasks:[{id, source, name, schedule, schedule_text, next, last, last_result, command, user, file, files_path, enabled, off_reason}], notes:[]}` (see "Scheduled tasks"); read-only |
 | `GET /api/power` | session; `power` on | `{elevated, actions, how, busy}` (see "Power") |
 | `POST /api/power` `{action}` | session + origin + header; `power` on; elevated | `202 {action}`; `400 bad_request`; `403 not_elevated`; `409 busy`; `501 not_supported` |
 | `POST /api/services/action` `{id, action}` | session + origin + header; `services` on | `200 {service}`; `400 bad_request`; `404 not_found`; `403 not_elevated`; `409 masked` (start or restart of a masked unit); `502 failed {message}`; `501 not_supported` |
@@ -480,6 +481,58 @@ is reported as done even if reading the listing again afterwards fails. A servic
 without administrator rights gives `403 not_elevated` and runs nothing. `info`'s `keepalive` is
 launchd's KeepAlive (`null` on systemd), which starts a stopped job again by itself. Each action
 is logged on the console, `Service <id> stopped (from <ip>)`, and so is one that failed, with why.
+
+### Scheduled tasks
+
+Implemented by the Python server (macOS and Linux); the Windows server gets the same route with
+`Get-ScheduledTask` and `Get-ScheduledTaskInfo` (contract tests skip for `ps` until then).
+Read-only: nothing here starts, changes or removes a task. `GET /api/services/scheduled` →
+`{tasks, notes}`, soonest `next` first, tasks without one last, then by name.
+
+- Linux, `source` `systemd-timer`: `systemctl list-timers --all --output=json` (its text table on a
+  systemd without JSON for it) and one `systemctl show` for the timers and one for the services they
+  start. `schedule` is the timer's `OnCalendar` as systemd normalises it and its `On…Sec` settings,
+  joined with `; `; `command` the service's `ExecStart` argument lists; `user` its `User=` or
+  `root`; `file` the timer's unit file; `enabled` whether the timer is active; `last_result` the
+  service's `Result` once the timer has run.
+- Linux, `source` `cron`: `/etc/crontab` and `/etc/cron.d/*` (with their user column), the scripts
+  in `/etc/cron.{hourly,daily,weekly,monthly}/` (names only: `schedule` is the folder's name,
+  `schedule_text` "every day" and the like), and the user crontabs in `/var/spool/cron/crontabs/*`
+  (or `/var/spool/cron/*`) as root; without root only `crontab -l` for SimpleAdmin's own account,
+  and a note says so. Files cron or run-parts never run are listed with `enabled` `false` and
+  `off_reason` saying why. Names: where `/etc/debian_version` exists (Debian, Ubuntu), a name in
+  `/etc/cron.d` or `cron.*` with anything but letters, digits, `-` and `_` (`*.dpkg-old`, any
+  dot), in both places. Elsewhere (cronie: Fedora, RHEL, Arch, Alpine), in `/etc/cron.d` names
+  starting with `#` or ending in `~`, `.rpmsave`, `.rpmorig` or `.rpmnew` (crond's rule), and in `cron.*` names ending
+  in `~`, `,`, `,v`, `.rpmsave`, `.rpmorig`, `.rpmnew`, `.swp` or `.cfsaved` (cronie's run-parts);
+  hidden names are skipped everywhere and not listed. `off_reason` names the rule. And a `cron.*`
+  script that isn't a regular file (a link to one counts) with an execute bit for anyone, since
+  run-parts runs as root. `name` is the command's first word; `last` and `last_result` are `null`.
+- macOS, `source` `launchd`: the property lists with `StartCalendarInterval` or `StartInterval` in
+  `/Library/LaunchDaemons`, `/Library/LaunchAgents`, the user's `~/Library/LaunchAgents`, and
+  Apple's in `/System/Library/LaunchDaemons` and `/System/Library/LaunchAgents` (labels starting
+  `com.apple.`, which the page hides unless **Show Apple's tasks** is ticked). `schedule` is the
+  plist's keys as written (`Hour 3, Minute 15`, `StartInterval 3600`); `user` is `UserName` or
+  `root` for a daemon, you for your own agent, `null` for an agent in `/Library/LaunchAgents`
+  (each signed-in user's); `enabled` whether launchd has it loaded (in `launchctl print system`
+  or `gui/<uid>`) and `last_result` its last exit status there (`null` before its first run).
+  `last` is `null`: launchd doesn't say. Plus `crontab -l` as on Linux.
+- `schedule_text` is the schedule in plain words for the simple cases only (a fixed minute and
+  hour, `*/n`, weekday lists and ranges, a day of the month, `@daily` and friends, and the same
+  shapes of `OnCalendar` and `StartCalendarInterval`), else `null` and the page shows `schedule`
+  as written. `next` (Unix seconds) is computed for those simple cron schedules and for every
+  `StartCalendarInterval`, in the computer's local time; systemd gives its own; otherwise `null`.
+- `last_result` is `null` or `{ok, text}` (`"Succeeded"`, `"Exit status 1"`, …). `files_path` is
+  `file` relative to `FILE_ROOT` (for Files), or `null` when it is outside it or there is no file.
+  `id` is unique within the answer and only used by the page to keep its place.
+- `enabled` `false` comes with `off_reason`, a sentence for the page ("launchd hasn't loaded
+  it.", "The timer isn't active.", the cron reasons above); otherwise `off_reason` is `null`.
+- `notes` say what couldn't be read (a crontab, a timer listing, a malformed plist outside
+  `/System`) or what needs root. Each source (systemd timers, cron files, launchd jobs, your own
+  crontab) that fails, whatever the reason, becomes a note and the others are still listed; an
+  account without a passwd entry (a container run with `--user`) goes by its user ID, and without
+  an absolute `$HOME` either, no folder is read as yours (`~/Library/LaunchAgents` is left out). Files over
+  1 MiB are skipped.
 
 ## Logs
 

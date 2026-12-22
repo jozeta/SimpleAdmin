@@ -73,6 +73,8 @@ src/py/NN-*.py     macOS/Linux backend, in numbered parts joined in order by bui
                    (STATE_DIR/terminal-commands.json, whole-list replace with a version); 57-power: restart and shut
                    down, run a second after the answer; 58-services: systemd units
                    and launchd jobs, ids checked against the listing before any tool runs;
+                   58b-scheduled: Services' Scheduled view, read-only: systemd timers, cron and
+                   launchd jobs with a schedule, cron in plain words for the simple cases;
                    59-logs: journald, the macOS unified log, syslog files and SimpleAdmin's own
                    record, searched newest first with a 20 s cap, and counted for the overview)
 src/ps/NN-*.ps1    Windows backend: system actions in PowerShell

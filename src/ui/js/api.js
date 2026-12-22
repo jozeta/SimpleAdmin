@@ -201,6 +201,7 @@ export const powerApi = {
 export const servicesApi = {
   list: () => request("GET", "/api/services"),
   info: (id) => request("GET", `/api/services/info?id=${encodeURIComponent(id)}`),
+  scheduled: () => request("GET", "/api/services/scheduled"),
   action: (id, action) => request("POST", "/api/services/action", { id, action }),
 };
 

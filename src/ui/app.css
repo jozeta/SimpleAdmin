@@ -689,6 +689,33 @@ body { min-height: 100dvh; }
   .sa-svc-count { margin-left: 0; width: 100%; }
   .sa-svc-tools .sa-proc-search { max-width: none; }
 }
+/* Services: Services | Scheduled, and the scheduled tasks' table */
+.sa-svc-toolset { display: contents; }
+.sa-svc-toolset[hidden] { display: none; }
+.sa-svc-views { margin-bottom: var(--lg-space-s); }
+.sa-sched-notes { margin: 0 0 var(--lg-space-s); padding-left: 1.2em; display: grid; gap: 2px; }
+.sa-sched { table-layout: fixed; }
+.sa-sched td { vertical-align: middle; height: auto; padding: 4px 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.sa-sched .sa-sched-next, .sa-sched .sa-sched-last { width: 18ch; }
+.sa-sched .sa-sched-result { width: 17ch; }
+.sa-sched .sa-sched-source { width: 15ch; }
+.sa-sched .sa-sched-name .sa-svc-name { white-space: normal; overflow-wrap: anywhere; margin: 0 0 0 -4px; }
+.sa-sched-raw { font-family: var(--lg-mono); font-size: var(--lg-fs-small); overflow-wrap: anywhere; }
+@media (max-width: 767.98px) {
+  .sa-sched, .sa-sched tbody { display: block; }
+  .sa-sched thead { display: none; }
+  .sa-sched tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2px var(--lg-space-s); padding: var(--lg-space-s) var(--lg-space-m); align-items: center; }
+  .sa-sched tbody tr + tr { box-shadow: inset 0 1px 0 var(--lg-line); }
+  .sa-sched tbody tr + tr td { box-shadow: none; }
+  .sa-sched td { display: block; padding: 0; width: auto !important; min-width: 0; }
+  .sa-sched td[data-label]::before { content: attr(data-label) " "; color: var(--lg-muted); font-size: var(--lg-fs-label); }
+  .sa-sched td.sa-sched-name { grid-area: 1 / 1 / 2 / 2; }
+  .sa-sched td.sa-sched-result { grid-area: 1 / 2 / 2 / 3; justify-self: end; }
+  .sa-sched td.sa-sched-when { grid-area: 2 / 1 / 3 / 3; }
+  .sa-sched td.sa-sched-next { grid-area: 3 / 1; }
+  .sa-sched td.sa-sched-last { grid-area: 3 / 2; }
+  .sa-sched td.sa-sched-source { grid-area: 4 / 1 / 5 / 3; }
+}
 .sa-proc-tile-note[hidden], .sa-proc-meter[hidden], .sa-proc-ended[hidden] { display: none; }
 .sa-proc-ended { margin: 0 0 var(--lg-space-s); color: var(--lg-warn-text); font-weight: 600; }
 .sa-ed-ended { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lg-space-s) var(--lg-space-m); margin: 0 0 var(--lg-space-s);

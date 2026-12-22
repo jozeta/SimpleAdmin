@@ -804,6 +804,7 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", "/api/processes/info"): self._api_processes_info,
             ("GET", "/api/services"): self._api_services,
             ("GET", "/api/services/info"): self._api_services_info,
+            ("GET", "/api/services/scheduled"): self._api_services_scheduled,
             ("POST", "/api/services/action"): self._api_services_action,
             ("GET", "/api/updates"): self._api_updates,
             ("POST", "/api/updates/check"): self._api_updates_check,
@@ -1174,6 +1175,12 @@ class Handler(BaseHTTPRequestHandler):
         result = self._service_call(self.server.services.info, self._query().get("id", ""))
         if result is not _FAILED:
             self._json(200, result)
+
+    def _api_services_scheduled(self, token):
+        body = self.server.scheduled.listing()
+        for task in body["tasks"]:
+            task["files_path"] = self.server.files_path(task["file"])
+        self._json(200, body)
 
     def _api_services_action(self, token):
         body = self._read_json()
@@ -1747,6 +1754,7 @@ class Server(ThreadingHTTPServer):
         self.files = FileArea(settings.file_root)
         self.processes = Processes(elevated=self.is_elevated)
         self.services = Services(elevated=self.is_elevated)
+        self.scheduled = Scheduled(elevated=self.is_elevated)
         self.updates = Updates(elevated=self.is_elevated,
                                power_pending=lambda: self.power.pending())
         self.power = Power(elevated=self.is_elevated, busy=self.updates.busy_reason)

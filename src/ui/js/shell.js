@@ -393,7 +393,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     } else if (sec.id === "security") {
       view = mountSecurity(page);
     } else if (sec.id === "services") {
-      view = mountServices(page);
+      view = mountServices(page, { goToFile: visibleSections().some((x) => x.id === "files") ? goToFile : null });
     } else if (sec.id === "updates") {
       view = mountUpdates(page);
     } else if (sec.id === "power") {
