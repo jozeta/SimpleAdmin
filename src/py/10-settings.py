@@ -150,6 +150,12 @@ def load_settings(ns):
                           low=1, high=64)
     log_file = _optional(ns, "LOG_FILE", "", (str,), "text (a file path, or empty)")
     read_only = _optional(ns, "READ_ONLY", False, (bool,), "True or False")
+    allow_empty = _optional(ns, "ALLOW_EMPTY_PASSWORD", False, (bool,), "True or False")
+    if password == "" and not allow_empty:
+        raise SettingsError(
+            "PASSWORD is empty, so anyone on the allowed networks could log in. Set PASSWORD in "
+            "the settings at the top of this file, or set ALLOW_EMPTY_PASSWORD = True to start "
+            "without one.")
 
     return Settings(
         password=password, port=port, bind=bind, https=https,

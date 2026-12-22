@@ -52,6 +52,21 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("ALLOWED_NETWORKS", str(cm.exception))
         self.assertIn("192.168.1.0/24", str(cm.exception))
 
+    def test_empty_password_refused_unless_allowed(self):
+        for ns in (base(PASSWORD=""), base(PASSWORD="", ALLOW_EMPTY_PASSWORD=False)):
+            with self.assertRaises(sa.SettingsError) as cm:
+                sa.load_settings(ns)
+            self.assertIn("PASSWORD", str(cm.exception))
+            self.assertIn("ALLOW_EMPTY_PASSWORD = True", str(cm.exception))
+        self.assertEqual(sa.load_settings(base(PASSWORD="", ALLOW_EMPTY_PASSWORD=True)).password,
+                         "")
+        self.assertEqual(sa.load_settings(base(ALLOW_EMPTY_PASSWORD=True)).password, "pw")
+
+    def test_allow_empty_password_must_be_true_or_false(self):
+        with self.assertRaises(sa.SettingsError) as cm:
+            sa.load_settings(base(ALLOW_EMPTY_PASSWORD="yes"))
+        self.assertIn("ALLOW_EMPTY_PASSWORD", str(cm.exception))
+
     def test_empty_paths_default(self):
         s = sa.load_settings(base(FILE_ROOT="", STATE_DIR=""))
         self.assertEqual(s.file_root, sa.Path("~").expanduser())

@@ -51,10 +51,14 @@ class PartsTests(unittest.TestCase):
         # What the page's terminal answers by itself to queries in the output.
         for report in (b"\x1b[12;40R", b"\x1b[0n", b"\x1b[?1;2c", b"\x1b[>0;276;0c", b"\x1b[I",
                        b"\x1b[O", b"\x1b]11;rgb:0d0d/1111/1717\x1b\\", b"\x1b]10;rgb:e6/ed/f3\x07",
-                       b"\x1bP1$r0m\x1b\\", b"\x1b[12;40R\x1b[0n", b"\x1b[?12;40R"):
+                       b"\x1bP1$r0m\x1b\\", b"\x1b[12;40R\x1b[0n", b"\x1b[?12;40R",
+                       # mode reports (DECRQM) and window size reports (CSI 18 t and the like)
+                       b"\x1b[?1;2$y", b"\x1b[4;0$y", b"\x1b[8;24;80t", b"\x1b[4;480;640t",
+                       b"\x1b[6;16;8t", b"\x1b[?2004;1$y\x1b[0n"):
             self.assertTrue(sa.is_terminal_report(report), report)
         for typed in (b"x", b"\x1b", b"\x1b[A", b"ls\r", b"\x1b[12;40Rx", b"", b"\x03",
-                      b"\x1b[<0;10;5M", b"\x1b[200~text\x1b[201~",
+                      b"\x1b[<0;10;5M", b"\x1b[200~text\x1b[201~", b"\x1b[?1;2$yx",
+                      b"\x1b[8;24;80tls\r",
                       # no control character inside an OSC or DCS answer (a CR would be Enter)
                       b"\x1b]11;x\ry\x07", b"\x1b]11;x\ny\x1b\\", b"\x1bPx\ry\x1b\\",
                       b"\x1b]11;x\x1b[201~\x07"):

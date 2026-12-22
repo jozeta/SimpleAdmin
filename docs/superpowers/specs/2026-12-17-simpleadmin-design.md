@@ -68,8 +68,8 @@ services for one OS, or bare scripts with little or no login.
   PowerShell 5.1 (Windows 10 1809+ / Server 2019+, for ConPTY); should also run in PowerShell 7 on
   Windows. PowerShell is not used on macOS/Linux.
 - **Password:** stored in plain text in the config block, as the user wants to edit it there. No
-  rules on length or strength: it is the user's call. If it is empty the console prints a warning,
-  and that is all.
+  rules on length or strength: it is the user's call. If it is empty SimpleAdmin refuses to start
+  unless `ALLOW_EMPTY_PASSWORD` is true; then the console prints a warning (decided 2026-12-22).
 - **Privileges:** runs as whoever starts it. Actions that need admin/root (shutdown, restart,
   other users' processes, most services, updates) show a clear "run as administrator/root to use
   this" message instead of failing silently. The UI shows whether it runs elevated.
@@ -133,7 +133,8 @@ The first lines of each dist file, clearly marked, with a comment on every setti
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `PASSWORD` | `""` | Login password, plain text |
+| `PASSWORD` | `""` | Login password, plain text; empty refuses to start |
+| `ALLOW_EMPTY_PASSWORD` | `false` | Start with an empty password anyway (with a warning), decided 2026-12-22 |
 | `PORT` | `8443` | Port to listen on |
 | `BIND` | `"0.0.0.0"` | Address to listen on |
 | `HTTPS` | `true` | Self-signed HTTPS (see below) |

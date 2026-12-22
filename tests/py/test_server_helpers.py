@@ -234,6 +234,32 @@ class ServerListenerTests(unittest.TestCase):
         self.addCleanup(server.server_close)
         return server
 
+    def test_connection_cap_per_address(self):
+        server = self.serve("127.0.0.1")
+        per = sa.MAX_CONNECTIONS_PER_ADDRESS
+        self.assertLess(per * 2, sa.MAX_CONNECTIONS)
+        one = ("192.168.1.9", 50000)
+        self.assertEqual([server.verify_request(None, one) for _ in range(per + 1)],
+                         [True] * per + [False])
+        # IPv6 counts by /64: a machine can take address after address in its network
+        self.assertEqual([server.verify_request(None, (f"fd00::{i + 1:x}", 1, 0, 0))
+                          for i in range(per + 1)], [True] * per + [False])
+        self.assertTrue(server.verify_request(None, ("fd00:0:0:1::1", 1, 0, 0)))
+        self.assertTrue(server.verify_request(None, ("::ffff:192.168.1.10", 1, 0, 0)))
+        server.release_slot(one)
+        self.assertTrue(server.verify_request(None, one))
+        self.assertFalse(server.verify_request(None, one))
+
+    def test_connection_cap_overall(self):
+        server = self.serve("127.0.0.1")
+        taken = 0
+        for i in range(sa.MAX_CONNECTIONS):
+            taken += server.verify_request(None, (f"10.0.0.{i + 1}", 1))
+        self.assertEqual(taken, sa.MAX_CONNECTIONS)
+        self.assertFalse(server.verify_request(None, ("10.0.1.1", 1)))
+        server.release_slot(("10.0.0.1", 1))
+        self.assertTrue(server.verify_request(None, ("10.0.1.1", 1)))
+
     def test_binding_never_looks_up_the_computers_name(self):
         # http.server's server_bind asks getfqdn, which for 0.0.0.0 resolves this computer's own
         # name with no time limit: a start-up could hang there

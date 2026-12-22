@@ -134,8 +134,21 @@ The design limits who can reach the login, protects the session, and keeps each 
 ### Top risks
 
 1. **A weak or empty password** on a reachable machine. Anyone who can reach the login owns the
-   computer. Mitigations: the network allow-list, per-address and global login back-off, a start-up
-   warning for an empty password, and the dashboard's reachability lines.
+   computer. Mitigations: the network allow-list, per-address and global login back-off (an address
+   that keeps guessing gets about 9 guesses in its first 15 minutes, then about 1 per 15 minutes;
+   past 60 failures in 15 minutes addresses with fewer than 2 failures share one try every 20 s, and
+   past 120 every address does (those past 2 failures from a second allowance of their own, so they
+   can't take the tries of addresses without 2 failures in the last 15 minutes, such as the owner
+   after a typo), so no 15 minutes hold more than 217 failed attempts however many addresses are
+   used, apart from up to 2 after each sign-in; a recent sign-in, within the hour, survives one
+   typo; during a sustained flood an owner without a recent sign-in competes with the attacker's
+   addresses without 2 failures in the last 15 minutes for the shared tries and may be shut out
+   while it lasts, and restarting SimpleAdmin, which keeps this state in memory only, clears it; on
+   a shared IPv6 /64 or NAT address the owner's sign-in also resets the address's own count (its
+   earlier failures still count toward the global limits; the sign-in itself uses no shared try) and
+   lets up to 2 failures from it skip the global rules, which a neighbour behind it can use), no
+   start with an empty password unless `ALLOW_EMPTY_PASSWORD` is set (and then a start-up warning
+   and a Security check), and the dashboard's reachability lines.
 2. **Exposure beyond the LAN.** An allow-list that admits public addresses, a router port forward, a
    tunnel (cloudflared, ngrok) or a reverse proxy. The dashboard warns about direct exposure it can
    see; tunnels, reverse proxies and port forwards that rewrite the client address are invisible to
