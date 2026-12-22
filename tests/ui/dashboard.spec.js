@@ -44,6 +44,10 @@ test("Stop shows the stopped state", async ({ page, server }) => {
 
 test("server going away shows the stopped state", async ({ page, server }) => {
   await login(page, server);
+  // Nothing listens on the port any more. Another test's server may bind the freed port at once and
+  // answer "not logged in", so the page's check after the socket closes is refused here, as it would
+  // be with the port closed.
+  await page.route("**/api/session", (route) => route.abort("connectionrefused"));
   await server.stop();
   await expect(page.getByText("SimpleAdmin has stopped. Start it again on the machine, then reload this page.")).toBeVisible({ timeout: 8000 });
 });
