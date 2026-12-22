@@ -954,7 +954,7 @@ class TooLargeEntryFilterTests(unittest.TestCase):
             end = int(argv[argv.index("--end") + 1][1:])
             for t in range(end, start - 1, -1):
                 stamp = time.strftime("%Y-%m-%d %H:%M:%S.000000%z", time.localtime(t))
-                yield json.dumps(dict(UNIFIED, timestamp=stamp, eventMessage="t%d" % t))
+                yield json.dumps(dict(UNIFIED, timestamp=stamp, eventMessage=f"t{t}"))
             if start <= NOW - 30 <= end:
                 yield cut_line('{"eventMessage":"' + "z" * 300, 3_000_000)
         logs = sa.Logs(platform="darwin", elevated=True, lines=FakeLines(lines),
