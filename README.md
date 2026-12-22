@@ -5,108 +5,56 @@ Start it when you need it, open the address it prints from a phone, tablet or la
 local network, and stop it when you're done. It needs no installation, packages or service.
 
 - **macOS and Linux:** `simpleadmin.py` (Python 3.9 or newer, standard library only)
-- **Windows:** `simpleadmin.ps1` (the built-in Windows PowerShell 5.1)
+- **Windows:** `simpleadmin.ps1` (the built-in Windows PowerShell 5.1), not released yet
 
-**Version:** 0.7.3 · **Status:** early development. Every section works on the macOS/Linux
-server; the Windows server is next. Sections not built for Windows yet are described as they
-will be in version 1.0. The [milestones](#roadmap) show what exists so far.
+**Version:** 0.7.3 · **Status:** the first release for **macOS and Linux**; every section works
+there. The Windows server is not released yet: `simpleadmin.ps1` in this repository only prints
+"Server not implemented yet". Version 1.0 follows with it. The [roadmap](#roadmap) shows what
+exists so far.
 
 ## What's new
 
-### 0.7.3
+### 0.7.3: the first release for macOS and Linux
 
-- Fixed: below 1024 px (a tablet in portrait), Processes lists programs as cards, so names and the tree stay readable (the table's Name column was too narrow there).
+Everything in [Features](#features) works on macOS and Linux: the live dashboard with hardware and
+temperatures, files and the editor, processes with their tree, details and ports, a real
+terminal with saved commands, services and scheduled tasks, logs with an overview and live
+follow, users and groups, security checks, updates, power, sessions and a read-only mode.
 
-### 0.7.2
+Changes since 0.7.2:
 
-- Fixed: SimpleAdmin could hang at start-up where looking up the computer's own name never answers (no network, a name no DNS server knows). It now waits at most 2 seconds for it and starts without those addresses.
-- Accessibility and small screens: keyboard focus is kept after bulk actions, Refresh and the
-  permissions question; the process tree and search results are read out; Ports and Scheduled
-  show cards on tablets; long names no longer overlap; toasts stay clear of the tab bar and the
-  idle countdown.
+- Fixed: below 1024 px (a tablet in portrait), Processes lists programs as cards, so names and
+  the tree stay readable (the table's Name column was too narrow there).
 
-### 0.7.1
+Every earlier version is in [CHANGELOG.md](CHANGELOG.md).
 
-- Fixed: on Linux, a process's open-files total could be one more than the files listed.
-
-### 0.7.0
-
-- **Terminal preferences and saved commands** (macOS and Linux): font size and cursor style per
-  browser, and a **Commands** menu of saved commands that are pasted into the shell, never run.
-  See [How to](#how-to).
-- **Files: search, select several, permissions** (macOS and Linux): search below the open folder
-  by name (`*` and `?` work) or also inside text files; tick several items to copy, move or
-  delete them together; edit read, write and execute, and (as root) the owner and group, in
-  **Properties**. See [How to](#how-to).
-- **Hardware and temperatures on the dashboard** (macOS and Linux): a **Hardware** card with the
-  processor, memory, machine and every disk (type, size, where it is mounted and its health), and
-  on Linux a **Temperatures** card with the hottest sensor and every reading and fan. See
-  [How to](#how-to).
-- **Read-only mode** (macOS and Linux): `READ_ONLY = True` lets every section be looked at and
-  nothing be changed; the terminal is off. See [How to](#how-to).
-- **Sessions**: see every browser signed in to SimpleAdmin (address, browser, when it signed in
-  and was last active) and sign one or all others out. See [How to](#how-to).
-- **Release checksums**: `dist/SHA256SUMS` to check a download with. See
-  [Verify your download](#verify-your-download).
-- **Files and the editor** (macOS and Linux): browse the folder SimpleAdmin may use, upload
-  (several at once, or drag and drop), download, new folder, rename and delete; open text files up
-  to 1 MB in an editor with line numbers, syntax colours and the cursor's line and column, that
-  won't overwrite changes made elsewhere. Icons by
-  file type, hidden files only when you ask for them, and a right-click menu with new file, cut,
-  copy, paste, move to, copy to and properties. See [How to](#how-to).
-- **Logs** (macOS and Linux): search the system log or SimpleAdmin's own record of logins and
-  changes, by text, whole word or regular expression, level, time and source; highlight terms in
-  their own colours, open an entry for every field and the minutes around it, and export what you
-  found. An overview counts every match in the range on a timeline by level, with the busiest
-  sources; ready-made searches cover logins, sudo, account changes, crashes and the firewall.
-  See [How to](#how-to).
-- **Services** (macOS and Linux): every systemd service or launchd job with whether it is running,
-  stopped or failed; start, stop and restart (each after a confirmation), and details of each.
-  **Scheduled** lists the tasks that run on a schedule (systemd timers, cron, launchd), read-only.
-  See [How to](#how-to).
-- **Security section** (macOS and Linux): a read-only list of this computer's basic protections
-  (firewall, disk encryption, automatic updates and the updates waiting; on macOS also
-  Gatekeeper, SIP, automatic login, the guest account, stealth mode and sharing; on Linux SSH,
-  AppArmor/SELinux, accounts with root rights, empty passwords, automatic login, kernel hardening
-  and time sync) and of SimpleAdmin's own settings, each with what to change. See
-  [How to](#how-to).
-- **Reachability on the dashboard**: the system card says whether other devices on your network can
-  reach SimpleAdmin and whether the internet can. See [How to](#how-to).
-
-### 0.2.0
-
-- **Users and groups** (macOS and Linux): create users, change their groups, reset passwords, lock
-  and unlock, and delete them, with safeguards that keep the computer from losing its last
-  administrator or the account SimpleAdmin runs as. See [How to](#how-to).
-- **Live dashboard**: CPU, memory and GPU graphs on a fixed 0–100 % scale, the fullest disk, a
-  system card, and an idle countdown with "Keep running".
-- Login, the app shell (sidebar, or a bottom bar on phones), dark and light themes.
-- Hardening: request-body time limits, refused requests don't count as activity, `PORT` checked.
-
-Older versions are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Who it's for
 
 SimpleAdmin is for anyone who looks after a machine (a home server, a lab box, a family PC, a
 small office server) and sometimes wants to manage it from another device without setting up a full
 admin panel such as Cockpit, Webmin or Windows Admin Center. Those tools are installed services and
-work on one operating system. SimpleAdmin is one file that works the same on Windows, macOS and
-Linux, and runs only while you need it.
+work on one operating system. SimpleAdmin is one file that runs only while you need it, on macOS and
+Linux today and on Windows with the same page once the Windows server is released.
 
-## Features (planned for 1.0)
+## Features
+
+Everything below works on macOS and Linux. The Windows server will have the same sections
+(PowerShell as the terminal's shell, Windows services and scheduled tasks); it is not released
+yet.
 
 | Area | What you can do |
 |---|---|
-| Dashboard | Live CPU, memory and GPU graphs, the fullest disk, plus uptime, hostname, OS and IP addresses, and two lines saying whether SimpleAdmin is reachable from your local network and from the internet. Hardware (processor, memory, machine, disks with type, mounts and health) and, on Linux, temperatures and fans. GPU usage shows where the system reports it without administrator rights (macOS, AMD and NVIDIA on Linux, Windows) |
-| Files | Browse, upload (drag and drop), download, new file and folder, rename, cut, copy, paste, move, delete and properties from a right-click menu; search by name or contents; select several to copy, move or delete; change permissions, owner and group; inside `FILE_ROOT` (macOS and Linux; Windows follows) |
+| Dashboard | Live CPU, memory and GPU graphs, the fullest disk, plus uptime, hostname, OS and IP addresses, and two lines saying whether SimpleAdmin is reachable from your local network and from the internet. Hardware (processor, memory, machine, disks with type, mounts and health) and, on Linux, temperatures and fans. GPU usage shows where the system reports it without administrator rights (macOS, AMD and NVIDIA on Linux) |
+| Files | Browse, upload (drag and drop), download, new file and folder, rename, cut, copy, paste, move, delete and properties from a right-click menu; search by name or contents; select several to copy, move or delete; change permissions, owner and group; inside `FILE_ROOT` |
 | Editor | Open and save text files (UTF-8, up to 1 MB) in the browser, with line numbers, syntax colours, "Line X of N, column C" and a check for changes made elsewhere |
-| Processes | Every process with name, PID, user, CPU and memory, sortable and searchable and refreshed every 3 s, as a list or a tree; the ports in use and the program behind each; a process's details (parent, children, working folder, open files, connections); end or force-end a process after a confirmation; start a command (macOS and Linux; Windows follows) |
+| Processes | Every process with name, PID, user, CPU and memory, sortable and searchable and refreshed every 3 s, as a list or a tree; the ports in use and the program behind each; a process's details (parent, children, working folder, open files, connections); end or force-end a process after a confirmation; start a command |
 | Terminal | A real terminal (bash/zsh, or PowerShell on Windows) with colours and full-screen programs, your own font size and cursor, and saved commands to paste |
-| Services | Every service with its state; start, stop or restart one; the scheduled tasks (systemd timers, cron and launchd jobs) with their next and last run, read-only (systemd and launchd built; Windows services and scheduled tasks follow) |
-| Logs | Search the system log (journald, the macOS unified log or syslog) and SimpleAdmin's own record of who did what: text, whole word or regular expression, levels, a time range, source, PID, user and terms to leave out; matches and up to five highlight terms marked; every field of an entry and the minutes around it; an overview timeline with counts by level and the busiest sources; ready-made searches for logins, sudo, account changes, crashes and the firewall; any file in /var/log, rotated `.gz` files too; export as CSV or JSON (macOS and Linux; Windows follows) |
+| Services | Every service with its state; start, stop or restart one; the scheduled tasks (systemd timers, cron and launchd jobs) with their next and last run, read-only |
+| Logs | Search the system log (journald, the macOS unified log or syslog) and SimpleAdmin's own record of who did what: text, whole word or regular expression, levels, a time range, source, PID, user and terms to leave out; matches and up to five highlight terms marked; every field of an entry and the minutes around it; an overview timeline with counts by level and the busiest sources; ready-made searches for logins, sudo, account changes, crashes and the firewall; any file in /var/log, rotated `.gz` files too; export as CSV or JSON |
 | Updates | See pending OS and package updates and apply all or some of them |
 | Power | Restart or shut down the machine |
-| Security | Read-only checks of the firewall, disk encryption, automatic updates and other basic protections, and of SimpleAdmin's own settings, each with what to change (macOS and Linux; Windows follows) |
+| Security | Read-only checks of the firewall, disk encryption, automatic updates and other basic protections, and of SimpleAdmin's own settings, each with what to change |
 | Users | List users and groups; create, reset a password, lock or unlock, change groups, delete (macOS and Linux; needs root) |
 
 The UI is built on the Låda Glass design system. It has dark and light themes, works on phones,
@@ -114,18 +62,18 @@ tablets and desktops, and respects reduced-motion settings.
 
 ## Installation
 
-There is nothing to install. Copy the one file for your system to the machine:
+There is nothing to install. Download `simpleadmin.py` (and `SHA256SUMS`, to check it) from the
+latest [release](https://github.com/jozeta/SimpleAdmin/releases), or take
+`dist/simpleadmin.py` from this repository, and copy it to the machine. The Windows file,
+`simpleadmin.ps1`, comes with a later release.
 
-- macOS / Linux: `dist/simpleadmin.py`
-- Windows: `dist/simpleadmin.ps1`
-
-The same files will also be attached to each GitHub release, with `SHA256SUMS`. On a fresh Mac,
+On a fresh Mac,
 the first run of `python3` asks to install Apple's Command Line Tools; that is the only exception
 to "nothing to install".
 
 ### Verify your download
 
-`dist/SHA256SUMS` holds the SHA-256 checksum of both files. Check your copy **before** you edit
+`SHA256SUMS` (attached to each release, and in `dist/`) holds the SHA-256 checksum of the files. Check your copy **before** you edit
 its settings: setting the password changes the file, so an edited copy never matches.
 
 macOS / Linux, with `SHA256SUMS` in the same folder:
@@ -136,7 +84,7 @@ shasum -a 256 -c SHA256SUMS --ignore-missing   # simpleadmin.py: OK
 
 (`sha256sum -c SHA256SUMS --ignore-missing` does the same on Linux.)
 
-Windows, in PowerShell:
+Windows, in PowerShell (once the Windows server is released):
 
 ```powershell
 (Get-FileHash .\simpleadmin.ps1 -Algorithm SHA256).Hash.ToLower()
@@ -150,7 +98,8 @@ would never match.
 
 - Linux with Python 3.9+: current Debian, Ubuntu 22.04+, Fedora, RHEL/Rocky 9, Arch, openSUSE
 - macOS with the Command Line Tools (Python 3.9+)
-- Windows 10 1809+ / Windows Server 2019+ (Windows PowerShell 5.1; PowerShell 7 also works)
+- Windows (not released yet): Windows 10 1809+ / Windows Server 2019+, with Windows PowerShell
+  5.1 or PowerShell 7
 
 ## Running it
 
@@ -160,7 +109,7 @@ macOS / Linux:
 python3 simpleadmin.py          # or: sudo python3 simpleadmin.py, for admin features
 ```
 
-Windows (in PowerShell; "Run as administrator" for admin features):
+Windows, once released (in PowerShell; "Run as administrator" for admin features):
 
 ```powershell
 Unblock-File .\simpleadmin.ps1   # once, for a downloaded copy
@@ -216,7 +165,8 @@ mode, refresh, terminals, log file) once it is merged.
   yours. **Sign out** ends one other browser's session at once (its open terminals close and it
   must log in again); **Sign out all others** ends every one but yours. Both ask first. Use
   **Log out** for your own.
-- **Reach it through the Windows firewall:** run it as administrator. It then adds a temporary
+- **Reach it through the Windows firewall** (once the Windows server is released): run it as
+  administrator. It then adds a temporary
   firewall rule for its port and removes it when it stops.
 - **Find something in the logs:** open **Logs**. It shows critical, error and warning entries of
   the last 15 minutes, newest first. Type in the search box (Text finds the words anywhere, Word
@@ -500,14 +450,19 @@ problem.
 
 ## Roadmap
 
-1. **0.2 Foundation:** both servers, config block, network allow-list, HTTPS, login, idle timeout,
-   dashboard
+Done on macOS and Linux:
+
+1. **0.2 Foundation:** config block, network allow-list, HTTPS, login, idle timeout, dashboard
 2. **0.3 Files and processes**, including the editor
 3. **0.4 Terminal**
 4. **0.5 Services and logs**
 5. **0.6 Updates and power**
-6. **0.7 Users and groups** (macOS and Linux built; Windows follows with the Windows server)
-7. **1.0** Polish, accessibility and security review, screenshots
+6. **0.7 Users and groups**, security checks, hardware, sessions, read-only mode, and polish
+   (accessibility, small screens, screenshots)
+
+Next:
+
+7. **1.0** The Windows server, with every section, released together with macOS and Linux
 
 Possible later (not decided): **Remote screen**, the computer's desktop in the browser through the
 remote-desktop server it already has (VNC on macOS and Linux first, Windows Remote Desktop later).
