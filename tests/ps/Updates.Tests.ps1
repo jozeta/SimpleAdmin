@@ -197,6 +197,20 @@ Describe 'The process an install runs in' {
         do { $left = @(Get-ChildItem ([IO.Path]::GetTempPath()) -Filter 'simpleadmin-updates-*' | Where-Object { $old -notcontains $_.Name }) } while ($left -and [DateTime]::UtcNow -lt $until)
         $left.Count | Should -Be 0
     }
+    It 'keeps text as text, whichever quote is in it' {
+        foreach ($code in 0x27, 0x2018, 0x2019, 0x201A, 0x201B) {
+            $text = "a$([char]$code); 'b' + `$(1)$([char]$code)"
+            $list = [SimpleAdmin.UpdateRunner]::List([string[]]@($text, 'c'))
+            $got = @([scriptblock]::Create($list).Invoke())
+            $got.Count | Should -Be 2 -Because "$code"
+            $got[0] | Should -BeExactly $text
+        }
+    }
+    It 'takes only plain ids' {
+        $row = { param($id) "Name   Id                Version   Available`r`n$('-' * 45)`r`nApp    $($id.PadRight(18))1.0       2.0" }
+        foreach ($id in "A.B$([char]0x2019);x", 'A.B;x', '-A.B', 'A.B$x') { @([SimpleAdmin.Winget]::Parse((& $row $id))).Count | Should -Be 0 -Because $id }
+        @([SimpleAdmin.Winget]::Parse((& $row 'Microsoft.VC++_1-x'))).Count | Should -Be 1
+    }
     It 'fits every script on a command line' {
         foreach ($text in [SimpleAdmin.WindowsUpdates]::new((Get-SaUpdateScript)).Scripts(@(1..60 | ForEach-Object { [guid]::NewGuid().ToString() }))) {
             [SimpleAdmin.UpdateRunner]::Arguments($text).Length | Should -BeLessThan 32000

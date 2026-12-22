@@ -55,7 +55,8 @@ namespace SimpleAdmin
             return "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
         }
 
-        static string Literal(string text) { return "'" + text.Replace("'", "''") + "'"; }
+        // Text as a PowerShell literal. PowerShell ends one at a curly quote too, so each kind is doubled.
+        public static string Literal(string text) { return "'" + Regex.Replace(text, "['\u2018-\u201B]", "$0$0") + "'"; }
 
         public static string List(string[] items)
         {
@@ -155,7 +156,8 @@ namespace SimpleAdmin
                 foreach (object item in (IList<object>)updates)
                 {
                     IDictionary<string, object> u = item as IDictionary<string, object>;
-                    if (u != null && Text(u, "id") != null) listing.Updates.Add(UpdateListing.Item(Text(u, "id"), Text(u, "name"), null, null, On(u, "restart"), On(u, "security")));
+                    Guid id;
+                    if (u != null && Guid.TryParseExact(Text(u, "id"), "D", out id)) listing.Updates.Add(UpdateListing.Item(Text(u, "id"), Text(u, "name"), null, null, On(u, "restart"), On(u, "security")));
                 }
             return listing;
         }
@@ -268,8 +270,8 @@ namespace SimpleAdmin
                     string id = Column(lines[i], starts[1], starts[2]), name = Column(lines[i], 0, starts[1]);
                     string current = Column(lines[i], starts[2], starts[3]), available = Column(lines[i], starts[3], starts[4]);
                     if (available.Length == 0) return found;  // the line that counts them
-                    // An id cut short can't be asked for.
-                    if (!Regex.IsMatch(id, "\\A[^\\s\"'`$;|&<>(){}\u2026-][^\\s\"'`$;|&<>(){}\u2026]*\\z")) continue;
+                    // Only plain ids: one that was cut short can't be asked for either.
+                    if (!Regex.IsMatch(id, @"\A[A-Za-z0-9][A-Za-z0-9._+-]*\z")) continue;
                     found.Add(UpdateListing.Item(id, name, current, available, false, false));
                 }
             }
@@ -299,7 +301,7 @@ namespace SimpleAdmin
             if (program == null && (!elevated || Find(false) == null)) return null;
             UpdateSource source = new UpdateSource("winget", "Apps (winget)", false, delegate { return Listing(program); }, delegate (string[] ids)
             {
-                return (string)functions["Install-SaWingetApps"] + "exit (Install-SaWingetApps -Winget '" + program.Replace("'", "''") + "' -Ids " + UpdateRunner.List(ids) + ")";
+                return (string)functions["Install-SaWingetApps"] + "exit (Install-SaWingetApps -Winget " + UpdateRunner.Literal(program) + " -Ids " + UpdateRunner.List(ids) + ")";
             });
             if (program == null) source.Skipped = "winget wasn't found in Windows' protected folder, and as administrator SimpleAdmin runs no other copy.";
             return source;
