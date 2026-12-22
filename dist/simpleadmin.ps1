@@ -73,7 +73,7 @@ $STATE_DIR = ''
 # ---- end of settings ----
 
 # Version and embedded web assets. The markers below are replaced by build.py.
-$SaVersion = '0.7.3'
+$SaVersion = '0.8.0'
 
 $SaAssets = @{
     '/assets/app.css' = @{

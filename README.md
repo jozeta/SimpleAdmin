@@ -7,24 +7,35 @@ local network, and stop it when you're done. It needs no installation, packages 
 - **macOS and Linux:** `simpleadmin.py` (Python 3.9 or newer, standard library only)
 - **Windows:** `simpleadmin.ps1` (the built-in Windows PowerShell 5.1), not released yet
 
-**Version:** 0.7.3 · **Status:** the first release for **macOS and Linux**; every section works
+**Version:** 0.8.0 · **Status:** the first release for **macOS and Linux**; every section works
 there. The Windows server is not released yet: `simpleadmin.ps1` in this repository only prints
 "Server not implemented yet". Version 1.0 follows with it. The [roadmap](#roadmap) shows what
 exists so far.
 
 ## What's new
 
-### 0.7.3: the first release for macOS and Linux
+### 0.8.0: the first release for macOS and Linux
 
 Everything in [Features](#features) works on macOS and Linux: the live dashboard with hardware and
 temperatures, files and the editor, processes with their tree, details and ports, a real
 terminal with saved commands, services and scheduled tasks, logs with an overview and live
 follow, users and groups, security checks, updates, power, sessions and a read-only mode.
 
-Changes since 0.7.2:
+Changes since 0.7.3, from a full security review before this release:
 
-- Fixed: below 1024 px (a tablet in portrait), Processes lists programs as cards, so names and
-  the tree stay readable (the table's Name column was too narrow there).
+- **Set a password first.** SimpleAdmin no longer starts with an empty `PASSWORD`; it stops with a
+  message. The new setting `ALLOW_EMPTY_PASSWORD` (default `False`) brings back the old behaviour.
+- **Files:** a change never goes through a link, even one a local user swaps in after you opened
+  the folder; links are shown as links; saving writes through a private temp file; running as
+  root, a copy leaves out hard-linked files.
+- **Copy and paste:** text pasted into the Terminal has control characters removed, so it can't
+  run a command before you press Enter; Processes, Logs, Services and Files show and copy control
+  characters written out (`\x1b`).
+- **Sign-in and connections:** at most 24 connections from one address, and a login back-off that
+  caps guesses from many addresses while letting the owner back in.
+- **Updates, Logs, Processes and Users:** Homebrew runs only when no other account can change it;
+  Arch's `checkupdates` uses a private folder; huge log entries and command lines are shortened;
+  a Unicode line separator in a full name can no longer hide an account.
 
 Every earlier version is in [CHANGELOG.md](CHANGELOG.md).
 
