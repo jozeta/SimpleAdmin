@@ -105,44 +105,342 @@ Describe 'ConnectionSlots' {
 
 Describe 'LoginLimiter' {
     BeforeAll {
-        $script:now = 1000.0
-        $clock = [Func[double]] { $script:now }
+        # A clock without a script block: the long floods below ask it hundreds of thousands of times.
+        if (-not ('SaTestClock' -as [type])) {
+            Add-Type -TypeDefinition 'public class SaTestClock { public double T = 1000; public double Read() { return T; } public System.Func<double> Now { get { return Read; } } }'
+        }
+        # The limiter's constants and what it remembers (private: the server never needs them).
+        function Get-Private($Object, [string]$Name) {
+            $flags = [Reflection.BindingFlags]'NonPublic, Public, Instance, Static'
+            $Object.GetType().GetField($Name, $flags).GetValue($Object)
+        }
+        function New-Limiter { $script:clock = [SaTestClock]::new(); [SimpleAdmin.LoginLimiter]::new($script:clock.Now) }
+        function Get-Recent($Limiter) { (Get-Private $Limiter 'recent').Count }
+        function Get-Tokens($Limiter) { foreach ($b in 'fresh', 'failed') { (Get-Private $Limiter $b).Tokens } }
+        function Set-Tokens($Limiter, [string]$Bucket, [double]$Tokens) {
+            $b = Get-Private $Limiter $Bucket
+            $b.Tokens = $Tokens
+            $b.Counted = $script:clock.T
+        }
+        # Use up the shared tries, as an attacker would have.
+        function Clear-Bucket($Limiter) { foreach ($b in 'fresh', 'failed') { Set-Tokens $Limiter $b 0 } }
+        # More than 60 failures from addresses of their own (4 each, no waits yet).
+        function Invoke-Flood($Limiter) {
+            foreach ($i in 1..16) { foreach ($n in 1..4) { [void]$Limiter.Attempt("10.2.0.$i") } }
+            Get-Recent $Limiter | Should -BeGreaterThan 60
+        }
+        # More than 120 failures: 30 addresses, five each (past the allowance after two).
+        function Invoke-HardFlood($Limiter) {
+            foreach ($n in 1..5) { foreach ($i in 1..30) { [void]$Limiter.Attempt("10.2.1.$i") } }
+            Get-Recent $Limiter | Should -BeGreaterThan 120
+        }
+        # The most of these (sorted) times that fall inside any one 15 minutes.
+        function Get-MostInAWindow([double[]]$Times) {
+            $most = 0; $from = 0
+            for ($i = 0; $i -lt $Times.Count; $i++) {
+                while ($Times[$i] - $Times[$from] -ge 900) { $from++ }
+                $most = [math]::Max($most, $i - $from + 1)
+            }
+            $most
+        }
+    }
+
+    It 'has the constants of the macOS/Linux server' {
+        $limiter = New-Limiter
+        $want = [ordered]@{
+            Free = 4; Base = 30; Cap = 900; GlobalWindow = 900; GlobalCeiling = 60; GlobalHard = 120; GlobalAllowance = 2
+            BucketSize = 3; BucketEvery = 20; GoodMisses = 2; Decay = 900; GoodTtl = 3600
+        }
+        foreach ($name in $want.Keys) { Get-Private $limiter $name | Should -Be $want[$name] -Because $name }
+        [SimpleAdmin.LoginLimiter]::HardBound | Should -Be 217
     }
     It 'backoff schedule 30/60/.../900' {
-        $limiter = [SimpleAdmin.LoginLimiter]::new($clock)
-        foreach ($i in 1..5) { $limiter.Attempt('192.168.1.5') | Should -Be 0 }
-        $waits = foreach ($i in 1..7) {
-            $wait = $limiter.Attempt('192.168.1.5')
-            $script:now += $wait
-            $limiter.Attempt('192.168.1.5') | Out-Null
-            $limiter.Check('192.168.1.5')
+        $limiter = New-Limiter
+        foreach ($i in 1..5) { $limiter.Attempt('1.2.3.4') | Should -Be 0 }
+        $limiter.Attempt('1.2.3.4') | Should -Be 30
+        $limiter.Check('1.2.3.4') | Should -Be 30
+        $clock.T += 30
+        foreach ($want in 60, 120, 240, 480, 900) {
+            $limiter.Attempt('1.2.3.4') | Should -Be 0
+            $limiter.Attempt('1.2.3.4') | Should -Be $want
+            $clock.T += $want
         }
-        $first = [SimpleAdmin.LoginLimiter]::new($clock)
-        foreach ($i in 1..5) { $first.Attempt('10.0.0.1') | Out-Null }
-        $first.Attempt('10.0.0.1') | Should -Be 30
-        $waits | Should -Be @(60, 120, 240, 480, 900, 900, 900)
+        [void]$limiter.Attempt('1.2.3.4')
+        $limiter.Succeeded('1.2.3.4')
+        $limiter.Check('1.2.3.4') | Should -Be 0
+        $limiter.Attempt('1.2.3.4') | Should -Be 0
     }
     It 'a wait leaves the count alone and success resets it' {
-        $limiter = [SimpleAdmin.LoginLimiter]::new($clock)
-        foreach ($i in 1..5) { $limiter.Attempt('10.0.0.2') | Out-Null }
+        $limiter = New-Limiter
+        foreach ($i in 1..5) { [void]$limiter.Attempt('10.0.0.2') }
         $limiter.Attempt('10.0.0.2') | Should -BeGreaterThan 0
         $limiter.Count('10.0.0.2') | Should -Be 5
         $limiter.Succeeded('10.0.0.2')
         $limiter.Count('10.0.0.2') | Should -Be 0
         $limiter.Check('10.0.0.2') | Should -Be 0
     }
-    It 'IPv6 addresses in one /64 share a bucket' {
-        $limiter = [SimpleAdmin.LoginLimiter]::new($clock)
-        foreach ($i in 1..5) { $limiter.Attempt("2001:db8:1:2::$i") | Out-Null }
-        $limiter.Attempt('2001:db8:1:2::99') | Should -Be 30
-        $limiter.Check('2001:db8:1:3::1') | Should -Be 0
+    It 'IPv6 addresses in one /64 share a count' {
+        $limiter = New-Limiter
+        foreach ($i in 1..5) { [void]$limiter.Attempt("2001:db8:1:2::$i") }
+        $limiter.Attempt('2001:db8:1:2:aaaa::9') | Should -Be 30
+        $limiter.Attempt('2001:db8:1:3::1') | Should -Be 0
     }
-    It 'more than 30 failures in 15 minutes make everyone wait 60 s' {
-        $limiter = [SimpleAdmin.LoginLimiter]::new($clock)
-        foreach ($i in 1..31) { $limiter.Attempt("10.9.0.$i") | Out-Null }
-        $limiter.Attempt('10.9.1.1') | Should -Be 60
-        $script:now += 901
-        $limiter.Attempt('10.9.1.1') | Should -Be 0
+
+    # ---- the bounds
+    It 'addresses that failed and keep retrying are held to 217 in any 15 minutes' {
+        $limiter = New-Limiter
+        $ips = 1..100 | ForEach-Object { "10.8.0.$_" }
+        $times = New-Object Collections.Generic.List[double]
+        foreach ($second in 1..2400) {
+            foreach ($ip in $ips) { if ($limiter.Attempt($ip) -eq 0) { $times.Add($clock.T) } }
+            $clock.T += 1
+        }
+        Get-MostInAWindow $times.ToArray() | Should -BeLessOrEqual 217
+    }
+    It 'ever new addresses are held to 217 in any 15 minutes' {
+        $limiter = New-Limiter
+        $times = New-Object Collections.Generic.List[double]
+        $n = 0
+        foreach ($second in 1..3600) {
+            foreach ($i in 1..5) {
+                $n++
+                $ip = "10.$([math]::Floor($n / 60000)).$([math]::Floor($n / 250) % 240).$($n % 250 + 1)"
+                foreach ($try in 1..4) { if ($limiter.Attempt($ip) -eq 0) { $times.Add($clock.T) } }
+            }
+            $clock.T += 1
+        }
+        Get-MostInAWindow $times.ToArray() | Should -BeLessOrEqual 217
+    }
+    It 'the bound holds across sign-ins on an address shared with an attacker' {
+        $limiter = New-Limiter
+        $ips = @(1..100 | ForEach-Object { "10.8.0.$_" }) + '192.168.1.20'
+        $times = New-Object Collections.Generic.List[double]
+        $signins = New-Object Collections.Generic.List[double]
+        $due = $clock.T
+        foreach ($second in 1..2400) {
+            if ($clock.T -ge $due) {
+                $ticket = $null
+                if ($limiter.Attempt('192.168.1.20', [ref]$ticket) -eq 0) {
+                    $limiter.Succeeded('192.168.1.20', $ticket)
+                    $signins.Add($clock.T)
+                    $due = $clock.T + 60
+                }
+            }
+            foreach ($ip in $ips) { if ($limiter.Attempt($ip) -eq 0) { $times.Add($clock.T) } }
+            $clock.T += 1
+        }
+        $signins.Count | Should -BeGreaterThan 10
+        $extra = 2 * (Get-MostInAWindow $signins.ToArray())
+        Get-MostInAWindow $times.ToArray() | Should -BeLessOrEqual (217 + $extra)
+    }
+    It 'a burst of new addresses gets the 61 and then only the shared tries' {
+        $limiter = New-Limiter
+        $allowed = 0
+        foreach ($i in 0..1999) {
+            foreach ($try in 1..4) { if ($limiter.Attempt("10.4.$([math]::Floor($i / 200)).$($i % 200 + 1)") -eq 0) { $allowed++ } }
+        }
+        $allowed | Should -BeLessOrEqual (60 + 1 + 3 * 4)
+        $limiter.Attempt('10.9.9.9') | Should -BeGreaterThan 0
+    }
+    It 'forgetting the oldest addresses gives no new allowance over the ceiling' {
+        $limiter = New-Limiter
+        $limiter.GetType().GetField('maxKeys', [Reflection.BindingFlags]'NonPublic, Instance').SetValue($limiter, 3)
+        $allowed = 0
+        foreach ($i in 0..499) { if ($limiter.Attempt("10.5.0.$($i % 250 + 1)") -eq 0) { $allowed++ } }
+        $allowed | Should -BeLessOrEqual (60 + 1 + 3 * 4)
+        (Get-Private $limiter 'state').Count | Should -Be 3
+    }
+    It 'addresses that failed get only their own back-off between the limits' {
+        $limiter = New-Limiter
+        foreach ($i in 1..15) { foreach ($n in 1..4) { [void]$limiter.Attempt("10.8.0.$i") } }
+        [void]$limiter.Attempt('10.9.0.1')
+        $allowed = 0
+        foreach ($second in 1..900) {
+            foreach ($i in 1..10) { if ($limiter.Attempt("10.8.0.$i") -eq 0) { $allowed++ } }
+            $clock.T += 1
+        }
+        Get-Recent $limiter | Should -BeLessOrEqual 120
+        $allowed | Should -Be 50  # 30, 60, 120, 240, 480 s: five more each, never a shared try
+        $limiter.Attempt('10.9.9.9') | Should -Be 0
+    }
+
+    # ---- the global rules
+    It 'past 60 failures an address with fewer than two of its own needs a shared try' {
+        $limiter = New-Limiter
+        Invoke-Flood $limiter
+        Clear-Bucket $limiter
+        $limiter.Attempt('10.9.9.9') | Should -Be 20
+        $clock.T += 20
+        $limiter.Attempt('10.9.9.9') | Should -Be 0
+        $limiter.Attempt('10.9.9.9') | Should -Be 20
+        $clock.T += 20
+        $limiter.Attempt('10.9.9.9') | Should -Be 0
+        $before = Get-Tokens $limiter
+        foreach ($i in 1..3) { $limiter.Attempt('10.9.9.9') | Should -Be 0 }  # past the allowance: its own back-off
+        $limiter.Attempt('10.9.9.9') | Should -Be 30
+        Get-Tokens $limiter | Should -Be $before
+        $clock.T += 901
+        $limiter.Attempt('10.9.9.9') | Should -Be 0
+    }
+    It 'nothing is shared below the ceiling' {
+        $limiter = New-Limiter
+        foreach ($i in 1..56) { [void]$limiter.Attempt("10.0.0.$i") }
+        Clear-Bucket $limiter
+        foreach ($i in 1..4) { $limiter.Attempt('10.9.9.9') | Should -Be 0 }
+    }
+    It 'past 120 failures everyone draws a shared try, but a recent sign-in survives one typo' {
+        $limiter = New-Limiter
+        [void]$limiter.Attempt('10.1.1.1')
+        $limiter.Succeeded('10.1.1.1')
+        Invoke-HardFlood $limiter
+        $clock.T += 30
+        Clear-Bucket $limiter
+        $limiter.Attempt('10.2.1.1') | Should -Be 20
+        $limiter.Attempt('10.9.9.9') | Should -Be 20
+        $limiter.Attempt('10.1.1.1') | Should -Be 0
+        $limiter.Attempt('10.1.1.1') | Should -Be 0
+        $limiter.Attempt('10.1.1.1') | Should -Be 20
+    }
+    It 'inside its own back-off an address waits its own time and takes no shared try' {
+        $limiter = New-Limiter
+        foreach ($i in 1..5) { [void]$limiter.Attempt('10.3.3.3') }
+        Invoke-HardFlood $limiter
+        $before = Get-Tokens $limiter
+        $limiter.Attempt('10.3.3.3') | Should -Be $limiter.Check('10.3.3.3')
+        Get-Tokens $limiter | Should -Be $before
+    }
+
+    # ---- the owner
+    It 'a sign-in within the hour skips the global rules, and after it no longer does' {
+        $limiter = New-Limiter
+        [void]$limiter.Attempt('10.1.1.1')
+        $limiter.Succeeded('10.1.1.1')
+        Invoke-Flood $limiter
+        Clear-Bucket $limiter
+        $limiter.Attempt('10.3.3.3') | Should -BeGreaterThan 0
+        $limiter.Attempt('10.1.1.1') | Should -Be 0
+        $limiter = New-Limiter
+        [void]$limiter.Attempt('10.1.1.1')
+        $limiter.Succeeded('10.1.1.1')
+        $clock.T += 3601
+        Invoke-Flood $limiter
+        Clear-Bucket $limiter
+        $limiter.Attempt('10.1.1.1') | Should -BeGreaterThan 0
+    }
+    It 'an owner with a typo gets in between the limits' {
+        $limiter = New-Limiter
+        Invoke-Flood $limiter
+        foreach ($second in 0..599) {
+            foreach ($i in 1..10) { [void]$limiter.Attempt("10.2.0.$i") }
+            if ($second -eq 300) {
+                $limiter.Attempt('192.168.1.20') | Should -Be 0
+                $limiter.Attempt('192.168.1.20') | Should -Be 0
+                $limiter.Succeeded('192.168.1.20')
+            }
+            $clock.T += 1
+        }
+        Get-Recent $limiter | Should -BeLessOrEqual 120
+        $limiter.Attempt('192.168.1.20') | Should -Be 0
+    }
+    It 'past the hard limit an owner competes only with new addresses' {
+        $limiter = New-Limiter
+        foreach ($i in 1..30) { foreach ($n in 1..2) { [void]$limiter.Attempt("10.8.0.$i") } }
+        $typoAt = $null; $inAt = $null
+        foreach ($second in 0..1199) {
+            foreach ($i in 1..30) { [void]$limiter.Attempt("10.8.0.$i") }
+            if ($second -eq 600) {
+                Get-Recent $limiter | Should -BeGreaterThan 120
+                $typoAt = $clock.T
+            }
+            if ($null -ne $typoAt) {
+                $wait = $limiter.Attempt('192.168.1.20')
+                $wait | Should -BeLessOrEqual 20
+                if ($wait -eq 0 -and $limiter.Count('192.168.1.20') -eq 2) { $inAt = $clock.T; break }
+            }
+            $clock.T += 1
+        }
+        $inAt | Should -Not -BeNullOrEmpty
+        $inAt - $typoAt | Should -BeLessOrEqual 40
+    }
+    It 'an owner waits at most 20 s for new addresses, and past the allowance only their own back-off' {
+        $limiter = New-Limiter
+        foreach ($i in 0..1999) { [void]$limiter.Attempt("10.4.$([math]::Floor($i / 200)).$($i % 200 + 1)") }
+        $wait = $limiter.Attempt('192.168.1.20')
+        $wait | Should -BeGreaterThan 0
+        $wait | Should -BeLessOrEqual 20
+        $clock.T += $wait
+        $limiter.Attempt('192.168.1.20') | Should -Be 0
+        $clock.T += 20
+        foreach ($i in 1..4) { $limiter.Attempt('192.168.1.20') | Should -Be 0 }
+        $limiter.Attempt('192.168.1.20') | Should -Be 30
+        $clock.T += 30
+        $limiter.Attempt('192.168.1.20') | Should -Be 0
+    }
+
+    # ---- the ticket: a sign-in takes back only its own try
+    It 'a sign-in leaves earlier failures in the window' {
+        $limiter = New-Limiter
+        foreach ($i in 1..3) { [void]$limiter.Attempt('10.1.1.1') }
+        [void]$limiter.Attempt('10.1.1.1')
+        $limiter.Succeeded('10.1.1.1')
+        Get-Recent $limiter | Should -Be 3
+        $limiter.Count('10.1.1.1') | Should -Be 0
+    }
+    It 'a neighbour''s failure between the attempt and the sign-in stays counted' {
+        $limiter = New-Limiter
+        $ticket = $null
+        $limiter.Attempt('192.168.1.20', [ref]$ticket) | Should -Be 0
+        $clock.T += 5
+        [void]$limiter.Attempt('192.168.1.20')
+        $limiter.Succeeded('192.168.1.20', $ticket)
+        $left = Get-Private $limiter 'recent'
+        $left.Count | Should -Be 1
+        $left[0].Time | Should -Be 1005
+    }
+    It 'a sign-in during a flood gives its shared try back, never above the cap' {
+        $limiter = New-Limiter
+        Invoke-HardFlood $limiter
+        $before = Get-Tokens $limiter
+        $ticket = $null
+        $limiter.Attempt('192.168.1.20', [ref]$ticket) | Should -Be 0
+        (Get-Tokens $limiter)[0] | Should -Be ($before[0] - 1)
+        $limiter.Succeeded('192.168.1.20', $ticket)
+        Get-Tokens $limiter | Should -Be $before
+        Set-Tokens $limiter 'fresh' 3
+        $limiter.Attempt('192.168.1.22', [ref]$ticket) | Should -Be 0
+        Set-Tokens $limiter 'fresh' 3
+        $limiter.Succeeded('192.168.1.22', $ticket)
+        (Get-Tokens $limiter)[0] | Should -Be 3
+    }
+    It 'a refused attempt has no ticket' {
+        $limiter = New-Limiter
+        $ticket = $null
+        foreach ($i in 1..5) { [void]$limiter.Attempt('1.2.3.4', [ref]$ticket) }
+        $ticket | Should -Not -BeNullOrEmpty
+        $limiter.Attempt('1.2.3.4', [ref]$ticket) | Should -BeGreaterThan 0
+        $ticket | Should -BeNullOrEmpty
+    }
+    It '200 sign-ins leave the limits untouched' {
+        $limiter = New-Limiter
+        foreach ($i in 0..199) {
+            $ticket = $null
+            $limiter.Attempt("192.168.1.$($i % 5 + 1)", [ref]$ticket) | Should -Be 0
+            $limiter.Succeeded("192.168.1.$($i % 5 + 1)", $ticket)
+            $clock.T += 4
+        }
+        Get-Recent $limiter | Should -Be 0
+        foreach ($i in 1..4) { $limiter.Attempt('10.9.9.9') | Should -Be 0 }
+        Get-Tokens $limiter | Should -Be @(3, 3)
+    }
+    It 'failures are forgotten 15 minutes after the last wait' {
+        $limiter = New-Limiter
+        foreach ($i in 1..5) { [void]$limiter.Attempt('1.2.3.4') }
+        $clock.T += 30 + 899
+        $limiter.Attempt('1.2.3.4') | Should -Be 0
+        $limiter.Count('1.2.3.4') | Should -Be 6
+        $clock.T += 60 + 901
+        $limiter.Attempt('1.2.3.4') | Should -Be 0
+        $limiter.Count('1.2.3.4') | Should -Be 1
     }
 }
 

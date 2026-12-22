@@ -823,7 +823,8 @@ namespace SimpleAdmin
             if (body != null) body.TryGetValue("password", out value);
             string password = value as string;
             if (password == null) throw new BadRequestException(400, "bad_request", "Send the password as {\"password\": ...}.");
-            double wait = limiter.Attempt(r.Ip);
+            LoginTicket ticket;
+            double wait = limiter.Attempt(r.Ip, out ticket);
             if (wait > 0)
             {
                 int retry = Math.Max(1, (int)Math.Ceiling(wait));
@@ -839,7 +840,7 @@ namespace SimpleAdmin
                 SendJsonError(c, r, 401, "wrong_password", "Wrong password.");
                 return;
             }
-            limiter.Succeeded(r.Ip);
+            limiter.Succeeded(r.Ip, ticket);
             Idle.Touch();
             string token = Sessions.Create();
             Log.Say("Logged in (from " + r.Ip + ")");

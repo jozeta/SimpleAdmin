@@ -29,42 +29,103 @@ namespace SimpleAdmin
         }
     }
 
-    // Each key (an IPv4 address or an IPv6 /64) gets 4 free failures, then waits 30 s doubling to
-    // 900 s. More than GlobalMax failures inside GlobalWindow across all keys make every attempt
-    // wait at least GlobalWait. Attempt() counts a try up front, so parallel requests can't beat it.
+    // What an attempt used, for the sign-in it may turn out to be: the window entry it added and
+    // the bucket it took a shared try from (or null).
+    public sealed class LoginTicket
+    {
+        internal LoginFailure Added;
+        internal LoginBucket Bucket;
+    }
+
+    sealed class LoginFailure { public double Time; public string Key; }
+
+    sealed class LoginBucket { public double Tokens; public double Counted; }
+
+    // Login back-off, as LoginLimiter in src/py/20-security.py. Attempt() counts a try up front, so
+    // parallel requests can't beat it.
+    //
+    // Each key (an IPv4 address or an IPv6 /64) gets 4 free failures, then a wait of 30 s doubling
+    // to 900 s, which always ends. When more than GlobalCeiling failures land inside GlobalWindow
+    // across all keys, a key with fewer than GlobalAllowance failures of its own (a new address, or
+    // the owner after a typo) may try only with a token from one shared bucket (one every
+    // BucketEvery seconds, at most BucketSize saved); a key past the allowance has only its own
+    // back-off. Past GlobalHard failures every key needs a token, keys past the allowance from a
+    // second bucket of their own, so addresses that have failed can't take the tries a new address
+    // or the owner after a typo needs. No window then holds more than HardBound failures however
+    // many addresses are used. A key inside its own back-off waits that and takes no token. A key
+    // that signed in within GoodTtl skips both rules until its GoodMisses-th failure; signing in
+    // resets the key's own count but leaves its failures in the window. All of it is in memory:
+    // restarting SimpleAdmin clears it.
     public sealed class LoginLimiter
     {
         const int Free = 4;
-        const double Base = 30, Cap = 900, GlobalWindow = 900, GlobalWait = 60, Decay = 900, GoodTtl = 3600;
-        const int GlobalMax = 30, MaxKeys = 10000;
+        const double Base = 30, Cap = 900, GlobalWindow = 900, Decay = 900, GoodTtl = 3600;
+        const int GlobalCeiling = 60, GlobalHard = 120, GlobalAllowance = 2, GoodMisses = 2;
+        const int BucketSize = 3;
+        const double BucketEvery = 20;
+        // GlobalHard + 1 failures before the hard rule applies, then only the two buckets: 217
+        public const int HardBound = GlobalHard + 1 + 2 * (BucketSize + (int)(GlobalWindow / BucketEvery));
 
         sealed class Entry { public int Failures; public double BlockedUntil; public double LastFailure; }
-        struct Recent { public double Time; public string Key; }
+        sealed class Good { public double Time; public int Misses; }
 
         readonly Func<double> now;
         readonly object gate = new object();
+        readonly int maxKeys = 10000;
         readonly Dictionary<string, Entry> state = new Dictionary<string, Entry>();
-        List<Recent> recent = new List<Recent>();
-        readonly Dictionary<string, double> good = new Dictionary<string, double>();
+        readonly List<LoginFailure> recent = new List<LoginFailure>();  // of all keys, oldest first
+        readonly Dictionary<string, Good> good = new Dictionary<string, Good>();
+        readonly LoginBucket fresh, failed;  // for keys under GlobalAllowance, and keys past it
 
         public LoginLimiter() : this(null) { }
-        public LoginLimiter(Func<double> now) { this.now = now ?? Clock.Default; }
+        public LoginLimiter(Func<double> now)
+        {
+            this.now = now ?? Clock.Default;
+            fresh = FullBucket();
+            failed = FullBucket();
+        }
+
+        LoginBucket FullBucket()
+        {
+            LoginBucket bucket = new LoginBucket();
+            bucket.Tokens = BucketSize;
+            bucket.Counted = now();
+            return bucket;
+        }
 
         void Prune(double t)
         {
-            recent = recent.FindAll(r => t - r.Time < GlobalWindow);
+            recent.RemoveAll(r => t - r.Time >= GlobalWindow);
             List<string> drop = new List<string>();
             foreach (KeyValuePair<string, Entry> kv in state)
                 if (t - Math.Max(kv.Value.BlockedUntil, kv.Value.LastFailure) >= Decay) drop.Add(kv.Key);
             foreach (string k in drop) state.Remove(k);
             drop.Clear();
-            foreach (KeyValuePair<string, double> kv in good) if (t - kv.Value >= GoodTtl) drop.Add(kv.Key);
+            foreach (KeyValuePair<string, Good> kv in good) if (t - kv.Value.Time >= GoodTtl) drop.Add(kv.Key);
             foreach (string k in drop) good.Remove(k);
+        }
+
+        // 0 after taking a token from that shared bucket, else the seconds until the next one.
+        static double Token(LoginBucket bucket, double t)
+        {
+            bucket.Tokens = Math.Min(BucketSize, bucket.Tokens + (t - bucket.Counted) / BucketEvery);
+            bucket.Counted = t;
+            if (bucket.Tokens < 1) return (1 - bucket.Tokens) * BucketEvery;
+            bucket.Tokens -= 1;
+            return 0;
         }
 
         // The wait in seconds (> 0, nothing counted), or 0 after counting this attempt as a failure.
         public double Attempt(string ip)
         {
+            LoginTicket unused;
+            return Attempt(ip, out unused);
+        }
+
+        // The same, with a ticket for Succeeded() when the try was counted.
+        public double Attempt(string ip, out LoginTicket ticket)
+        {
+            ticket = null;
             string key = Net.LimiterKey(ip);
             lock (gate)
             {
@@ -72,18 +133,28 @@ namespace SimpleAdmin
                 Prune(t);
                 Entry entry;
                 state.TryGetValue(key, out entry);
-                double wait = entry != null ? Math.Max(0, entry.BlockedUntil - t) : 0;
-                if (recent.Count > GlobalMax && !good.ContainsKey(key)) return Math.Max(wait, GlobalWait);
-                if (wait > 0) return wait;
-                if (entry == null) { entry = new Entry(); entry.LastFailure = t; state[key] = entry; }
+                if (entry != null && entry.BlockedUntil > t) return entry.BlockedUntil - t;
+                int own = entry != null ? entry.Failures : 0;
+                Good trusted;
+                good.TryGetValue(key, out trusted);
+                LoginBucket bucket = null;
+                if (trusted == null && (recent.Count > GlobalHard || (recent.Count > GlobalCeiling && own < GlobalAllowance)))
+                {
+                    bucket = own < GlobalAllowance ? fresh : failed;
+                    double wait = Token(bucket, t);
+                    if (wait > 0) return wait;
+                }
+                if (entry == null) state[key] = entry = new Entry();
                 entry.Failures++;
                 entry.LastFailure = t;
-                Recent r = new Recent(); r.Time = t; r.Key = key;
-                recent.Add(r);
-                good.Remove(key);
+                LoginFailure added = new LoginFailure();
+                added.Time = t;
+                added.Key = key;
+                recent.Add(added);
+                if (trusted != null && ++trusted.Misses >= GoodMisses) good.Remove(key);
                 int over = entry.Failures - Free;
                 if (over > 0) entry.BlockedUntil = t + Math.Min(Cap, Base * Math.Pow(2, Math.Min(over - 1, 16)));
-                while (state.Count > MaxKeys)
+                while (state.Count > maxKeys)
                 {
                     string oldest = null;
                     double oldestTime = double.MaxValue;
@@ -91,6 +162,9 @@ namespace SimpleAdmin
                         if (kv.Value.LastFailure < oldestTime) { oldest = kv.Key; oldestTime = kv.Value.LastFailure; }
                     state.Remove(oldest);
                 }
+                ticket = new LoginTicket();
+                ticket.Added = added;
+                ticket.Bucket = bucket;
                 return 0;
             }
         }
@@ -106,15 +180,30 @@ namespace SimpleAdmin
             }
         }
 
-        // A correct password: reset the key, drop its failures from the global window, trust it.
-        public void Succeeded(string ip)
+        public void Succeeded(string ip) { Succeeded(ip, null); }
+
+        // A correct password: reset the key's own count and trust it. Attempt() counted this try up
+        // front: its ticket's entry leaves the global window and its token goes back (a sign-in uses
+        // no shared try). Other entries stay, a neighbour's on a shared address (NAT, an IPv6 /64)
+        // too, so a sign-in makes no room. Without a ticket, the key's latest entry leaves.
+        public void Succeeded(string ip, LoginTicket ticket)
         {
             string key = Net.LimiterKey(ip);
             lock (gate)
             {
                 state.Remove(key);
-                recent = recent.FindAll(r => r.Key != key);
-                if (good.ContainsKey(key) || good.Count < MaxKeys) good[key] = now();
+                int own = ticket != null
+                    ? recent.FindLastIndex(r => ReferenceEquals(r, ticket.Added))
+                    : recent.FindLastIndex(r => r.Key == key);
+                if (own >= 0) recent.RemoveAt(own);
+                if (ticket != null && ticket.Bucket != null)
+                    ticket.Bucket.Tokens = Math.Min(BucketSize, ticket.Bucket.Tokens + 1);
+                if (good.ContainsKey(key) || good.Count < maxKeys)
+                {
+                    Good trusted = new Good();
+                    trusted.Time = now();
+                    good[key] = trusted;
+                }
             }
         }
 
