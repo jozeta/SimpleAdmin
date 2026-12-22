@@ -139,23 +139,68 @@ class SearchTests(Tree):
         return other, mock.patch.object(sa.os, "fstat", side_effect=fstat), \
             mock.patch.object(sa.os, "stat", side_effect=stat_)
 
-    def test_skips_network_and_system_disks_and_says_how_many(self):
-        self.write("docs/deep/inner.txt", "")
+    def test_crosses_only_onto_known_local_disks(self):
+        self.write("docs/deep/inner.txt", "inner needle")
         other, p1, p2 = self.other_disk()
-        for kind in ("nfs", "cifs", "proc", "sysfs", "devfs", "smbfs"):
-            with p1, p2, mock.patch.object(sa, "_mount_types", return_value={other: kind}):
-                body = self.area.search("", "inner", False)
-            self.assertEqual(self.paths(body), [], kind)
-            self.assertEqual(body["skipped"], 1, kind)
+        for kind in ("ext4", "xfs", "btrfs", "zfs", "apfs", "hfs", "f2fs"):
+            table = {other: (kind, os.path.join(self.root, "docs", "deep"))}
+            with p1, p2, mock.patch.object(sa, "_mount_table", return_value=table):
+                body = self.area.search("", "needle", True)  # contents read there too
+            self.assertEqual(self.paths(body), ["docs/deep/inner.txt"], kind)
+            self.assertEqual(body["skipped"], 0, kind)
 
-    def test_searches_other_local_disks_such_as_subvolumes(self):
+    def test_fails_closed_on_any_other_or_unknown_disk(self):
         self.write("docs/deep/inner.txt", "")
         other, p1, p2 = self.other_disk()
-        for types in ({other: "btrfs"}, {other: "apfs"}, {}):  # {}: a btrfs subvolume not mounted
-            with p1, p2, mock.patch.object(sa, "_mount_types", return_value=types):
+        where = os.path.join(self.root, "docs", "deep")
+        tables = [{other: (kind, where)} for kind in (
+            "nfs", "cifs", "proc", "sysfs", "devfs", "smbfs", "overlay", "squashfs", "tmpfs",
+            "fuse.sshfs", "fuse", "macfuse", "osxfuse", "autofs", "vfat", "exfat", "ntfs",
+            "msdos", "unknownfs")]
+        tables += [{}]  # not in the mount table at all (or the table can't be read)
+        for table in tables:
+            with p1, p2, mock.patch.object(sa, "_mount_table", return_value=table):
                 body = self.area.search("", "inner", False)
-            self.assertEqual(self.paths(body), ["docs/deep/inner.txt"], types)
-            self.assertEqual(body["skipped"], 0)
+            self.assertEqual(self.paths(body), [], table)
+            self.assertEqual(body["skipped"], 1, table)
+
+    def test_skips_container_and_snap_trees_even_when_local(self):
+        self.write("docs/deep/inner.txt", "")
+        other, p1, p2 = self.other_disk()
+        for where in ("/var/lib/docker/btrfs/subvolumes/x", "/var/lib/containers/storage",
+                      "/var/snap/core", "/snap/core/123", "/snap"):
+            with p1, p2, mock.patch.object(sa, "_mount_table",
+                                           return_value={other: ("btrfs", where)}):
+                body = self.area.search("", "inner", False)
+            self.assertEqual((self.paths(body), body["skipped"]), ([], 1), where)
+
+    def test_mount_table_never_stats_a_non_local_mount_on_macos(self):
+        listing = ("/dev/disk3s1 on / (apfs, local, read-only)\n"
+                   "//guest@nas/share on /Volumes/share (smbfs, nodev, nosuid)\n"
+                   "map auto_home on /System/Volumes/Data/home (autofs, automounted)\n"
+                   "nas:/export on /Volumes/nfs (nfs)\n")
+        stated = []
+        real_stat = os.stat
+
+        def stat_(path, *a, **kw):
+            stated.append(path)
+            return real_stat("/", *a, **kw)
+        done = mock.Mock(stdout=listing)
+        with mock.patch.object(sa.sys, "platform", "darwin"), \
+                mock.patch("subprocess.run", return_value=done), \
+                mock.patch.object(sa.os, "stat", side_effect=stat_):
+            table = sa._mount_table()
+        self.assertEqual(stated, ["/"])
+        self.assertEqual(list(table.values()), [("apfs", "/")])
+
+    def test_linux_mount_table_reads_devices_and_mount_points(self):
+        lines = ("36 25 0:22 / /sys rw - sysfs sysfs rw\n"
+                 "40 1 0:45 / /home/my\\040disk rw - btrfs /dev/sda2 rw\n")
+        with mock.patch.object(sa.sys, "platform", "linux"), \
+                mock.patch("builtins.open", mock.mock_open(read_data=lines)):
+            table = sa._mount_table()
+        self.assertEqual(table[os.makedev(0, 22)], ("sysfs", "/sys"))
+        self.assertEqual(table[os.makedev(0, 45)], ("btrfs", "/home/my disk"))
 
     def test_a_cancelled_search_stops(self):
         cancel = threading.Event()
@@ -195,6 +240,16 @@ class SearchSlotTests(unittest.TestCase):
         self.assertIsNone(slots.start("s3"))
         slots.done("s1", again)
         self.assertIsNotNone(slots.start("s3"))
+
+    def test_cancel_stops_only_the_named_search_of_that_session(self):
+        slots = sa.SearchSlots()
+        one = slots.start("s1", "id-1")
+        slots.cancel("s2", "id-1")  # another session: nothing
+        slots.cancel("s1", "id-old")  # an older search's id: nothing
+        self.assertFalse(one.is_set())
+        slots.cancel("s1", "id-1")
+        self.assertTrue(one.is_set())
+        slots.cancel("s9", "x")  # nothing running: fine
 
 
 if __name__ == "__main__":

@@ -22742,13 +22742,12 @@ SYSTEM_TREES = ("/bin", "/sbin", "/usr", "/lib", "/lib32", "/lib64", "/libx32", 
 SYSTEM_FOLDERS = frozenset({"/", "/home", "/Users", "/var", "/private", "/private/var", "/opt",
                             "/root", "/srv", "/tmp", "/private/tmp", "/mnt", "/media", "/Volumes",
                             "/Applications", "/snap"})
-# Disks a search doesn't go onto: the system's own (reading can do something, and they are
-# huge) and network ones (slow, and someone else's).
-NETWORK_FS = frozenset({"nfs", "nfs4", "cifs", "smb", "smb3", "smbfs", "afpfs", "webdav", "ncpfs",
-                        "9p", "ceph", "glusterfs", "lustre", "afs", "davfs", "fuse.sshfs",
-                        "sshfs", "fuse.rclone", "fuse.s3fs", "fuse.gcsfuse", "ftp", "autofs"})
-SKIP_SEARCH_FS = PSEUDO_FS | NETWORK_FS | frozenset({"devfs", "devicefs", "devtmpfs", "fdesc",
-                                                     "nullfs", "devpts", "hugetlbfs"})
+# The only disk types a search crosses onto (fail closed: anything else, or a disk whose type
+# can't be told, is left out and counted). No network, FUSE, overlay, squashfs, tmpfs or
+# removable-media (FAT, exFAT, NTFS) disks.
+LOCAL_FS = frozenset({"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "apfs", "hfs"})
+# Disks mounted in these trees are containers' and snaps' own, even on a local type: left out.
+CONTAINER_TREES = ("/var/lib/docker", "/var/lib/containers", "/var/snap", "/snap")
 _COPYING = threading.Lock()  # one copy at a time, so two can't both pass the free-space check
 CHUNK = 64 * 1024
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -23380,9 +23379,11 @@ class FileArea:
     def search(self, rel, q, content, cancel=None):
         """Entries below the folder rel whose name matches q (case-insensitive; * and ? are
         wildcards, otherwise any part of the name) and, with content, regular text files that
-        hold q. Never follows a link. Goes onto other local disks mounted below (a btrfs
-        subvolume, a USB disk) but not onto system or network ones (SKIP_SEARCH_FS: /proc, /sys,
-        NFS, SMB), counted in skipped. Stops at MAX_SEARCH_RESULTS results or after
+        hold q. Never follows a link. Crosses onto another disk mounted below only when the mount
+        table says it is a local one (LOCAL_FS) outside CONTAINER_TREES; any other disk, or one
+        whose type can't be told, is left out and counted in skipped. Contents are read on the
+        start disk (unless it is /proc or /sys) and on disks entered that way, never elsewhere.
+        Stops at MAX_SEARCH_RESULTS results or after
         SEARCH_SECONDS, goes at most MAX_SEARCH_DEPTH folders down, reads at most
         MAX_SEARCH_FOLDER_ENTRIES of one folder, and stops when cancel (an Event) is set."""
         match = _name_matcher(q)
@@ -23395,9 +23396,9 @@ class FileArea:
         try:
             folder = os.path.realpath(fd_path(dfd) or real)
             start_dev = os.fstat(dfd).st_dev
-            types = None  # the disks' types, read when the walk first meets another disk
-            if needle is not None and _fs_type(start_dev) in PSEUDO_FS:
-                needle = None  # reading a /proc or /sys file can do something: names only
+            table = None  # the mount table, read when the walk first meets another disk
+            # reading a /proc or /sys file can do something: there, names only
+            start_reads = needle is not None and _fs_type(start_dev) not in PSEUDO_FS
 
             def over():
                 if stop["reason"] is not None:
@@ -23429,14 +23430,16 @@ class FileArea:
                 return names
 
             def may_enter(dev, here_dev):
-                nonlocal types
+                nonlocal table
                 if dev == here_dev:
                     return True
-                if types is None:
-                    types = _mount_types()
-                return types.get(dev) not in SKIP_SEARCH_FS
+                if table is None:
+                    table = _mount_table()
+                kind, where = table.get(dev, (None, None))
+                return kind in LOCAL_FS and not any(
+                    where == top or where.startswith(top + "/") for top in CONTAINER_TREES)
 
-            def walk(fd, here, here_dev, depth):
+            def walk(fd, here, here_dev, depth, reads):
                 names = names_in(fd)
                 if names is None:
                     return
@@ -23449,7 +23452,7 @@ class FileArea:
                     except OSError:
                         continue
                     hit, line, snippet = match(name), None, None
-                    if needle is not None and stat.S_ISREG(lst.st_mode) and \
+                    if reads and stat.S_ISREG(lst.st_mode) and \
                             0 < lst.st_size <= MAX_SEARCH_FILE_BYTES:
                         found = _find_in_file(fd, name, needle)
                         if found is not None:
@@ -23477,11 +23480,13 @@ class FileArea:
                         continue
                     try:
                         if os.fstat(sub).st_dev == dev:  # still what was checked
-                            walk(sub, os.path.join(here, name), dev, depth + 1)
+                            # a disk entered is a local one: its contents may be read
+                            walk(sub, os.path.join(here, name), dev, depth + 1,
+                                 reads if dev == here_dev else needle is not None)
                     finally:
                         os.close(sub)
 
-            walk(dfd, folder, start_dev, 0)
+            walk(dfd, folder, start_dev, 0, start_reads)
         finally:
             os.close(dfd)
         reason = stop["reason"] or ("limit" if stop["partial"] else None)
@@ -23603,34 +23608,44 @@ class FileArea:
 
 class SearchSlots:
     """At most one running search per session (a new one tells the old one to stop) and at
-    most limit sessions searching at once."""
+    most limit sessions searching at once. A page that stops waiting cancels its search by the
+    id it gave it, so a late cancel never stops a newer search."""
 
     def __init__(self, limit=None):
         self.limit = MAX_SEARCHES if limit is None else limit
         self._lock = threading.Lock()
-        self._running = {}  # session -> Event of its current search
+        self._running = {}  # session -> (Event, id) of its current search
 
-    def start(self, session):
+    def start(self, session, search_id=""):
         """The new search's cancel Event, or None when too many sessions are searching."""
         with self._lock:
             old = self._running.get(session)
             if old is None and len(self._running) >= self.limit:
                 return None
             if old is not None:
-                old.set()
+                old[0].set()
             event = threading.Event()
-            self._running[session] = event
+            self._running[session] = (event, search_id)
             return event
+
+    def cancel(self, session, search_id):
+        with self._lock:
+            now = self._running.get(session)
+            if now is not None and now[1] == search_id:
+                now[0].set()
 
     def done(self, session, event):
         with self._lock:
-            if self._running.get(session) is event:
+            now = self._running.get(session)
+            if now is not None and now[0] is event:
                 del self._running[session]
 
 
-def _mount_types():
-    """{st_dev: filesystem type} of every mounted disk: /proc/self/mountinfo on Linux, mount(8)
-    on macOS. Empty when it can't be told (then every disk counts as local)."""
+def _mount_table():
+    """{st_dev: (filesystem type, mount point)} of the mounted disks: /proc/self/mountinfo on
+    Linux (it has the device numbers), mount(8) on macOS, where only mount points of a type in
+    LOCAL_FS are stat'ed to learn their device (a stat on a dead network or autofs mount can
+    hang). Empty when it can't be told; then no other disk is entered."""
     out = {}
     if sys.platform.startswith("linux"):
         try:
@@ -23638,9 +23653,11 @@ def _mount_types():
                 for line in f:
                     head, _, tail = line.partition(" - ")
                     fields = head.split()
-                    if len(fields) > 2 and tail.split() and ":" in fields[2]:
+                    if len(fields) > 4 and tail.split() and ":" in fields[2]:
                         major, minor = fields[2].split(":", 1)
-                        out[os.makedev(int(major), int(minor))] = tail.split()[0]
+                        where = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)),
+                                       fields[4])
+                        out[os.makedev(int(major), int(minor))] = (tail.split()[0], where)
         except (OSError, ValueError):
             pass
         return out
@@ -23654,14 +23671,14 @@ def _mount_types():
         # "/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled)"
         head, sep, rest = line.rpartition(" (")
         where = head.partition(" on ")[2]
-        if not sep or not where:
+        kind = rest.split(",")[0].strip(" )")
+        if not sep or not where or kind not in LOCAL_FS:
             continue
         try:
-            out[os.stat(where).st_dev] = rest.split(",")[0].strip(" )")
+            out[os.stat(where).st_dev] = (kind, where)
         except OSError:
             continue
     return out
-
 
 CHOWN_NOT_ELEVATED_TEXT = ("Changing the owner needs administrator rights. Start SimpleAdmin with "
                            "sudo.")
@@ -28383,9 +28400,10 @@ AUTO_REFRESH_PATHS = ("/api/processes", "/api/processes/ports", "/api/updates",
                       "/api/updates/job", "/api/security")
 # READ_ONLY: the only POSTs answered, an allow-list so that a route added later is refused. They
 # sign in or out, keep the server running, stop it, end sessions (all reduce access), or refresh
-# the package tools' lists (what reading the waiting updates needs).
+# the package tools' lists (what reading the waiting updates needs), or stop a running file
+# search (it only stops work: searching is reading).
 READ_ONLY_POSTS = ("/api/login", "/api/logout", "/api/keepalive", "/api/stop",
-                   "/api/sessions/end", "/api/updates/check")
+                   "/api/sessions/end", "/api/updates/check", "/api/files/search/cancel")
 READ_ONLY_WS = ("/ws/stats", "/ws/logs")  # the terminal is off
 READ_ONLY_TEXT = "SimpleAdmin runs in read-only mode (READ_ONLY in its settings)."
 TERMINAL_SEND_TIMEOUT_S = 30.0  # a slow phone link may take a while to take a burst of output
@@ -28416,6 +28434,13 @@ def set_log_file(path):
 def _joined(folder, name):
     """A folder and a name as one path, for log lines."""
     return (folder.rstrip("/") + "/" + name) if folder else name
+
+
+def _search_id(value):
+    """A page's id for its search: up to 64 letters, digits, - and _."""
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{0,64}", value):
+        raise _BadRequest(400, "bad_request", "id is up to 64 letters, digits, - and _.")
+    return value
 
 
 def say(line):
@@ -29123,6 +29148,7 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/api/files/copy"): self._api_files_copy,
             ("GET", "/api/files/info"): self._api_files_info,
             ("GET", "/api/files/search"): self._api_files_search,
+            ("POST", "/api/files/search/cancel"): self._api_files_search_cancel,
             ("POST", "/api/files/chmod"): self._api_files_chmod,
             ("POST", "/api/files/chown"): self._api_files_chown,
             ("GET", "/api/processes"): self._api_processes,
@@ -29563,8 +29589,9 @@ class Handler(BaseHTTPRequestHandler):
         content = query.get("content", "0")
         if content not in ("0", "1"):
             raise _BadRequest(400, "bad_request", "content is 0 or 1.")
+        search_id = _search_id(query.get("id", ""))
         # One search per session (a new one stops the last), and a few sessions at most.
-        cancel = self.server.searches.start(token)
+        cancel = self.server.searches.start(token, search_id)
         if cancel is None:
             self._error(429, "busy", "Too many searches are running. Try again in a moment.")
             return
@@ -29575,6 +29602,13 @@ class Handler(BaseHTTPRequestHandler):
             self.server.searches.done(token, cancel)
         if result is not _FAILED:
             self._json(200, result)
+
+    def _api_files_search_cancel(self, token):
+        """The page stopped waiting for its search (Cancel, another folder, leaving Files): stop
+        it on the server too. Only the search with this id, so a late cancel spares a newer one."""
+        body = self._body_fields("id")
+        self.server.searches.cancel(token, _search_id(body["id"]))
+        self._respond(204)
 
     def _change_fields(self, *names):
         body = self._body_fields("path", *names)

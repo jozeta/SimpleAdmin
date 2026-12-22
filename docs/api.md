@@ -32,10 +32,11 @@ SA_SERVER=ps python3 -m unittest tests.contract.test_api -v   # needs PowerShell
 - **Read-only mode** (`READ_ONLY = True`, Python server; the Windows server follows when merged):
   after the session and `Origin` checks, every `POST` is refused with
   `403 {"error": "read_only_mode", "message": "SimpleAdmin runs in read-only mode (READ_ONLY in its settings)."}`
-  except these six, an allow-list so that a route added later is refused by default:
-  `/api/login`, `/api/logout`, `/api/keepalive`, `/api/stop`, `/api/sessions/end` and
-  `/api/updates/check` (signing in or out, staying or stopping, ending sessions, and refreshing the
-  package tools' lists, which reading the waiting updates needs). `WS /ws/terminal` is refused the
+  except these seven, an allow-list so that a route added later is refused by default:
+  `/api/login`, `/api/logout`, `/api/keepalive`, `/api/stop`, `/api/sessions/end`,
+  `/api/updates/check` and `/api/files/search/cancel` (signing in or out, staying or stopping,
+  ending sessions, refreshing the package tools' lists, which reading the waiting updates needs,
+  and stopping a running file search, which only stops work). `WS /ws/terminal` is refused the
   same way before the upgrade; `WS /ws/stats` and `WS /ws/logs` work. Every `GET` works. The
   refusal comes before the `feature_off` and users checks and before the body is read, and it is
   not activity. (A file change on a read-only disk is `403 read_only`, a different code.)
@@ -115,7 +116,8 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/files/move` `{from, to, name?}` | as above | `204`; `409 exists`; `400 into_itself`; `400 other_disk` |
 | `POST /api/files/copy` `{from, to, name?}` | as above | `201`; `409 exists`; `400 into_itself`; `400 too_deep`; `400 too_many`; `409 busy`; `507 no_space` |
 | `GET /api/files/info?path=` | session; `files` on | `{name, path, type, size, items, partial, mtime, ctime, created, mode, mode_octal, owner, group, link_inside, system}` |
-| `GET /api/files/search?path=&q=&content=0\|1` | session; `files` on | `{results:[{path, kind, size, mtime, line, snippet}], truncated, reason, skipped}`; `429 busy` (see "Search") |
+| `GET /api/files/search?path=&q=&content=0\|1&id=` | session; `files` on | `{results:[{path, kind, size, mtime, line, snippet}], truncated, reason, skipped}`; `429 busy` (see "Search") |
+| `POST /api/files/search/cancel` `{id}` | session + origin + header; `files` on; allowed in read-only mode | `204`: this session's running search with that `id` stops |
 | `POST /api/files/chmod` `{path, mode, recursive}` | session + origin + header; `files` on | `200 {changed, skipped, hard_links}`; `400 bad_mode`; `400 special_bits`; `400 is_link`; `409 hard_link`; `400 too_many` |
 | `POST /api/files/chown` `{path, owner, group, recursive}` | as above; root only | `200 {changed, skipped, hard_links}`; `403 not_elevated`; `400 unknown_user`; `400 unknown_group`; `400 is_link`; `409 hard_link` |
 | `GET /api/files/text?path=` | session; `files` and `editor` on | `{text, mtime_ns, size}`; `413 too_large` over 1 MiB; `415 not_text` |
@@ -383,17 +385,26 @@ look like text (no NUL in the first 8 KiB) holding `q` as plain text, case-insen
 the first matching line's number (from 1) and `snippet` that line, trimmed, at most 200 characters
 around the match; both are `null` for a name match. `kind` is `dir`, `file`, `link` or `other` as in
 a listing, `size` 0 except for files. The walk goes through descriptors, never follows a link,
-skips folders it can't read, and goes at most 32 folders down. It goes onto other local disks
-mounted below the folder (a btrfs subvolume, a ZFS dataset, a USB disk) but not onto system or
-network ones (`/proc`, `/sys`, `/dev`, NFS, SMB, AFP, WebDAV, sshfs and the like, told by the
-mount table: `/proc/self/mountinfo` on Linux, `mount` on macOS); `skipped` counts the folders left
-out that way. Contents are never read on a pseudo filesystem. Results come folder by folder, each
+skips folders it can't read, and goes at most 32 folders down. It fails closed about other disks:
+it crosses onto a disk mounted below the folder only when the mount table (`/proc/self/mountinfo`
+on Linux, `mount` on macOS) gives it a local type, `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `zfs`,
+`f2fs`, `apfs` or `hfs`, and its mount point isn't in `/var/lib/docker`, `/var/lib/containers`,
+`/var/snap` or `/snap`. Every other disk (network, FUSE, overlay, squashfs, tmpfs, `/proc`,
+`/sys`, removable media on FAT, exFAT or NTFS) and any disk whose type can't be told is left out;
+`skipped` counts those folders. On macOS only mount points of a local type are looked at, so a
+dead network mount can't hang the search. Contents are read on the starting disk (unless it is a
+pseudo filesystem, where only names are matched) and on disks entered by that rule, never
+elsewhere. Results come folder by folder, each
 folder's entries by name before its subfolders. At most 100 000 entries of one folder are read (the
 clock is checked as they are). It stops at 500 results or with a folder read only in part
 (`truncated: true, reason: "limit"`), after 20 s (`reason: "time"`), or when the same session
-starts another search (`reason: "cancelled"`, to a page that has stopped listening); otherwise
+starts another search or cancels it (`reason: "cancelled"`, to a page that has stopped
+listening); otherwise
 `truncated` is `false` and `reason` `null`. One session runs one search at a time (a new one stops
-the last) and at most 4 sessions search at once; a fifth gets `429 busy`. Hidden entries are
+the last) and at most 4 sessions search at once; a fifth gets `429 busy`. `id` (optional, up to
+64 letters, digits, `-` and `_`) names the search, so `POST /api/files/search/cancel {id}` stops
+exactly that one: a late cancel never stops a newer search. The web app cancels when it stops
+waiting (Cancel, opening a folder, leaving Files). Hidden entries are
 included (the web app filters them as the listing does).
 
 Permissions and owner: `chmod` sets the permission bits of `path` from `mode`, 3 or 4 octal digits

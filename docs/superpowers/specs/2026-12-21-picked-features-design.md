@@ -203,6 +203,18 @@ F. Scheduled tasks, read-only (10).
   folder, checking the clock as it reads; one search per session (a new one stops the last,
   `reason: "cancelled"`) and at most 4 sessions searching at once (`429 busy`).
 
+- After the second review (my calls, replacing the "skip only system and network disks" rule):
+  the search fails closed. It crosses onto another device only when the mount table gives it a
+  type in LOCAL_FS (`ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `zfs`, `f2fs`, `apfs`, `hfs`) and its
+  mount point is outside `/var/lib/docker`, `/var/lib/containers`, `/var/snap` and `/snap`;
+  everything else, removable media on FAT/exFAT/NTFS and any disk of unknown type (a btrfs
+  subvolume that isn't mounted, an unreadable mount table) included, is left out and counted in
+  `skipped`. Contents are read only on the start disk (unless pseudo) and on disks entered that
+  way. On macOS only local-type mount points are stat'ed (a stat on a dead network or autofs
+  mount hangs). The page cancels its search on the server when it stops waiting:
+  `POST /api/files/search/cancel {id}`, allowed in read-only mode, matched by the id the page
+  gave the search so a late cancel never stops a newer one.
+
 ## C2. Multi-select (item 18)
 
 - Each row gets a checkbox (44 px hit area; always visible on touch, on hover/focus or once

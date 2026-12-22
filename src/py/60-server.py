@@ -56,9 +56,10 @@ AUTO_REFRESH_PATHS = ("/api/processes", "/api/processes/ports", "/api/updates",
                       "/api/updates/job", "/api/security")
 # READ_ONLY: the only POSTs answered, an allow-list so that a route added later is refused. They
 # sign in or out, keep the server running, stop it, end sessions (all reduce access), or refresh
-# the package tools' lists (what reading the waiting updates needs).
+# the package tools' lists (what reading the waiting updates needs), or stop a running file
+# search (it only stops work: searching is reading).
 READ_ONLY_POSTS = ("/api/login", "/api/logout", "/api/keepalive", "/api/stop",
-                   "/api/sessions/end", "/api/updates/check")
+                   "/api/sessions/end", "/api/updates/check", "/api/files/search/cancel")
 READ_ONLY_WS = ("/ws/stats", "/ws/logs")  # the terminal is off
 READ_ONLY_TEXT = "SimpleAdmin runs in read-only mode (READ_ONLY in its settings)."
 TERMINAL_SEND_TIMEOUT_S = 30.0  # a slow phone link may take a while to take a burst of output
@@ -89,6 +90,13 @@ def set_log_file(path):
 def _joined(folder, name):
     """A folder and a name as one path, for log lines."""
     return (folder.rstrip("/") + "/" + name) if folder else name
+
+
+def _search_id(value):
+    """A page's id for its search: up to 64 letters, digits, - and _."""
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{0,64}", value):
+        raise _BadRequest(400, "bad_request", "id is up to 64 letters, digits, - and _.")
+    return value
 
 
 def say(line):
@@ -796,6 +804,7 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/api/files/copy"): self._api_files_copy,
             ("GET", "/api/files/info"): self._api_files_info,
             ("GET", "/api/files/search"): self._api_files_search,
+            ("POST", "/api/files/search/cancel"): self._api_files_search_cancel,
             ("POST", "/api/files/chmod"): self._api_files_chmod,
             ("POST", "/api/files/chown"): self._api_files_chown,
             ("GET", "/api/processes"): self._api_processes,
@@ -1236,8 +1245,9 @@ class Handler(BaseHTTPRequestHandler):
         content = query.get("content", "0")
         if content not in ("0", "1"):
             raise _BadRequest(400, "bad_request", "content is 0 or 1.")
+        search_id = _search_id(query.get("id", ""))
         # One search per session (a new one stops the last), and a few sessions at most.
-        cancel = self.server.searches.start(token)
+        cancel = self.server.searches.start(token, search_id)
         if cancel is None:
             self._error(429, "busy", "Too many searches are running. Try again in a moment.")
             return
@@ -1248,6 +1258,13 @@ class Handler(BaseHTTPRequestHandler):
             self.server.searches.done(token, cancel)
         if result is not _FAILED:
             self._json(200, result)
+
+    def _api_files_search_cancel(self, token):
+        """The page stopped waiting for its search (Cancel, another folder, leaving Files): stop
+        it on the server too. Only the search with this id, so a late cancel spares a newer one."""
+        body = self._body_fields("id")
+        self.server.searches.cancel(token, _search_id(body["id"]))
+        self._respond(204)
 
     def _change_fields(self, *names):
         body = self._body_fields("path", *names)

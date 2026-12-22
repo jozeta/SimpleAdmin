@@ -586,6 +586,17 @@ class FilesTests(ContractCase):
             resp = client.get(self.q("/api/files/search", **params))
             self.assertEqual(resp.status, status, params)
 
+    def test_search_cancel(self):
+        client = self.client()
+        resp = client.get(self.q("/api/files/search", path="", q="a", id="page-1"))
+        self.assertEqual(resp.status, 200)
+        resp = client.post("/api/files/search/cancel", {"id": "page-1"})
+        self.assertEqual(resp.status, 204)  # nothing running any more: still fine
+        for bad in ({"id": "x" * 65}, {"id": 5}, {}):
+            self.assertEqual(client.post("/api/files/search/cancel", bad).status, 400, bad)
+        resp = client.get(self.q("/api/files/search", path="", q="a", id="bad id!"))
+        self.assertEqual(resp.status, 400)
+
     def test_chmod(self):
         client = self.client()
         path = os.path.join(self.root, "docs", "a.txt")
@@ -1743,6 +1754,8 @@ class ReadOnlyContractTests(ContractCase):
         self.assertIs(client.get("/api/system").json()["read_only"], True)
         self.assertEqual(client.get("/api/files?path=").status, 200)
         self.assertEqual(client.get("/api/files/search?path=&q=x").status, 200)
+        # stopping a search only stops work: allowed
+        self.assertEqual(client.post("/api/files/search/cancel", {"id": "x"}).status, 204)
         for path, body in self.CHANGES:
             resp = client.post(path, body)
             self.assertEqual((path, resp.status, resp.json()["error"]),
