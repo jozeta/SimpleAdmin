@@ -807,6 +807,7 @@ body { min-height: 100dvh; }
 .sa-sched td { vertical-align: middle; height: auto; padding: 4px 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .sa-sched .sa-sched-next, .sa-sched .sa-sched-last { width: 18ch; }
 .sa-sched .sa-sched-result { width: 17ch; }
+.sa-sched .sa-sched-result .sa-svc-state { white-space: normal; }
 .sa-sched .sa-sched-source { width: 15ch; }
 .sa-sched .sa-sched-name .sa-svc-name { white-space: normal; overflow-wrap: break-word; margin: 0 0 0 -4px; }
 .sa-sched-raw { font-family: var(--lg-mono); font-size: var(--lg-fs-small); overflow-wrap: anywhere; }

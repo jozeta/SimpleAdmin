@@ -652,9 +652,8 @@ devices are left out); a program that takes over 3 s to go through gets a `files
 
 ## Services
 
-Implemented by the Python server (macOS and Linux); the Windows server gets the same routes with its
-services backend (contract tests skip for `ps` until then). `manager` is `systemd` (Linux with
-`/run/systemd/system`), `launchd` (macOS) or `null`, and then `supported` is `false` and the list is
+Implemented by both servers. `manager` is `systemd` (Linux with
+`/run/systemd/system`), `launchd` (macOS), `windows` or `null`, and then `supported` is `false` and the list is
 empty.
 
 - systemd: every loaded `.service` unit (`systemctl list-units --type=service --all`), and every
@@ -673,7 +672,15 @@ empty.
   from running apps (`application.*` labels). `id` is `<domain>/<label>`, `name` the label,
   `description` empty, `boot` `null`; `scope` is `system` (`needs_admin` `true`) or `user`
   (`false`).
-- `state` is `running` (with `pid` on launchd), `stopped`, `failed` (systemd `failed`; launchd a
+- windows: every Windows service (`Win32_Service`). `id` and `name` are the service's name,
+  `description` its display name, `boot` `enabled` (automatic), `manual` or `disabled`, `scope`
+  `system`, `needs_admin` always `true`. A stopped service whose last exit code isn't 0 is `failed`
+  with `exit code N` in `detail` (one that hasn't started since the computer did is `stopped`); a
+  paused one is `running` with `detail` `paused`. `info`'s `path` is its registry key. A disabled
+  service can't be started or restarted: `409 masked`. Stop and restart are refused with
+  `502 failed`, naming them, while other running services depend on it (Windows would stop those
+  too). An action waits up to 50 s for each state, and actions run one at a time.
+- `state` is `running` (with `pid` on launchd and Windows), `stopped`, `failed` (systemd `failed`; launchd a
   non-zero last exit status, in `detail`), `starting`, `stopping`, or `done` (a systemd one-shot
   that has run, `active`/`exited`). systemd's sub-state is in `detail`.
 
@@ -690,9 +697,7 @@ is logged on the console, `Service <id> stopped (from <ip>)`, and so is one that
 
 ### Scheduled tasks
 
-Implemented by the Python server (macOS and Linux); the Windows server gets the same route with
-`Get-ScheduledTask` and `Get-ScheduledTaskInfo` (contract tests skip for `ps` until then).
-Read-only: nothing here starts, changes or removes a task. `GET /api/services/scheduled` →
+Implemented by both servers. Read-only: nothing here starts, changes or removes a task. `GET /api/services/scheduled` →
 `{tasks, notes}`, soonest `next` first, tasks without one last, then by name.
 
 - Linux, `source` `systemd-timer`: `systemctl list-timers --all --output=json` (its text table on a
@@ -723,6 +728,12 @@ Read-only: nothing here starts, changes or removes a task. `GET /api/services/sc
   (each signed-in user's); `enabled` whether launchd has it loaded (in `launchctl print system`
   or `gui/<uid>`) and `last_result` its last exit status there (`null` before its first run).
   `last` is `null`: launchd doesn't say. Plus `crontab -l` as on Linux.
+- Windows, `source` `task-scheduler`: every task Task Scheduler shows this account, hidden ones too
+  (a note says when administrator rights would show more). `name` is the task's path; the page hides
+  those under `Microsoft\Windows` unless **Show Windows' own tasks** is ticked. `schedule` is the
+  triggers as defined, joined with `; `, and `schedule_text` covers the simple time triggers and
+  events such as start-up and sign-in. `next`, `last` and `last_result` are Windows' own; `command`
+  the programs it runs, or `COM handler {…}`; `file` is `null`.
 - `schedule_text` is the schedule in plain words for the simple cases only (a fixed minute and
   hour, `*/n`, weekday lists and ranges, a day of the month, `@daily` and friends, and the same
   shapes of `OnCalendar` and `StartCalendarInterval`), else `null` and the page shows `schedule`

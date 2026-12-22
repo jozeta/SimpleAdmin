@@ -1517,7 +1517,6 @@ class PowerTests(ContractCase):
         self.assertEqual(client.post("/api/power", {"action": "restart"}).status, 403)
 
 
-@unittest.skipIf(KIND == "ps", "Windows services backend follows the Windows server (CLAUDE.md)")
 class ServicesTests(ContractCase):
     def test_list_and_details(self):
         _, client = self.logged_in()
@@ -1527,7 +1526,7 @@ class ServicesTests(ContractCase):
         self.assertEqual(set(body), {"supported", "manager", "elevated", "services"})
         if not body["supported"]:
             self.skipTest("no service manager here")
-        self.assertIn(body["manager"], ("systemd", "launchd"))
+        self.assertIn(body["manager"], ("systemd", "launchd", "windows"))
         self.assertGreater(len(body["services"]), 0)
         first = body["services"][0]
         self.assertEqual(set(first), {"id", "name", "description", "state", "detail", "pid",
@@ -1566,7 +1565,8 @@ class ServicesTests(ContractCase):
             self.assertEqual(set(task), {"id", "source", "name", "schedule", "schedule_text",
                                          "next", "last", "last_result", "command", "user",
                                          "file", "files_path", "enabled", "off_reason"})
-            self.assertIn(task["source"], ("systemd-timer", "cron", "launchd"))
+            self.assertIn(task["source"], ("systemd-timer", "cron", "launchd",
+                                           "task-scheduler"))
             if task["last_result"] is not None:
                 self.assertEqual(set(task["last_result"]), {"ok", "text"})
         self.assertEqual(len({t["id"] for t in body["tasks"]}), len(body["tasks"]))
@@ -1661,9 +1661,10 @@ class NotOnWindowsYetTests(ContractCase):
     def test_unbuilt_sections_are_off(self):
         _, client = self.logged_in()  # every feature on in the settings
         features = client.get("/api/system").json()["features"]
-        self.assertEqual([name for name, on in features.items() if on], ["dashboard", "processes"])
-        self.assertEqual(set(features) - {"dashboard", "processes"},
-                         {"files", "editor", "terminal", "services", "logs", "users",
+        self.assertEqual([name for name, on in features.items() if on],
+                         ["dashboard", "processes", "services"])
+        self.assertEqual(set(features) - {"dashboard", "processes", "services"},
+                         {"files", "editor", "terminal", "logs", "users",
                           "updates", "power"})
 
     def test_a_command_can_be_started_before_the_terminal_is_built(self):

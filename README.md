@@ -9,7 +9,7 @@ local network, and stop it when you're done. It needs no installation, packages 
 
 **Version:** 0.8.0 · **Status:** the first release for **macOS and Linux**; every section works
 there. The Windows server is not released yet: on this test branch `simpleadmin.ps1` runs sign-in,
-the dashboard and Processes; its other sections follow. Version 1.0 follows with it. The [roadmap](#roadmap) shows what
+the dashboard, Processes and Services; its other sections follow. Version 1.0 follows with it. The [roadmap](#roadmap) shows what
 exists so far.
 
 ## What's new

@@ -34,7 +34,9 @@ const FILTERS = [
   { value: "failed", label: "Failed" },
 ];
 const PAST = { start: "started", stop: "stopped", restart: "restarted" };
-const SOURCES = { "systemd-timer": "systemd timer", cron: "cron", launchd: "launchd" };
+const SOURCES = { "systemd-timer": "systemd timer", cron: "cron", launchd: "launchd", "task-scheduler": "Task Scheduler" };
+// The system's own tasks, hidden until asked for
+const isOwn = (t) => (t.source === "launchd" && t.name.startsWith("com.apple.")) || (t.source === "task-scheduler" && t.name.startsWith("Microsoft\\Windows\\"));
 const whenFmt = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const when = (t) => (t === null || t === undefined ? null : whenFmt.format(new Date(t * 1000)));
 const viewFromHash = () => (new URLSearchParams(location.hash.split("?").slice(1).join("?")).get("view") === "scheduled" ? "scheduled" : "services");
@@ -71,7 +73,8 @@ export function mountServices(page, { goToFile = null } = {}) {
   taskSearch.addEventListener("input", () => render());
   const taskAppleBox = h("input", { class: "lg-check", attrs: { type: "checkbox", id: uid("sa-tapple") } });
   taskAppleBox.addEventListener("change", () => render());
-  const taskAppleField = h("label", { class: "sa-check", attrs: { for: taskAppleBox.id, hidden: true } }, [taskAppleBox, h("span", { text: "Show Apple's tasks" })]);
+  const taskAppleText = h("span", { text: "Show Apple's tasks" });
+  const taskAppleField = h("label", { class: "sa-check", attrs: { for: taskAppleBox.id, hidden: true } }, [taskAppleBox, taskAppleText]);
   // Services | Scheduled
   const viewId = uid("sa-sview");
   const viewSwitch = h("div", { class: "lg-segmented sa-proc-views sa-svc-views", attrs: { role: "radiogroup", "aria-label": "View" } },
@@ -169,7 +172,9 @@ export function mountServices(page, { goToFile = null } = {}) {
           : "Starting and stopping services needs SimpleAdmin to run as administrator / root.")
         : "";
     } else {
-      taskAppleField.hidden = !tasks.tasks.some((t) => t.source === "launchd");
+      const windows = tasks.tasks.some((t) => t.source === "task-scheduler");
+      taskAppleText.textContent = windows ? "Show Windows' own tasks" : "Show Apple's tasks";
+      taskAppleField.hidden = !windows && !tasks.tasks.some((t) => t.source === "launchd");
     }
     showTools();
     if (view === (forTasks ? "scheduled" : "services")) render();
@@ -209,7 +214,7 @@ export function mountServices(page, { goToFile = null } = {}) {
   function shownTasks() {
     const q = fold(taskSearch.value.trim());
     return tasks.tasks.filter((t) => {
-      if (t.source === "launchd" && !taskAppleBox.checked && t.name.startsWith("com.apple.")) return false;
+      if (!taskAppleBox.checked && isOwn(t)) return false;
       return !q || [t.name, t.command || "", t.schedule, t.schedule_text || "", t.user || "", SOURCES[t.source] || t.source]
         .some((v) => fold(v).includes(q));
     });
@@ -240,7 +245,7 @@ export function mountServices(page, { goToFile = null } = {}) {
       body = h("section", { class: "lg-card" }, [state(q
         ? { kind: "empty", iconName: "search", title: `No scheduled task matches “${q}”.` }
         : total
-          ? { kind: "empty", iconName: "clock", title: "No scheduled task to show here.", text: "Apple's own tasks are hidden: tick Show Apple's tasks to see them." }
+          ? { kind: "empty", iconName: "clock", title: "No scheduled task to show here.", text: `The system's own tasks are hidden: tick ${taskAppleText.textContent} to see them.` }
           : { kind: "empty", iconName: "clock", title: "No scheduled tasks", text: "Nothing on this computer runs on a schedule that SimpleAdmin can see." })]);
     } else {
       const head = h("tr", {}, [["name", "Name"], ["when", "Schedule"], ["next", "Next run"], ["last", "Last run"], ["result", "Result"], ["source", "Source"]]

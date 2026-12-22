@@ -102,17 +102,21 @@ function Get-SaGpu {
     [double][math]::Min(100, [math]::Max(0, $busiest))
 }
 
-# The action host the core calls: "stats", "system" and "gpu", each in a pooled runspace.
+# The action host the core calls, each action in a pooled runspace.
 function New-SaActions {
     param([int]$MaxRunspaces = 4)
     $state = [Management.Automation.Runspaces.InitialSessionState]::CreateDefault2()
     $state.ExecutionPolicy = [Microsoft.PowerShell.ExecutionPolicy]::Bypass
     $state.ImportPSModule(@('CimCmdlets'))
-    foreach ($name in 'Get-SaCpuSample', 'Get-SaCpuPercent', 'Get-SaStats', 'Test-SaElevated', 'Get-SaSystemInfo', 'Get-SaGpu') {
+    foreach ($name in 'Get-SaCpuSample', 'Get-SaCpuPercent', 'Get-SaStats', 'Test-SaElevated', 'Get-SaSystemInfo', 'Get-SaGpu', 'Get-SaInnermostMessage' + $SaServiceFunctions) {
         $definition = (Get-Item -LiteralPath "function:$name").ScriptBlock.ToString()
         $state.Commands.Add((New-Object Management.Automation.Runspaces.SessionStateFunctionEntry($name, $definition)))
     }
     $state.Variables.Add((New-Object Management.Automation.Runspaces.SessionStateVariableEntry('SaShared', $SaShared, 'Samples shared by the runspaces')))
-    $commands = @{ stats = 'Get-SaStats'; system = 'Get-SaSystemInfo'; gpu = 'Get-SaGpu' }
+    $commands = @{
+        stats = 'Get-SaStats'; system = 'Get-SaSystemInfo'; gpu = 'Get-SaGpu'
+        services = 'Get-SaServices'; 'service-info' = 'Get-SaServiceInfo'; 'service-action' = 'Invoke-SaServiceAction'
+        scheduled = 'Get-SaScheduledTasks'
+    }
     New-Object SimpleAdmin.RunspaceActions($state, $commands, $MaxRunspaces)
 }

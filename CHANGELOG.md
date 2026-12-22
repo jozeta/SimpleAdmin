@@ -20,6 +20,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Windows: sections that aren't built yet are left out of the menu, and Security, the Hardware card and the Sessions dialog say "Not available on Windows yet." instead of showing an error.
 - Windows: at start it says when an active network is set to Public, where other devices can't reach SimpleAdmin until it is set to Private in Windows Settings; the warning without administrator rights no longer promises more than the temporary firewall rule gives.
 - Windows: **Processes** works: the list with CPU, memory and command lines, the tree, ports, details with working folder and open files, ending a program and starting a command. End asks a program's window to close; a program without a window can only be ended by force.
+- Windows: **Services** works: every Windows service with its state, details, and Start, Stop and Restart (as administrator). A service that other running services need isn't stopped; they are named instead. **Scheduled** lists Task Scheduler's tasks with their schedule, next and last run and result.
 - The repository keeps LF line endings (`.gitattributes`), so a Windows checkout builds the same `dist/` files.
 
 ## 0.8.0 (2026-12-22)

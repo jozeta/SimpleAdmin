@@ -731,6 +731,7 @@ namespace SimpleAdmin
             if (path == "/api/users" || path.StartsWith("/api/users/", StringComparison.Ordinal)) return "users";
             if (path == "/api/stats" || path == "/ws/stats" || path == "/api/hardware") return "dashboard";
             if (path == "/api/processes" || path.StartsWith("/api/processes/", StringComparison.Ordinal)) return "processes";
+            if (path == "/api/services" || path.StartsWith("/api/services/", StringComparison.Ordinal)) return "services";
             return null;
         }
 
@@ -776,9 +777,11 @@ namespace SimpleAdmin
             {
                 case "/api/session": case "/api/system": case "/api/stats": case "/ws/stats":
                 case "/api/security": case "/api/hardware": case "/api/sessions":
-                case "/api/processes": case "/api/processes/ports": case "/api/processes/info": allowed = "GET"; break;
+                case "/api/processes": case "/api/processes/ports": case "/api/processes/info":
+                case "/api/services": case "/api/services/info": case "/api/services/scheduled": allowed = "GET"; break;
                 case "/api/login": case "/api/logout": case "/api/keepalive": case "/api/stop":
-                case "/api/sessions/end": case "/api/processes/end": case "/api/processes/start": allowed = "POST"; break;
+                case "/api/sessions/end": case "/api/processes/end": case "/api/processes/start":
+                case "/api/services/action": allowed = "POST"; break;
                 case "/api/users": allowed = "GET POST"; break;
                 default: allowed = UsersAction.IsMatch(path) ? "POST" : null; break;
             }
@@ -831,6 +834,14 @@ namespace SimpleAdmin
                 case "/api/stats": SendJson(c, r, 200, StatsBody(token), null); break;
                 case "/api/processes": case "/api/processes/ports": case "/api/processes/info":
                 case "/api/processes/end": case "/api/processes/start": ApiProcesses(c, r); break;
+                case "/api/services": SendAction(c, r, "services", "{}"); break;
+                case "/api/services/scheduled": SendAction(c, r, "scheduled", "{}"); break;
+                case "/api/services/info":
+                    string service;
+                    if (!Query(r).TryGetValue("id", out service)) service = "";
+                    SendAction(c, r, "service-info", Json.Write(Obj("id", service)));
+                    break;
+                case "/api/services/action": ServiceAction(c, r); break;
                 case "/api/keepalive": Respond(c, r, 204, null, null, null); break;
                 case "/api/stop":
                     r.Close = true;
@@ -908,6 +919,52 @@ namespace SimpleAdmin
                 else StartProcess(c, r);
             }
             catch (ProcessException e) { SendJsonError(c, r, e.Status, e.Code, e.Message); }
+        }
+
+        void SendAction(Connection c, Request r, string name, string args)
+        {
+            string failure;
+            SendAction(c, r, name, args, out failure);
+        }
+
+        // Answers with a PowerShell action's object, or with its refusal as an error: true when it
+        // worked. failure: why it was tried and didn't work (null for a refusal before trying).
+        bool SendAction(Connection c, Request r, string name, string args, out string failure)
+        {
+            failure = null;
+            IDictionary<string, object> result;
+            try { result = ActionResult(actions.Invoke(name, args)); }
+            catch (Exception e)
+            {
+                Exception inner = e;
+                while (inner.InnerException != null) inner = inner.InnerException;
+                failure = inner.Message.Trim();
+                SendJsonError(c, r, 502, "failed", failure);
+                return false;
+            }
+            IDictionary<string, object> refusal = Get(result, "refusal") as IDictionary<string, object>;
+            if (refusal == null) { SendJson(c, r, 200, result, null); return true; }
+            string message = (string)Get(refusal, "message"), code = (string)Get(refusal, "code");
+            if (code == "failed") failure = message;
+            SendJsonError(c, r, (int)(double)Get(refusal, "status"), code, message);
+            return false;
+        }
+
+        readonly object serviceGate = new object();
+
+        void ServiceAction(Connection c, Request r)
+        {
+            IDictionary<string, object> body = ReadJson(c, r) as IDictionary<string, object>;
+            string id = body == null ? null : Get(body, "id") as string, action = body == null ? null : Get(body, "action") as string;
+            if (id == null || action == null) throw new BadRequestException(400, "bad_request", "Send id and action as text.");
+            string failure;
+            bool ok;
+            // One at a time: a slow one must not take every runspace from the dashboard.
+            lock (serviceGate) { ok = SendAction(c, r, "service-action", Json.Write(Obj("id", id, "action", action)), out failure); }
+            string what = "Service " + Log.Printable(id, 120);
+            string done = action == "start" ? "started" : action == "stop" ? "stopped" : "restarted";
+            if (ok) Log.Say(what + " " + done + " (from " + r.Ip + ")");
+            else if (failure != null) Log.Say(what + " couldn't be " + done + ": " + Log.Printable(failure, 200) + " (from " + r.Ip + ")");
         }
 
         void EndProcess(Connection c, Request r)
@@ -1002,7 +1059,7 @@ namespace SimpleAdmin
             foreach (string name in ServerOptions.FeatureNames)
             {
                 // The other sections have no Windows backend yet: reported off, so the menu hides them.
-                features[name] = (name == "dashboard" || name == "processes") && SettingOn(name);
+                features[name] = (name == "dashboard" || name == "processes" || name == "services") && SettingOn(name);
             }
             return Obj("hostname", o.Hostname, "os", Get(info, "os"), "os_version", Get(info, "os_version"),
                 "uptime_s", Get(info, "uptime_s"), "ips", o.Ips,
