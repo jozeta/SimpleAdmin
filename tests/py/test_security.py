@@ -22,6 +22,14 @@ def private():
     }).allowed_networks
 
 
+def flood(lim):
+    """More than GLOBAL_CEILING failures from addresses of their own (4 each, no waits yet)."""
+    for i in range(lim.GLOBAL_CEILING // 4 + 1):
+        for _ in range(4):
+            lim.attempt(f"10.2.0.{i + 1}")
+    assert len(lim._recent) > lim.GLOBAL_CEILING
+
+
 def empty_bucket(lim):
     """Use up the shared tries (LoginLimiter.BUCKET_SIZE), as an attacker would have."""
     lim._bucket = [0.0, lim._now()]
@@ -93,32 +101,41 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(lim.attempt("2001:db8:1:3::1"), 0)
 
     def test_global_backoff(self):
-        # more than GLOBAL_MAX failures: an address past its allowance draws from the bucket
+        # past GLOBAL_CEILING failures an address with fewer than GLOBAL_ALLOWANCE failures of its
+        # own needs a shared try; one past the allowance only waits its own back-off
         clock = Clock()
         lim = sa.LoginLimiter(now=clock)
-        for i in range(31):
-            self.assertEqual(lim.attempt(f"10.0.{i // 200}.{i % 200 + 1}"), 0)
+        flood(lim)
         empty_bucket(lim)
-        self.assertEqual(lim.attempt("10.0.0.1"), 0)  # its second failure: the allowance
-        self.assertEqual(lim.attempt("10.0.0.1"), lim.BUCKET_EVERY)
-        # a new address gets GLOBAL_ALLOWANCE (2) tries, then waits for the bucket too
-        self.assertEqual([lim.attempt("10.9.9.9") for _ in range(2)], [0, 0])
-        self.assertEqual(lim.attempt("10.9.9.9"), lim.BUCKET_EVERY)
+        self.assertEqual(lim.attempt("10.9.9.9"), lim.BUCKET_EVERY)  # a fresh address
         clock.t += lim.BUCKET_EVERY
         self.assertEqual(lim.attempt("10.9.9.9"), 0)  # a token
+        self.assertEqual(lim.attempt("10.9.9.9"), lim.BUCKET_EVERY)  # one failure: still needs one
+        clock.t += lim.BUCKET_EVERY
+        self.assertEqual(lim.attempt("10.9.9.9"), 0)
+        # two failures: past the allowance, no tokens; free until its own back-off starts
+        tokens = lim._bucket[0]
+        self.assertEqual([lim.attempt("10.9.9.9") for _ in range(3)], [0, 0, 0])
+        self.assertEqual(lim.attempt("10.9.9.9"), lim.BASE)
+        self.assertEqual(lim._bucket[0], tokens)
         clock.t += 901
         self.assertEqual(lim.attempt("10.9.9.9"), 0)
+
+    def test_nothing_global_below_the_ceiling(self):
+        lim = sa.LoginLimiter()
+        for i in range(lim.GLOBAL_CEILING - 4):
+            lim.attempt(f"10.0.0.{i + 1}")
+        empty_bucket(lim)
+        self.assertEqual([lim.attempt("10.9.9.9") for _ in range(4)], [0, 0, 0, 0])
 
     def test_known_good_key_exempt_from_global(self):
         lim = sa.LoginLimiter()
         lim.attempt("10.1.1.1")
         lim.succeeded("10.1.1.1")
-        for i in range(3 * lim.GLOBAL_MAX):
-            lim.attempt(f"10.2.{i // 200}.{i % 200 + 1}")
+        flood(lim)
         empty_bucket(lim)
         self.assertGreater(lim.attempt("10.3.3.3"), 0)
         self.assertEqual(lim.attempt("10.1.1.1"), 0)
-        self.assertGreater(lim.attempt("10.1.1.1"), 0)  # its first failure ended the exemption
 
     def test_success_not_counted_globally(self):
         lim = sa.LoginLimiter()
@@ -161,25 +178,23 @@ class SecurityTests(unittest.TestCase):
         lim.attempt("10.1.1.1")
         lim.succeeded("10.1.1.1")
         clock.t += 3601
-        for i in range(3 * lim.GLOBAL_MAX):
-            lim.attempt(f"10.2.{i // 200}.{i % 200 + 1}")
+        flood(lim)
         empty_bucket(lim)
         self.assertGreater(lim.attempt("10.1.1.1"), 0)
 
-    def test_a_few_addresses_cannot_lock_everyone_out(self):
-        # 8 addresses with 4 free failures each trip the global back-off; an address with no
-        # failures of its own still gets its own small allowance under it
-        clock = Clock()
-        lim = sa.LoginLimiter(now=clock)
-        for i in range(8):
-            for _ in range(4):
-                lim.attempt(f"192.168.1.{100 + i}")
-        self.assertGreater(len(lim._recent), lim.GLOBAL_MAX)
+    def test_a_recent_sign_in_forgives_one_typo_not_two(self):
+        lim = sa.LoginLimiter()
+        lim.succeeded("10.1.1.1")
+        flood(lim)
         empty_bucket(lim)
-        self.assertGreater(lim.attempt("192.168.1.100"), 0)  # the attackers wait
-        self.assertEqual(lim.attempt("192.168.1.20"), 0)  # the owner mistypes once
-        self.assertEqual(lim.attempt("192.168.1.20"), 0)  # and may try again
-        lim.succeeded("192.168.1.20")
+        key = sa._limiter_key("10.1.1.1")
+        self.assertEqual(lim.attempt("10.1.1.1"), 0)  # a typo
+        self.assertIn(key, lim._good)  # still exempt
+        self.assertEqual(lim.attempt("10.1.1.1"), 0)
+        self.assertNotIn(key, lim._good)  # the second failure ends the exemption
+        self.assertEqual(lim.attempt("10.1.1.1"), 0)  # past the allowance: its own back-off
+        lim.succeeded("10.1.1.1")
+        self.assertIn(key, lim._good)
 
     def test_rotating_addresses_is_bounded(self):
         lim = sa.LoginLimiter()
@@ -188,8 +203,8 @@ class SecurityTests(unittest.TestCase):
             for _ in range(4):
                 if lim.attempt(f"10.4.{i // 200}.{i % 200 + 1}") == 0:
                     allowed += 1
-        # past the ceiling only the shared bucket's tries are left
-        self.assertLessEqual(allowed, 2 * lim.GLOBAL_MAX + 1 + lim.BUCKET_SIZE)
+        # past the ceiling a new address gets in only with shared tries
+        self.assertLessEqual(allowed, lim.GLOBAL_CEILING + 1 + lim.BUCKET_SIZE * lim.FREE)
         self.assertGreater(lim.attempt("10.9.9.9"), 0)  # a fresh address waits too
 
     def test_rotating_addresses_for_a_whole_window_is_bounded(self):
@@ -200,36 +215,35 @@ class SecurityTests(unittest.TestCase):
             allowed += lim.attempt(f"10.4.{i // 200}.{i % 200 + 1}") == 0
             clock.t += 1
         bucket = lim.BUCKET_SIZE + lim.GLOBAL_WINDOW / lim.BUCKET_EVERY
-        self.assertLessEqual(allowed, 2 * lim.GLOBAL_MAX + 1 + bucket)
+        self.assertLessEqual(allowed, lim.GLOBAL_CEILING + 1 + bucket)
 
-    def test_failed_addresses_retrying_are_bounded_too(self):
+    def test_addresses_that_failed_get_only_their_own_back_off(self):
         clock = Clock()
         lim = sa.LoginLimiter(now=clock)
-        attackers = [f"10.8.0.{i + 1}" for i in range(23)]
-        allowed = 0
+        attackers = [f"10.8.0.{i + 1}" for i in range(lim.GLOBAL_CEILING // 4)]
+        for ip in attackers:
+            for _ in range(4):
+                lim.attempt(ip)
+        lim.attempt("10.9.0.1")  # past the ceiling now
+        self.assertGreater(len(lim._recent), lim.GLOBAL_CEILING)
+        allowed = dict.fromkeys(attackers, 0)
         for _ in range(int(lim.GLOBAL_WINDOW)):
             for ip in attackers:
-                allowed += lim.attempt(ip) == 0
+                allowed[ip] += lim.attempt(ip) == 0
             clock.t += 1
-        bucket = lim.BUCKET_SIZE + lim.GLOBAL_WINDOW / lim.BUCKET_EVERY
-        self.assertLessEqual(allowed, 2 * lim.GLOBAL_MAX + 1 + bucket)
+        # 30, 60, 120, 240, 480 s: five more each in the window, never a shared try
+        self.assertEqual(set(allowed.values()), {5})
+        self.assertEqual(lim._token(clock.t), 0)  # the bucket filled up meanwhile
 
     def test_eviction_gives_no_fresh_allowance_over_the_ceiling(self):
         lim = sa.LoginLimiter()
         lim.MAX_KEYS = 3
         allowed = sum(lim.attempt(f"10.5.0.{i % 250 + 1}") == 0 for i in range(500))
-        self.assertLessEqual(allowed, 2 * lim.GLOBAL_MAX + 1 + lim.BUCKET_SIZE)
+        self.assertLessEqual(allowed, lim.GLOBAL_CEILING + 1 + lim.BUCKET_SIZE * lim.FREE)
 
-    def test_owner_gets_in_between_the_two_limits(self):
-        lim = sa.LoginLimiter()
-        for i in range(lim.GLOBAL_MAX + 5):
-            lim.attempt(f"10.6.0.{i + 1}")
-        empty_bucket(lim)
-        self.assertEqual(lim.attempt("192.168.1.20"), 0)
-
-    def test_owner_with_a_typo_is_never_stuck_under_a_sustained_attack(self):
-        # 23 addresses keep failing (4 free each, then whatever the bucket gives them); the
-        # owner mistypes once and is told a real time, never a wait that renews for ever
+    def test_owner_with_a_typo_competes_only_with_fresh_addresses(self):
+        # 23 addresses that have failed keep trying every second: they can't take shared tries,
+        # so the owner, after a typo, always gets the next one
         clock = Clock()
         lim = sa.LoginLimiter(now=clock)
         attackers = [f"10.8.0.{i + 1}" for i in range(23)]
@@ -237,39 +251,18 @@ class SecurityTests(unittest.TestCase):
             for _ in range(4):
                 lim.attempt(ip)
         self.assertGreater(len(lim._recent), lim.GLOBAL_CEILING)
-        empty_bucket(lim)
         owner = "192.168.1.20"
-        typo = None
-        for second in range(1200):
-            if second == 60:
-                clock.t += lim.BUCKET_EVERY  # the owner's first try takes a token
-                self.assertEqual(lim.attempt(owner), 0)  # the typo
-                typo = clock.t
-            if typo is not None and clock.t - typo >= lim.BUCKET_EVERY:
-                wait = lim.attempt(owner)
-                self.assertLessEqual(wait, lim.BUCKET_EVERY)
-                if wait == 0:
-                    break
+        for second in range(600):
             for ip in attackers:
                 lim.attempt(ip)
+            if second == 300:
+                self.assertEqual(lim.attempt(owner), 0)  # a typo
+                self.assertEqual(lim.attempt(owner), 0)  # and the right one
+                lim.succeeded(owner)
             clock.t += 1
-        else:
-            self.fail("the owner never got another try")
-        self.assertLess(clock.t - typo, 5 * 60)
+        self.assertEqual(lim.attempt(owner), 0)  # and stays trusted
 
-    def test_inside_its_own_backoff_a_key_waits_its_own_time(self):
-        clock = Clock()
-        lim = sa.LoginLimiter(now=clock)
-        for _ in range(5):
-            lim.attempt("10.3.3.3")  # the fifth starts its own 30 s
-        for i in range(3 * lim.GLOBAL_MAX):
-            lim.attempt(f"10.2.{i // 200}.{i % 200 + 1}")
-        self.assertGreater(len(lim._recent), lim.GLOBAL_CEILING)
-        tokens = lim._bucket[0]
-        self.assertEqual(lim.attempt("10.3.3.3"), lim.check("10.3.3.3"))
-        self.assertEqual(lim._bucket[0], tokens)  # no token taken while it waits its own time
-
-    def test_owner_waits_at_most_a_bucket_step(self):
+    def test_owner_waits_at_most_a_bucket_step_for_fresh_attackers(self):
         clock = Clock()
         lim = sa.LoginLimiter(now=clock)
         for i in range(2000):  # fresh addresses empty the bucket
@@ -279,6 +272,21 @@ class SecurityTests(unittest.TestCase):
         self.assertLessEqual(wait, lim.BUCKET_EVERY)
         clock.t += wait
         self.assertEqual(lim.attempt("192.168.1.20"), 0)
+
+    def test_owner_past_the_allowance_waits_its_own_back_off(self):
+        clock = Clock()
+        lim = sa.LoginLimiter(now=clock)
+        flood(lim)
+        empty_bucket(lim)
+        owner = "192.168.1.20"
+        for _ in range(2):
+            clock.t += lim.check(owner) or lim.BUCKET_EVERY
+            self.assertEqual(lim.attempt(owner), 0)
+        for _ in range(3):
+            self.assertEqual(lim.attempt(owner), 0)  # free up to FREE, and the one after
+        self.assertEqual(lim.attempt(owner), lim.BASE)  # then its own wait, which ends
+        clock.t += lim.BASE
+        self.assertEqual(lim.attempt(owner), 0)
 
     def test_state_cap(self):
         clock = Clock()

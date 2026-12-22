@@ -1019,18 +1019,22 @@ The server calls the limiter before it compares the password, so parallel reques
   > 0; 30 at first, doubling up to 900) and the same value in a `Retry-After` header. While waiting,
   even the right password gets `429`.
 - A successful login resets the count for that address.
-- Global fallback: while more than 30 failures across all addresses lie within the last 15 minutes,
-  an address that already has 2 failures of its own may try only with a try from one shared
-  allowance: one every 20 s, at most 3 saved up. Past 60 failures every address needs one. An
-  address inside its own back-off waits that first. `retry_after` is always the real time until
-  the address can try again (its own wait, or the next shared try, at most 20 s), never a wait
-  that renews for ever.
-- So the total of guesses is bounded, about 60 + 3 + 45 per 15 minutes however many addresses
-  are used. During a sustained attack from many addresses on the network the owner still gets
-  tries from the shared allowance, but an attacker taking fresh addresses competes for them: the
-  owner may be slowed down, never locked out for good.
-- An address that logged in within the hour is exempt from the global fallback (not from its own
-  back-off) until its first failure.
+- Global fallback: while more than 60 failures across all addresses lie within the last 15 minutes,
+  an address with fewer than 2 failures of its own (a new address, or someone after one typo) may
+  try only with a try from one shared allowance: one every 20 s, at most 3 saved up; otherwise
+  `retry_after` is the time to the next one (at most 20 s). An address with 2 or more failures
+  never uses the shared allowance: it has only its own back-off above, which grows to at most
+  900 s and always ends.
+- What this bounds: each address's guesses (by its own back-off), and how fast new addresses can
+  join (only through the shared tries, at most about 48 per 15 minutes). It is not one fixed total:
+  addresses that have joined keep about one guess per 15 minutes each while they keep failing.
+- What the owner gets: with no or one failure on an address the attacker isn't using, the owner
+  competes for the shared tries only with the attacker's new addresses, not with addresses that
+  have already failed, so an attacker who keeps bringing in new addresses can slow the owner
+  down. With 2 or more failures the owner waits their own back-off, which always ends, and then
+  may try.
+- An address that signed in within the hour is exempt from the global fallback (not from its own
+  back-off) until its second failure: one typo is forgiven.
 
 ## Network allow-list
 
