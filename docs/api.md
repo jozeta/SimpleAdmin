@@ -100,7 +100,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/login` `{password}` | origin + header | `200 {ok:true}` and sets the cookie; `401 wrong_password`; `429 too_many_attempts {retry_after}` with a `Retry-After` header (same seconds) |
 | `POST /api/logout` | session | `204` |
 | `GET /api/system` | session | `{hostname, os, os_version, uptime_s, ips[], reach{}, elevated, version, idle_timeout_s, session_timeout_s, refresh{dashboard_s, processes_s}, read_only, features{}}` |
-| `GET /api/stats` | session; `dashboard` on | `{ts, cpu_pct, mem:{total, used}, disks:[{mount, total, used}], sensors, gpu_pct, idle_remaining_s}`; `sensors` is Python-only for now (see "Hardware") |
+| `GET /api/stats` | session; `dashboard` on | `{ts, cpu_pct, mem:{total, used}, disks:[{mount, total, used}], sensors, gpu_pct, idle_remaining_s}`; `sensors`: see "Hardware" |
 | `GET /api/hardware[?refresh=1]` | session; `dashboard` on | `{cpu, memory_total, machine, disks, read_at}` (see "Hardware"); Python server only for now |
 | `POST /api/keepalive` | session | `204` |
 | `POST /api/stop` | session | `202`; the process exits within 3 s, even with WebSockets open; `409 busy` while updates are being installed |
@@ -212,10 +212,6 @@ with a foreign `Origin` is refused before the upgrade: `401` without a session, 
 
 ## Hardware
 
-Python server (macOS and Linux); the Windows server follows (contract tests skip `ps` for these).
-Until then it answers `GET /api/hardware` with `501 not_supported` ("Not available on Windows
-yet."), and the page shows that sentence.
-
 **Temperatures and fans** (`sensors` in every `/api/stats` and `/ws/stats` frame):
 `{"temps": [{"label", "c", "high", "crit"}], "fans": [{"label", "rpm"}]}`, or `null` when this
 machine has nothing to read. `c`, `high` and `crit` are degrees Celsius with one decimal; `high`
@@ -233,6 +229,10 @@ reused in between (a failed read keeps the last good value for up to 3 reads in 
   `/api/hardware` instead. When hwmon has no temperatures, `/sys/class/thermal/thermal_zone*`
   (`type`, `temp`, and the `hot` and `critical` trip points as `high` and `crit`).
 - macOS: always `null`: its sensors need root and `powermetrics`, which is slow and differs by chip.
+- Windows, without administrator rights: each graphics card's temperature, highest allowed
+  temperature (`crit`) and fan (`D3DKMTQueryAdapterInfo`, Task Manager's source), each NVMe disk's
+  temperature with its own limits, and the thermal zones Windows counts (mostly laptops). Windows
+  has no built-in way to read the processor's temperature on most desktops.
 
 **`GET /api/hardware[?refresh=1]`**:
 
@@ -274,7 +274,15 @@ reused in between (a failed read keeps the last good value for up to 3 reads in 
   stored on them. A "Not Supported" SMART answer for a drive that lists SMART keys (diskutil was
   busy) is asked again once. diskutil's own SMART verdict (`Verified` → `passed`, `Failing` → `failed`) and,
   where the drive reports them, its temperature and power-on hours fill `smart` without root.
-- `smart` from `smartctl -j -n standby -H -A /dev/<name>` (an argument list, 10 s timeout) only when SimpleAdmin
+- Windows: `Win32_Processor`, `Win32_ComputerSystem` (a home-built computer is named by
+  `Win32_BaseBoard`; on Lenovo the readable name comes from `Win32_ComputerSystemProduct`) and
+  `MSFT_PhysicalDisk` for the physical disks, without empty readers and disk images. `name` is
+  "Disk 0", `mounts` are drives (`C:\`). `smart.health` is Windows' own verdict (`Healthy` →
+  `passed`; `Warning` and `Unhealthy` → `failed`), and `failed` when an NVMe disk's health log
+  warns; the log also gives its temperature and hours, without administrator rights. Other
+  solid-state disks give those only to an administrator, and a hard disk isn't asked (it would
+  wake). The disks of a storage pool have no `mounts`.
+- Linux and macOS: `smart` from `smartctl -j -n standby -H -A /dev/<name>` (an argument list, 10 s timeout) only when SimpleAdmin
   runs as root and a trusted `smartctl` is found in `/usr/sbin`, `/usr/bin`, `/sbin`, `/bin`,
   `/usr/local/sbin` or `/usr/local/bin` (never `PATH`, never Homebrew's folders): its real path is a
   regular, executable file owned by root that group and others can't change, and every folder up

@@ -356,14 +356,13 @@ class DataTests(ContractCase):
             self.assertIsInstance(body["gpu_pct"], (int, float))
             self.assertGreaterEqual(body["gpu_pct"], 0)
             self.assertLessEqual(body["gpu_pct"], 100)
-        if KIND == "py":  # temperatures and fans: the Windows server follows (design E1)
-            sensors = body["sensors"]
-            if sensors is not None:
-                self.assertEqual(set(sensors), {"temps", "fans"})
-                for temp in sensors["temps"]:
-                    self.assertEqual(set(temp), {"label", "c", "high", "crit"})
-                for fan in sensors["fans"]:
-                    self.assertEqual(set(fan), {"label", "rpm"})
+        sensors = body["sensors"]
+        if sensors is not None:
+            self.assertEqual(set(sensors), {"temps", "fans"})
+            for temp in sensors["temps"]:
+                self.assertEqual(set(temp), {"label", "c", "high", "crit"})
+            for fan in sensors["fans"]:
+                self.assertEqual(set(fan), {"label", "rpm"})
 
     def test_stats_schema(self):
         _, client = self.logged_in()
@@ -1792,20 +1791,6 @@ class NotOnWindowsYetTests(ContractCase):
             _, client = self.logged_in(FEATURES={off: False})
             self.assertIs(client.get("/api/system").json()["start_commands"], False)
 
-    def test_routes_without_a_switch_say_so(self):
-        running, client = self.logged_in()
-        for method, path in (("GET", "/api/hardware"), ("GET", "/api/hardware?refresh=1")):
-            with self.subTest(path=path):
-                resp = client.request(method, path)
-                self.assertEqual((resp.status, resp.json()),
-                                 (501, {"error": "not_supported", "message": self.TEXT}))
-        self.assertEqual(running.client().get("/api/hardware").status, 401)
-        self.assertEqual(client.post("/api/sessions/end", origin=None).status, 403)
-
-    def test_hardware_belongs_to_the_dashboard(self):
-        _, client = self.logged_in(FEATURES={"dashboard": False})
-        resp = client.get("/api/hardware")
-        self.assertEqual((resp.status, resp.json()["error"]), (403, "feature_off"))
 
 
 class SessionRemainingContractTests(ContractCase):
@@ -2118,7 +2103,6 @@ class SessionsContractTests(ContractCase):
         self.assertEqual(ws.close_code, 1008)
 
 
-@unittest.skipIf(KIND == "ps", "Windows hardware follows the Windows server (design E2)")
 class HardwareContractTests(ContractCase):
     DISK_KEYS = {"name", "model", "size", "type", "removable", "mounts", "smart", "smart_note"}
 

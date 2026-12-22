@@ -421,13 +421,16 @@ that names the setting. The Windows server doesn't have `EXTRA_HOSTS` yet.
   it up now**, or a line saying why it can't be told. Disk health comes from `smartctl`
   (smartmontools 7 or newer) when SimpleAdmin runs as root; for safety only a copy owned by root in
   a system folder (`/usr/sbin`, `/usr/bin`, `/usr/local/sbin`, …) is run, never Homebrew's. On macOS
-  the disk's own verdict from `diskutil` shows without root. The card is read once a minute at
+  the disk's own verdict from `diskutil` shows without root. On Windows, Windows' own verdict and
+  an NVMe disk's temperature and hours show without administrator rights. The card is read once a minute at
   most; **Refresh** reads it again now.
-- **Watch temperatures and fans** (Linux): the **Temperatures** card shows the most worrying sensor
+- **Watch temperatures and fans** (Linux and Windows): the **Temperatures** card shows the most worrying sensor
   with **Normal**, **High** (over the sensor's own high mark) or **Critical** (over its critical
   mark) in words, and **All readings** opens every sensor and fan. It updates every 10 seconds,
   and is hidden when the machine has no sensors. macOS doesn't let a program read its sensors
-  without administrator tools, so the dashboard says so in one line instead.
+  without administrator tools, so the dashboard says so in one line instead. On Windows it has
+  graphics cards, NVMe disks and thermal zones; Windows has no built-in way to read most
+  processors' temperature.
 - **Check who can reach it:** the dashboard's system card has two lines, each with an icon and words.
   *Local network* says "Reachable at *address*" (or "Reachable on your network"), or "Not reachable from
   other devices" when SimpleAdmin listens on loopback only, `ALLOWED_NETWORKS` admits only this

@@ -306,7 +306,6 @@ namespace SimpleAdmin
         static readonly HashSet<string> ReadOnlyPosts = new HashSet<string>(StringComparer.Ordinal) {
             "/api/login", "/api/logout", "/api/keepalive", "/api/stop", "/api/sessions/end", "/api/updates/check", "/api/files/search/cancel" };
         const string BadHostText = "This address isn't allowed. Open one of the addresses SimpleAdmin printed when it started.";
-        const string NotYetText = "Not available on Windows yet.";
         const string UsersNotSupportedText = "Managing users is not supported on this system.";
         static readonly Regex UsersAction = new Regex("^/api/users/([a-z_][a-z0-9_-]{0,31})/(groups|password|lock|delete)$");
         static readonly Encoding Utf8Strict = new UTF8Encoding(false, true);
@@ -348,6 +347,7 @@ namespace SimpleAdmin
             files = new FileArea(options.FileRoot.Length > 0 ? options.FileRoot : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
             if (SettingOn("files")) processes.FilesPath = files.PathOf;
             SetUpUpdates();
+            SetUpHardware();
             power = new Power(updates.BusyReason);
         }
 
@@ -417,6 +417,7 @@ namespace SimpleAdmin
             lock (connections) { all = new List<Connection>(connections.Keys); }
             foreach (Connection c in all) c.Abort();
             gpu.Stop();
+            sensors.Stop();
             power.Finish();
         }
 
@@ -804,12 +805,6 @@ namespace SimpleAdmin
         // Running any command is as strong as the terminal, so it needs both switches.
         bool MayStartCommands { get { return SettingOn("processes") && SettingOn("terminal"); } }
 
-        // Routes the page asks for whatever the features say, without a Windows backend yet.
-        static bool NotBuilt(string path)
-        {
-            return path == "/api/hardware";
-        }
-
         // False, after answering 403 feature_off, if FEATURES turns this path's feature off.
         bool FeatureOn(Connection c, Request r)
         {
@@ -891,11 +886,6 @@ namespace SimpleAdmin
                 SendJsonError(c, r, 501, "not_supported", UsersNotSupportedText);
                 return;
             }
-            if (NotBuilt(path))
-            {
-                SendJsonError(c, r, 501, "not_supported", NotYetText);
-                return;
-            }
             if (!IsAutoRefresh(r))
             {
                 Idle.Touch();  // only requests that pass every check count as activity
@@ -925,6 +915,7 @@ namespace SimpleAdmin
                 case "/api/sessions/end": EndSessions(c, r, token); break;
                 case "/api/power": ApiPower(c, r); break;
                 case "/api/security": ApiSecurity(c, r); break;
+                case "/api/hardware": ApiHardware(c, r); break;
                 case "/api/updates": case "/api/updates/check": case "/api/updates/install": case "/api/updates/job":
                 case "/api/updates/history": ApiUpdates(c, r); break;
                 case "/api/logs": case "/api/logs/summary": case "/api/logs/files": ApiLogs(c, r, token); break;
@@ -1214,8 +1205,9 @@ namespace SimpleAdmin
         OrderedDictionary StatsBody(string token)
         {
             double? gpuPct = gpu.Latest();  // before the sample: a cold reader may wait briefly
+            OrderedDictionary read = sensors.Latest();
             IDictionary<string, object> s = ActionResult(actions.Invoke("stats", "{}"));
-            return Obj("ts", Get(s, "ts"), "cpu_pct", Get(s, "cpu_pct"), "mem", Get(s, "mem"), "disks", Get(s, "disks"),
+            return Obj("ts", Get(s, "ts"), "cpu_pct", Get(s, "cpu_pct"), "mem", Get(s, "mem"), "disks", Get(s, "disks"), "sensors", read,
                 "gpu_pct", gpuPct.HasValue ? (object)gpuPct.Value : null,
                 "idle_remaining_s", Tenths(Idle.Remaining()), "session_remaining_s", Tenths(Sessions.Remaining(token)));
         }
