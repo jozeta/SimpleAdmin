@@ -182,6 +182,14 @@ class FakeProc(unittest.TestCase):
         self.assertEqual(info["children"], [])
         self.assertEqual(info["parent"], {"pid": 100, "name": "app"})
 
+    def test_a_descriptor_closed_while_read_isnt_counted(self):
+        # listing /proc/<pid>/fd of this very process shows the descriptor the listing used,
+        # which is closed when its link is read: a plain file stands in for it here
+        self.write("100/fd/7", "")
+        info = sa.Processes(elevated=lambda: False)._linux_info(100)
+        self.assertEqual([f["fd"] for f in info["files"]], [0, 3, 4])
+        self.assertEqual(info["files_total"], 3)
+
     def test_open_files_are_capped(self):
         fd = os.path.join(self.proc, "100", "fd")
         for n in range(10, 10 + sa.MAX_OPEN_FILES + 5):

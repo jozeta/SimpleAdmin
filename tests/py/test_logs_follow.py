@@ -1,4 +1,5 @@
 """Logs follow: new entries as they come, from a tool's stream, a file or SimpleAdmin's record."""
+import atexit
 import json
 import os
 import sys
@@ -32,7 +33,12 @@ def script(lines, then="time.sleep(30)", stderr="", code=0):
         body += f"sys.stderr.write({stderr!r}); sys.exit({code})\n"
     else:
         body += then + "\n"
-    return [sys.executable, "-c", body]
+    # a file, not "-c": Linux allows at most 128 KiB in one argument
+    fd, path = tempfile.mkstemp(suffix=".py")
+    with os.fdopen(fd, "w") as f:
+        f.write(body)
+    atexit.register(lambda: os.path.exists(path) and os.unlink(path))
+    return [sys.executable, path]
 
 
 def wait_for(follow, count, timeout=5.0):

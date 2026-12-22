@@ -258,8 +258,11 @@ class ChownTests(Tree):
             result = self.area.chown("docs", me, "", True)
             self.refused(self.area.chown, "out-link", me, "", False, codes=("is_link",))
         self.assertEqual(result, counts(3, 1))  # docs a.txt deep; link
-        for _args, kw in calls:
-            self.assertFalse(kw.get("follow_symlinks", True))
+        for args, kw in calls:
+            # Linux changes an O_PATH descriptor through /proc/self/fd/N: the opened object itself
+            if str(args[0]).startswith("/proc/self/fd/"):
+                continue
+            self.assertFalse(kw.get("follow_symlinks", True), args)
 
 
 class SystemPathTests(unittest.TestCase):

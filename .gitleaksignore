@@ -1,0 +1,4 @@
+# Reviewed findings (SEC-CI-1). "dGhlIHNhbXBsZSBub25jZQ==" is the sample nonce from RFC 6455
+# ("the sample nonce" in base64), used as the WebSocket handshake key in tests: not a secret.
+94a2abcf9e75ec1a8a0992e10d4234c6d1889027:tests/contract/test_api.py:generic-api-key:1607
+94a2abcf9e75ec1a8a0992e10d4234c6d1889027:tests/py/test_sessions_server.py:generic-api-key:136

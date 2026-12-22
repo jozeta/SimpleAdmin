@@ -4,6 +4,11 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+## 0.7.1 (2026-12-22)
+
+- Fixed: on Linux, a process's details counted an open file that closed while they were read (for SimpleAdmin itself, the one used to read the list), so the total was one more than the files listed.
+- Tests and CI run on GitHub's Ubuntu 26.04 and macOS machines: tests no longer depend on this machine's address, Homebrew or `sleep`, find leftover programs without a shell in between, and Python 3.9 is tested on Ubuntu 24.04.
+
 ## 0.7.0 (2026-12-22)
 
 - Terminal: a gear button sets the font size (10–24, default 13) and the cursor style (block, bar or underline), kept in this browser. A **Commands** menu pastes a saved command into the shell the way a paste does (bracketed when the shell asks for it) and never presses Enter; **Edit commands…** adds, renames, reorders and removes them (at most 50; a name up to 60 characters, a command up to 2000, no line breaks or other control characters except tab). The list is kept on the server in `STATE_DIR/terminal-commands.json` (owner-only), and a save based on an old copy is refused instead of undoing another browser's change. New `GET` and `POST /api/terminal/commands` (feature `terminal`; refused in read-only mode). macOS and Linux; the Windows server follows.

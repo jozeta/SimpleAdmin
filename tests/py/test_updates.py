@@ -1,8 +1,10 @@
 """Updates step 1: the parsers for each tool, the sources found, the background check and the
 Security section's item. No real tool runs: every command is faked."""
+import os
 import subprocess
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.helpers import load_built_python
 
@@ -553,8 +555,16 @@ class InstallTests(unittest.TestCase):
     def test_ids_are_cleaned_in_the_record(self):
         brew = '{"formulae": [{"name": "a\\nError: forged", "installed_versions": ["1"], ' \
                '"current_version": "2", "pinned": false}], "casks": []}'
-        u = self.updates(platform="darwin", have=("/opt/homebrew/bin/brew",), elevated=False,
-                         answers={"brew outdated": (0, brew, "")})
+        real_stat = os.stat
+
+        def stat(path, *args, **kwargs):  # this user's brew, also where there is no Homebrew
+            if path == "/opt/homebrew/bin/brew":
+                return os.stat_result((0o100755, 0, 0, 1, os.getuid(), 0, 0, 0, 0, 0))
+            return real_stat(path, *args, **kwargs)
+
+        with mock.patch.object(sa.os, "stat", stat):
+            u = self.updates(platform="darwin", have=("/opt/homebrew/bin/brew",), elevated=False,
+                             answers={"brew outdated": (0, brew, "")})
         u._home = "/home/me"
         u.install("brew", ["a\nError: forged"])
         self.assertTrue(self.said)

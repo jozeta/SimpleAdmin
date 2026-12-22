@@ -17,6 +17,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python-version: ["3.9", "3.13"]
+        # Ubuntu 26.04 (ubuntu-latest) has no Python 3.9, the oldest one supported: 24.04 has it
+        exclude:
+          - os: ubuntu-latest
+            python-version: "3.9"
+        include:
+          - os: ubuntu-24.04
+            python-version: "3.9"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -50,7 +57,7 @@ jobs:
       - name: Contract suite
         env:
           SA_SERVER: py
-        run: python3 -m unittest tests.contract.test_api
+        run: python3 -m unittest -v tests.contract.test_api  # -v: a hang shows which test
 
   ui:
     # ESLint (with no-unsanitized) and the Playwright browser tests.

@@ -238,12 +238,16 @@ test.describe("Go to file", () => {
     await page.locator(".sa-proc").filter({ hasText: cmd }).getByRole("button", { name: /^Details of sleep/ }).click();
     const details = page.getByRole("dialog", { name: "sleep" });
     await expect(details.getByText("Program", { exact: true })).toBeVisible();
-    await expect(details.locator("dd").filter({ hasText: /\/bin\/sleep$/ })).toBeVisible();
+    // the real program: /bin/sleep, or a shared one where sleep is a link to it (uutils coreutils
+    // on newer Ubuntu)
+    const program = details.locator('dt:text-is("Program") + dd');
+    await expect(program).toHaveText(/^\/.*\/[^/]+$/);
+    const parts = (await program.textContent()).trim().split("/");
     await details.getByRole("button", { name: "Go to file" }).click();
     await expect(page.getByRole("heading", { name: "Files", level: 1 })).toBeVisible();
     await expect(page).toHaveURL(/#\/files$/);
-    await expect(page.locator(".sa-crumb-current")).toHaveText("bin");
-    const target = page.locator('.sa-file[data-name="sleep"]');
+    await expect(page.locator(".sa-crumb-current")).toHaveText(parts[parts.length - 2]);
+    const target = page.locator(`.sa-file[data-name="${parts[parts.length - 1]}"]`);
     await expect(target).toHaveClass(/sa-file-reveal/);
     await expect(target.locator(".sa-file-name")).toBeFocused();
   });

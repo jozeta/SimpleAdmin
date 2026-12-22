@@ -1,6 +1,7 @@
 """The Terminal backend's parts: sizes, control messages, the shell and a real pseudo-terminal."""
 import os
 import select
+import subprocess
 import sys
 import tempfile
 import time
@@ -28,6 +29,12 @@ def read_until(session, marker, timeout=10.0):
             out += chunk
     return out
 
+
+
+def pgrep(pattern):
+    """PIDs whose command line holds pattern. Run directly, not through a shell, whose own
+    command line would hold the pattern too (dash on Ubuntu doesn't replace itself with pgrep)."""
+    return subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True).stdout.split()
 
 class PartsTests(unittest.TestCase):
     def test_size_from_the_query(self):
@@ -133,7 +140,7 @@ class PtyTests(unittest.TestCase):
         time.sleep(0.5)
         session.close()
         time.sleep(0.5)
-        left = os.popen(f"pgrep -f 'sleep {marker}'").read().split()
+        left = pgrep("sleep " + marker)
         for pid in left:
             os.kill(int(pid), 9)
         self.assertEqual(left, [])
@@ -147,8 +154,7 @@ class PtyTests(unittest.TestCase):
         time.sleep(0.5)
         session.close(grace=0.5)
         time.sleep(0.3)
-        with os.popen(f"pgrep -f 'sleep {marker}'") as found:
-            left = found.read().split()
+        left = pgrep("sleep " + marker)
         for pid in left:
             os.kill(int(pid), 9)
         self.assertEqual(left, [])

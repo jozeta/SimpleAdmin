@@ -7,11 +7,15 @@ local network, and stop it when you're done. It needs no installation, packages 
 - **macOS and Linux:** `simpleadmin.py` (Python 3.9 or newer, standard library only)
 - **Windows:** `simpleadmin.ps1` (the built-in Windows PowerShell 5.1)
 
-**Version:** 0.7.0 · **Status:** early development. Every section works on the macOS/Linux
+**Version:** 0.7.1 · **Status:** early development. Every section works on the macOS/Linux
 server; the Windows server is next. Sections not built for Windows yet are described as they
 will be in version 1.0. The [milestones](#roadmap) show what exists so far.
 
 ## What's new
+
+### 0.7.1
+
+- Fixed: on Linux, a process's open-files total could be one more than the files listed.
 
 ### 0.7.0
 

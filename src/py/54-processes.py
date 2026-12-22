@@ -517,12 +517,12 @@ class Processes:
             fds = sorted(int(fd) for fd in os.listdir(base + "/fd") if fd.isdigit())
         except OSError:
             fds = None
-        files = []
+        files, gone = [], 0
         for fd in (fds or [])[:MAX_OPEN_FILES]:
             try:
                 files.append({"fd": fd, "path": os.readlink("%s/fd/%d" % (base, fd))})
             except OSError:
-                continue  # closed meanwhile
+                gone += 1  # closed meanwhile (for this very process: the listing's own)
         children = []
         for entry in os.listdir(PROC):
             if entry.isdigit() and int(entry) != pid:
@@ -552,7 +552,7 @@ class Processes:
                 "cwd": cwd, "cwd_here": cwd_here, "started": started,
                 "user": self._user(uid) if uid is not None else None,
                 "threads": int(threads) if threads and threads.isdigit() else None,
-                "files": files, "files_total": None if fds is None else len(fds),
+                "files": files, "files_total": None if fds is None else len(fds) - gone,
                 "files_note": self._no_files_note() if fds is None else None}
 
     def _macos_info(self, pid):

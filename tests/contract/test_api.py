@@ -19,6 +19,7 @@ import shutil
 import signal
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1294,8 +1295,10 @@ class TerminalTests(ContractCase):
         self.assertGreater(after, later + 2)
 
     def pids(self, pattern):
-        with os.popen(f"pgrep -f '{pattern}'") as found:
-            return found.read().split()
+        # pgrep directly, not through a shell: the shell's own command line holds the pattern
+        # too, and dash (Ubuntu's sh) doesn't replace itself with pgrep
+        return subprocess.run(["pgrep", "-f", pattern], capture_output=True,
+                              text=True).stdout.split()
 
     def gone_within(self, pattern, seconds):
         deadline = time.monotonic() + seconds
@@ -1792,7 +1795,7 @@ class LogsTests(ContractCase):
 
 
 WS_UPGRADE = {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Version": "13",
-              "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="}
+              "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="}  # secret-scan:allow (RFC 6455)
 
 
 @unittest.skipIf(KIND == "ps", "Windows read-only mode follows the Windows server (design A1)")

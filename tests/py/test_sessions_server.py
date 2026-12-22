@@ -133,7 +133,7 @@ class ReadOnlyTests(ServerCase):
         self.start(READ_ONLY=True)
         b = self.browser()
         ws = {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Version": "13",
-              "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="}
+              "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="}  # secret-scan:allow (RFC 6455)
         status, out, _ = b.call("GET", "/ws/terminal", headers=ws)
         self.assertEqual((status, out["error"]), (403, "read_only_mode"))
         self.assertEqual(set(sa.READ_ONLY_WS), {"/ws/stats", "/ws/logs"})

@@ -583,8 +583,11 @@ class ReachabilityTests(unittest.TestCase):
         self.assertNotIn("2a01:4f8::1", addresses)
 
     def test_system_info_carries_reach(self):
-        body = sa.system_info(cfg(), ips=["192.168.0.195"], hostname="h")
-        self.assertEqual(body["reach"], sa.reachability(cfg(), ["192.168.0.195"]))
+        # the interface list is given, so the result doesn't depend on the machine running the test
+        addresses = ["192.168.0.195", "10.1.0.212"]
+        body = sa.system_info(cfg(), ips=["192.168.0.195"], hostname="h", addresses=addresses)
+        self.assertEqual(body["reach"], sa.reachability(cfg(), addresses, None, ["192.168.0.195"]))
+        self.assertEqual(body["reach"]["lan"]["url"], "https://192.168.0.195:8443")
 
 
 if __name__ == "__main__":
