@@ -559,7 +559,26 @@ namespace SimpleAdmin
             if (tag != 0xA000000C && tag != 0xA0000003) return null;
             int names = tag == 0xA000000C ? 20 : 16, at = names + BitConverter.ToUInt16(d, 8), length = BitConverter.ToUInt16(d, 10);
             if (at + length > d.Length) return null;
-            return LinkParts(Encoding.Unicode.GetString(d, at, length), tag == 0xA000000C && (d[16] & 1) != 0, rootPath, folder);
+            bool relative = tag == 0xA000000C && (d[16] & 1) != 0;
+            string text = Encoding.Unicode.GetString(d, at, length);
+            return LinkParts(relative ? text : LongForm(text), relative, rootPath, folder);
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetLongPathNameW(string shortPath, StringBuilder longPath, int size);
+
+        // A path on a lettered disk with its short (8.3) names written out, as the root is named, so
+        // C:\Users\RUNNER~1\... and C:\Users\runneradmin\... compare alike. Anything else, or a path
+        // that isn't there, is given back as it is; a server is never asked.
+        public static string LongForm(string path)
+        {
+            if (path == null || path.IndexOf('~') < 0) return path;
+            string prefix = path.StartsWith(@"\??\", StringComparison.Ordinal) ? @"\??\" : "";
+            string local = path.Substring(prefix.Length);
+            if (!Regex.IsMatch(local, @"^[A-Za-z]:\\")) return path;
+            StringBuilder sb = new StringBuilder(33000);
+            int n = GetLongPathNameW(local, sb, sb.Capacity);
+            return n > 0 && n < sb.Capacity ? prefix + sb.ToString() : path;
         }
 
         // The parts of rel with every link on the way (and at the end) followed. Refuses one that
@@ -647,6 +666,7 @@ namespace SimpleAdmin
         public string PathOf(string full)
         {
             if (string.IsNullOrEmpty(full)) return null;
+            full = LongForm(full);
             string top = rootPath.TrimEnd('\\'), path = full.TrimEnd('\\');
             return Under(path, top) ? path.Substring(top.Length + 1).Replace('\\', '/') : null;
         }
