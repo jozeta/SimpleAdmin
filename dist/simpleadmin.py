@@ -80,7 +80,7 @@ STATE_DIR = "~/.simpleadmin"
 # Version and embedded web assets. The two markers below are replaced by build.py.
 import base64  # noqa: F401  (used by the generated ASSETS block)
 
-__version__ = "0.9.0"
+__version__ = "1.0.0"
 
 ASSETS = {
     '/assets/app.css': (

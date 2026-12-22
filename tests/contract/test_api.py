@@ -878,7 +878,9 @@ class ProcessDetailsTests(ContractCase):
         self.assertEqual(set(info), self.INFO_KEYS)
         self.assertEqual(info["pid"], pid)
         self.assertIsNotNone(info["cwd"])
-        self.assertEqual(info["cwd_files_path"], in_files(info["cwd"]) or None)
+        # the same folder: Windows may name it by short (8.3) names, as C:\Users\RUNNER~1
+        shown = info["cwd_files_path"] or ""
+        self.assertEqual(in_files(WHOLE_DISK + shown), in_files(info["cwd"]))
         self.assertGreater(info["files_total"], 0)
         self.assertIsNone(info["files_note"])
         self.assertIn("simpleadmin", info["command"])

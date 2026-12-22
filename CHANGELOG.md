@@ -4,6 +4,9 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+## 1.0.0 (2026-12-23)
+
+- Windows: Files and Processes match a path written with short (8.3) names, such as `C:\Users\RUNNER~1`, to `FILE_ROOT`, so a link inside the root opens and **Go to file** works there.
 - Windows (security): `LOG_FILE` is opened once at start and kept open, and refused when a junction or link anywhere in its path leads elsewhere, so a local user who can change a folder on the way can't send an administrator's log into another file. An existing file is used only if it belongs to the account running SimpleAdmin, and its permissions are left alone.
 - Windows: a log file made by a run as administrator belongs to the user, so later runs without administrator rights keep writing to it.
 - Windows: at start it says when an active network is a domain network (an office PC), where the temporary firewall rule doesn't apply either.

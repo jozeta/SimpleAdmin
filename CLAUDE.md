@@ -21,8 +21,8 @@ and Security ahead of schedule (0.7), and Logs steps 2 (overview, ready-made sea
 (follow over `WS /ws/logs`, the search in the page address), per
 `docs/superpowers/specs/2026-12-21-logs-design.md`, and 0.6 (Power, and Updates: listing and
 installing, per `docs/superpowers/specs/2026-12-21-updates-and-power-design.md`). 1.0 polish (steady tests, threat model, screenshots of every section, a responsive and an
-accessibility review) is done on the Python server; tagging 1.0 waits for the Windows server. The Windows server (C# core in `src/cs`, PowerShell host in `src/ps`) is merged
-as a preview (0.9.0): it runs sign-in, the dashboard, Files with the editor, Processes, the Terminal, Services, Logs, Updates, Power, Users, the Security checks and the hardware card: every section. Milestones: 0.2 foundation and
+accessibility review) is done on the Python server. The Windows server (C# core in `src/cs`, PowerShell host in `src/ps`) is merged
+and released (1.0.0): it runs sign-in, the dashboard, Files with the editor, Processes, the Terminal, Services, Logs, Updates, Power, Users, the Security checks and the hardware card: every section. Milestones: 0.2 foundation and
 dashboard → 0.3 files and processes → 0.4 terminal → 0.5 services and logs → 0.6 updates and power →
 1.0 polish.
 
@@ -156,7 +156,7 @@ tests/
   sanitizer, never `innerHTML`; no `eval`; no third-party requests (self-host libraries in `vendor/`).
 - Keep CI (`.github/workflows/ci.yml`) green; record user-visible changes under "Unreleased" in
   `CHANGELOG.md`.
-- The version lives in `VERSION` (0.9.0) and is embedded into both dist files by `build.py`. The UI
+- The version lives in `VERSION` (1.0.0) and is embedded into both dist files by `build.py`. The UI
   footer/About shows it. Bump it on every push that changes the app (patch: fixes, minor: features
   and milestones, major: breaking changes), and in the same commit move "Unreleased" under the new
   version and update the README's version and "What's new".

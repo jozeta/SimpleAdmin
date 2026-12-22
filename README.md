@@ -5,30 +5,34 @@ Start it when you need it, open the address it prints from a phone, tablet or la
 local network, and stop it when you're done. It needs no installation, packages or service.
 
 - **macOS and Linux:** `simpleadmin.py` (Python 3.9 or newer, standard library only)
-- **Windows:** `simpleadmin.ps1` (the built-in Windows PowerShell 5.1), a preview
+- **Windows:** `simpleadmin.ps1` (the built-in Windows PowerShell 5.1, or PowerShell 7)
 
-**Version:** 0.9.0 · **Status:** every section works on **macOS and Linux**. The **Windows**
-server has every section too, as a preview: it is tested on Windows 11 as a normal user, but not
-yet fully as administrator. Version 1.0 follows once it is. The [roadmap](#roadmap) shows what
+**Version:** 1.0.0 · **Status:** every section works on **macOS, Linux and Windows**. The [roadmap](#roadmap) shows what
 exists so far.
 
 ## What's new
 
-### 0.9.0: the Windows server, as a preview
+### 1.0.0: Windows, released
+
+The first release with both files: `simpleadmin.py` for macOS and Linux and `simpleadmin.ps1` for
+Windows, each with its checksum in `SHA256SUMS`. Changes since 0.9.0, all on Windows:
+
+- `LOG_FILE` is opened once at start and refused when a junction or link anywhere in its path leads
+  elsewhere, so a local user can't redirect an administrator's log. A log file made as
+  administrator belongs to you, so later runs without administrator rights keep writing to it.
+- Files and Processes understand a folder named by its short (8.3) name, such as
+  `C:\Users\RUNNER~1`, inside `FILE_ROOT`.
+- At start it says when a network is a domain network (an office PC), where its temporary firewall
+  rule doesn't apply, as it already did for networks set to Public.
+
+### 0.9.0: the Windows server
 
 `dist/simpleadmin.ps1` now has every section on Windows, in the built-in Windows PowerShell 5.1
 (or PowerShell 7), with nothing to install: the dashboard with hardware and temperatures, Files and
 the editor, Processes, a PowerShell terminal, Services and Task Scheduler, the Event Log, Users,
 the Security checks, Windows Update and winget, and Power. It has the same sign-in rules as
 macOS and Linux: a password is required, the login back-off, at most 24 connections per address,
-and sessions that time out. Known limits of this preview:
-
-- It has been tested on Windows 11 as a normal user; the administrator-only actions (installing
-  updates, managing users and services, the firewall rule) have had less testing.
-- Leave `LOG_FILE` empty, or point it to a folder only you can change, when you run it as
-  administrator.
-- On a domain network (an office PC) other devices can't reach it, as on a network set to Public,
-  but it doesn't say so yet.
+and sessions that time out.
 
 ### 0.8.0: the first release for macOS and Linux
 
@@ -90,10 +94,10 @@ tablets and desktops, and respects reduced-motion settings.
 
 ## Installation
 
-There is nothing to install. Download `simpleadmin.py` (and `SHA256SUMS`, to check it) from the
-latest [release](https://github.com/jozeta/SimpleAdmin/releases), or take
-`dist/simpleadmin.py` from this repository, and copy it to the machine. For Windows, take
-`dist/simpleadmin.ps1` from this repository (a preview; see What's new).
+There is nothing to install. Download `simpleadmin.py` (macOS and Linux) or `simpleadmin.ps1`
+(Windows), and `SHA256SUMS` to check it, from the
+latest [release](https://github.com/jozeta/SimpleAdmin/releases), or take it from `dist/` in this
+repository, and copy it to the machine.
 
 On a fresh Mac,
 the first run of `python3` asks to install Apple's Command Line Tools; that is the only exception
@@ -126,7 +130,7 @@ would never match.
 
 - Linux with Python 3.9+: current Debian, Ubuntu 22.04+, Fedora, RHEL/Rocky 9, Arch, openSUSE
 - macOS with the Command Line Tools (Python 3.9+)
-- Windows (preview): Windows 10 1809+ / Windows Server 2019+, with Windows PowerShell
+- Windows: Windows 10 1809+ / Windows Server 2019+, with Windows PowerShell
   5.1 or PowerShell 7
 
 ## Running it
@@ -171,7 +175,7 @@ that names the setting.
 | `DASHBOARD_REFRESH_SECONDS` | `2` | How often the dashboard graphs get new figures (1–60 s); the graphs always show the last 5 minutes |
 | `PROCESSES_REFRESH_SECONDS` | `3` | How often the Processes list refreshes by itself (1–60 s) |
 | `MAX_TERMINALS` | `8` | How many terminals may be open at once (1–64) |
-| `LOG_FILE` | `""` | Also write the console log (start, refused connections, actions and who did them) to this file, with date and time; empty = console only. Never written through a link, and kept readable by its owner only |
+| `LOG_FILE` | `""` | Also write the console log (start, refused connections, actions and who did them) to this file, with date and time; empty = console only. Never written through a link, and kept readable by its owner only. On Windows it must be on a local disk, reached without junctions or links (not a mapped network drive) |
 | `ALLOWED_NETWORKS` | `["private"]` | Who may connect: `private` means this machine and private LAN addresses; or list CIDRs |
 | `SHELL` | `""` | The terminal's shell; empty means your login shell, or PowerShell on Windows |
 | `FEATURES` | all on | One switch per menu section (`dashboard`, `files`, `editor`, `processes`, `terminal`, `services`, `logs`, `users`, `security`, `updates`, `power`). `False` removes the section from the menu and switches off everything behind it (`logs` also covers reading files in `/var/log`, whatever `files` is set to) |
@@ -501,7 +505,7 @@ problem.
 
 ## Roadmap
 
-Done on macOS and Linux:
+Done:
 
 1. **0.2 Foundation:** config block, network allow-list, HTTPS, login, idle timeout, dashboard
 2. **0.3 Files and processes**, including the editor
@@ -511,9 +515,8 @@ Done on macOS and Linux:
 6. **0.7 Users and groups**, security checks, hardware, sessions, read-only mode, and polish
    (accessibility, small screens, screenshots)
 
-Next:
-
-7. **1.0** The Windows server, with every section, released together with macOS and Linux
+7. **0.8** The first release for macOS and Linux
+8. **0.9 and 1.0** The Windows server, with every section, released together with macOS and Linux
 
 Possible later (not decided): **Remote screen**, the computer's desktop in the browser through the
 remote-desktop server it already has (VNC on macOS and Linux first, Windows Remote Desktop later).
