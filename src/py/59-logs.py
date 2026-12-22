@@ -367,17 +367,17 @@ def log_matcher(q, text=True):
             return False
         # An entry too large to read whole (cut) passes a filter on what couldn't be read: its
         # process, account, name or text past the cut, so a filter can't hide it.
-        cut = e.get("cut")
-        if pid is not None and e.get("pid") != pid and not (cut and e.get("pid") is None):
+        unread = e.get("unread") or ()
+        if pid is not None and e.get("pid") != pid and "pid" not in unread:
             return False
         if unit and unit not in ((e.get("source") or "").casefold(),
                                  (e.get("unit") or "").casefold()) \
-                and not (cut and not e.get("source") and not e.get("unit")):
+                and "source" not in unread and "unit" not in unread:
             return False
         if user and user != (e.get("user") or "") and user != str(e.get("uid", "")) \
-                and not (cut and e.get("uid") is None):
+                and "user" not in unread:
             return False
-        if cut:
+        if e.get("cut"):
             return True
         message = e["message"]
         if check_text and not (found(message) or found(e.get("source") or "")):
@@ -587,10 +587,18 @@ def _journal_text(value):
     return value if isinstance(value, str) else ""
 
 
+def _journal_priority(value):
+    """A PRIORITY as 0-7, or None; of several (a list), the most severe that can be read."""
+    values = value if isinstance(value, list) else [value]
+    found = [p for p in (_int_or_none(v) if isinstance(v, (str, int)) else None for v in values)
+             if p is not None and 0 <= p <= 7]
+    return min(found) if found else None
+
+
 def journald_entry(obj, users):
     """One `journalctl -o json` object as a log entry."""
-    priority = _int_or_none(obj.get("PRIORITY"))
-    level = _JOURNAL_LEVELS[priority] if priority is not None and 0 <= priority <= 7 else "info"
+    priority = _journal_priority(obj.get("PRIORITY"))
+    level = _JOURNAL_LEVELS[priority] if priority is not None else "info"
     stamp = _int_or_none(obj.get("__REALTIME_TIMESTAMP")) or 0
     fields = {}
     for key, value in obj.items():
@@ -1020,7 +1028,7 @@ def _cut_json(text, keys, message_key):
     """What can be read from the start of a JSON object cut short: its top-level `keys` that
     are whole (read in order, as a JSON reader would, so text inside a value can never pass for
     a field), and message_key's value as far as it goes. Each value is read once: linear."""
-    obj, first = {}, ""
+    obj, first, seen = {}, "", set()
     pos = _JSON_SPACE.match(text).end()
     if text[pos:pos + 1] == "{":
         pos += 1
@@ -1044,8 +1052,11 @@ def _cut_json(text, keys, message_key):
                 break
             if key == message_key:
                 first = value[:_CUT_FIRST_PART] if isinstance(value, str) else ""
+            elif key in seen:  # twice: neither can be trusted
+                obj.pop(key, None)
             elif key in keys:
                 obj[key] = value
+            seen.add(key)
     obj[message_key] = first
     return obj
 
@@ -1072,10 +1083,14 @@ def journald_cut_entry(line, users, levels=LOG_LEVELS):
     chose it for one of `levels`: with its PRIORITY past the cut, it gets the most severe."""
     obj = _cut_json(line, _JOURNAL_CUT_KEYS, "MESSAGE")
     e = journald_entry(obj, users)
-    if "PRIORITY" not in obj:
-        e["level"] = _most_severe(levels)
+    priority = obj.get("PRIORITY")
+    if not isinstance(priority, (str, int)) or _journal_priority(priority) is None:
+        e["level"] = _most_severe(levels)  # missing, several or unusable
     e["message"] = _cut_message(line, obj["MESSAGE"])
     e["cut"] = True
+    e["unread"] = [name for name, key in (("pid", "_PID"), ("user", "_UID"),
+                                          ("source", "SYSLOG_IDENTIFIER"),
+                                          ("unit", "_SYSTEMD_UNIT")) if key not in obj]
     return e
 
 
@@ -1083,10 +1098,14 @@ def unified_cut_entry(line, users, levels=LOG_LEVELS):
     """A placeholder entry for a `log show` JSON line cut short (a LogCutLine), as above."""
     obj = _cut_json(line, _UNIFIED_CUT_KEYS, "eventMessage")
     e = unified_entry(obj, users)
-    if "messageType" not in obj:
+    kind = obj.get("messageType")
+    if not isinstance(kind, str) or kind.lower() not in _UNIFIED_LEVELS:
         e["level"] = _most_severe(levels)
     e["message"] = _cut_message(line, obj["eventMessage"])
     e["cut"] = True
+    e["unread"] = [name for name, key in (("pid", "processID"), ("user", "userID"),
+                                          ("source", "processImagePath"),
+                                          ("unit", "subsystem")) if key not in obj]
     return e
 
 
@@ -1539,7 +1558,9 @@ class Logs:
                 if isinstance(line, LogCutLine) and line.startswith("{"):
                     e = unified_cut_entry(line, self._users, q["levels"])
                     if not e["time"]:
-                        e["time"] = max(start, q["since"])  # its time was past the cut
+                        # its time was past the cut: the window's newest, so it comes first
+                        # and a page can't end before it; it is no repeat of the last window's
+                        e["time"] = min(end, q["until"])
                     elif upper is not None and e["time"] >= upper:
                         continue  # came in the previous window
                     if cut is not None:

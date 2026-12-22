@@ -257,6 +257,41 @@ class BrewTrustTests(unittest.TestCase):
         del t["/opt/homebrew/Library/Homebrew/brew.sh"]
         self.assertFalse(self.ok("/opt/homebrew/bin/brew", t))  # not Homebrew as it should be
 
+    def test_taps_and_brew_env_are_checked_when_there(self):
+        brew = "/opt/homebrew/bin/brew"
+        taps = "/opt/homebrew/Library/Taps"
+        env = "/opt/homebrew/etc/homebrew/brew.env"
+        self.assertTrue(self.ok(brew, self.tree()))  # neither there: fine
+        self.assertTrue(self.ok(brew, self.tree(**{taps: st(DIR, 0o755, 501, 80)})))
+        self.assertFalse(self.ok(brew, self.tree(**{taps: st(DIR, 0o755, 502, 20)})))
+        there = {"/opt/homebrew/etc": st(DIR, 0o755, 501, 80),
+                 "/opt/homebrew/etc/homebrew": st(DIR, 0o755, 501, 80)}
+        self.assertTrue(self.ok(brew, self.tree(**there, **{env: st(REG, 0o644, 501, 80)})))
+        self.assertFalse(self.ok(brew, self.tree(**there, **{env: st(REG, 0o666, 501, 80)})))
+        self.assertFalse(self.ok(brew, self.tree(**there, **{env: st(REG, 0o644, 502, 20)})))
+        # missing, but its folder is another user's: they could put one there
+        self.assertFalse(self.ok(brew, self.tree(**dict(
+            there, **{"/opt/homebrew/etc/homebrew": st(DIR, 0o755, 502, 20)}))))
+
+    def test_the_prefix_of_the_path_as_given_counts_too(self):
+        # /usr/local/bin/brew's prefix is /usr/local, whatever the link leads to
+        self.assertFalse(self.ok("/usr/local/bin/brew", self.tree(
+            **{"/usr/local/etc": st(DIR, 0o777, 0, 0)})))
+        self.assertTrue(self.ok("/usr/local/bin/brew", self.tree(
+            **{"/usr/local/etc": st(DIR, 0o755, 0, 0)})))
+
+    def test_an_error_other_than_missing_refuses(self):
+        tree = self.tree()
+
+        def lstat(p):
+            if p == "/opt/homebrew/Library/Taps":
+                raise PermissionError(13, "denied")
+            if p not in tree:
+                raise FileNotFoundError(p)
+            return tree[p]
+        self.assertFalse(sa.brew_trusted("/opt/homebrew/bin/brew", 501, lstat=lstat,
+                                         readlink=lambda p: "", admin_gids={0, 80}))
+
     def test_folders_others_or_a_plain_group_can_write(self):
         self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(
             **{"/opt/homebrew/bin": st(DIR, 0o1777, 0, 0)})))  # sticky, like /tmp: still not

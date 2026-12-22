@@ -98,8 +98,9 @@ The design limits who can reach the login, protects the session, and keeps each 
    `-`), as one job at a time, with no input and in its own session, so it keeps going if the page
    or SimpleAdmin goes away (stopping `apt` halfway can break the system). Homebrew is never run
    as root, nor when another account (bar root and administrators) could change the program,
-   any folder or link on the way to it, or the Homebrew code it runs (`Library/Homebrew/brew.sh`
-   and its folders): that would run their code. Links are followed one at a time and each is
+   any folder or link on the way to it, or the Homebrew code and settings it reads
+   (`Library/Homebrew/brew.sh` and its folders, `Library/Taps`, `etc/homebrew/brew.env`): that
+   would run their code. Links are followed one at a time and each is
    checked; this is checked again right before an install. Nothing is
    accepted on the owner's behalf (licences, passwords). Restart, shut down and Stop wait for an
    install, and an install waits for a restart or shutdown that has been asked for.

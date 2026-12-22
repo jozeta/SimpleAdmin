@@ -925,6 +925,53 @@ class TooLargeEntryFilterTests(unittest.TestCase):
         self.assertGreater(len(calls), 1)
         for e in page["entries"]:
             self.assertTrue(NOW - 600 <= e["time"] <= NOW)
+            self.assertEqual(sorted(e["unread"]), ["pid", "source", "unit", "user"])
+
+    def test_the_unit_filter_passes_unless_both_names_were_read(self):
+        stamp = str(int((NOW - 5) * 1e6))
+        head = f'{{"__REALTIME_TIMESTAMP":"{stamp}","PRIORITY":"3",'
+        only_source = cut_line(head + '"SYSLOG_IDENTIFIER":"cron","MESSAGE":"' + "A" * 99, 2 << 20)
+        both = cut_line(head + '"SYSLOG_IDENTIFIER":"cron","_SYSTEMD_UNIT":"cron.service",'
+                        '"MESSAGE":"' + "A" * 99, 2 << 20)
+        self.assertEqual(len(self.journald([only_source], unit="sshd")["entries"]), 1)
+        self.assertEqual(self.journald([both], unit="sshd")["entries"], [])
+        self.assertEqual(len(self.journald([both], unit="cron")["entries"]), 1)
+
+    def test_a_priority_that_isnt_one_usable_number_is_the_most_severe_asked(self):
+        stamp = str(int((NOW - 5) * 1e6))
+        for prio in ('"6","PRIORITY":"7"', '["6","2"]', '"9"', '"x"', '6'):
+            line = cut_line(f'{{"__REALTIME_TIMESTAMP":"{stamp}","PRIORITY":{prio},'
+                            '"MESSAGE":"' + "A" * 99, 2 << 20)
+            e = sa.journald_cut_entry(line, {}, ("error", "warning", "info", "debug"))
+            self.assertEqual(e["level"], "info" if prio == "6" else "error", prio)
+        # a whole entry with several priorities: the most severe that can be read
+        e = sa.journald_entry({"PRIORITY": ["6", "x", "3"], "MESSAGE": "m"}, {})
+        self.assertEqual(e["level"], "error")
+
+    def test_paging_never_loses_a_cut_entry_without_a_time(self):
+        def lines(argv):
+            start = int(argv[argv.index("--start") + 1][1:])
+            end = int(argv[argv.index("--end") + 1][1:])
+            for t in range(end, start - 1, -1):
+                stamp = time.strftime("%Y-%m-%d %H:%M:%S.000000%z", time.localtime(t))
+                yield json.dumps(dict(UNIFIED, timestamp=stamp, eventMessage="t%d" % t))
+            if start <= NOW - 30 <= end:
+                yield cut_line('{"eventMessage":"' + "z" * 300, 3_000_000)
+        logs = sa.Logs(platform="darwin", elevated=True, lines=FakeLines(lines),
+                       has_journald=False)
+        seen, cut, q = set(), 0, {"since": NOW - 100, "until": NOW, "limit": 10}
+        for _ in range(100):
+            page = logs.search(query(**q))
+            for e in page["entries"]:
+                if e.get("cut"):
+                    cut += 1
+                else:
+                    seen.add(e["time"])
+            if not page["next"]:
+                break
+            q.update(until=page["next"]["until"], skip=page["next"]["skip"])
+        self.assertGreaterEqual(cut, 1)
+        self.assertEqual(seen, {float(t) for t in range(int(NOW) - 100, int(NOW) + 1)})
 
     def test_reading_a_cut_line_is_linear(self):
         line = cut_line('{"MESSAGE":"' + "\\u00e9" * 170_000, 9_000_000)  # about 1 MB

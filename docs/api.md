@@ -779,9 +779,11 @@ fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
   An entry the log tool writes as more than 1 MB (journald, `log show`) is read up to 1 MB and
   shown shortened, marked `cut: true`: its `message` is `Entry too large to show (N KB); first
   part: …`, with the fields that could be read before the cut (time, level, source; PID and user
-  only from the fields the log itself sets, never `SYSLOG_PID`). A level that can't be read is the
-  most severe one asked for, a time the entry before it's (or its window's start). Filters can't
-  hide one: it passes the search text, and a PID, user or name filter when that field wasn't read.
+  only from the fields the log itself sets, never `SYSLOG_PID`; a field given twice is not read),
+  and `unread`, the names among `pid`, `user`, `source` and `unit` that weren't. A level that isn't
+  one usable value is the most severe one asked for; a time that can't be read is the entry
+  before it's (journald) or its window's newest (macOS). Filters can't hide one: it passes the
+  search text, and a PID, user or name filter on a field in `unread`.
   `notes` says how many there were.
 - Not running as administrator / root: `elevated` is `false` and `notes` says some entries are
   hidden (journald shows only the account's own) or shown as `<private>` (macOS).
@@ -959,7 +961,7 @@ Homebrew's check runs `brew update`, which updates Homebrew itself (not the pack
 | source | lists with | refreshes first |
 | --- | --- | --- |
 | `softwareupdate` (macOS) | `softwareupdate -l` (`Action: restart` → `restart`) | — |
-| `brew` (macOS, Linux) | `brew outdated --json=v2` as the user, pinned left out | `brew update`; the first `brew` that only this user, root or an administrator can change (every folder and link on the way to the program, the program, and Homebrew's `Library`, `Library/Homebrew` and `Library/Homebrew/brew.sh` beside its `bin` folder; links followed one at a time by SimpleAdmin; each owned by this user or root, writable by group only for an administrators' group, never by others); `skipped` as root (Homebrew refuses) or when no `brew` passes (it would run another user's code) |
+| `brew` (macOS, Linux) | `brew outdated --json=v2` as the user, pinned left out | `brew update`; the first `brew` that only this user, root or an administrator can change (every folder and link on the way to the program, the program, Homebrew's `Library`, `Library/Homebrew` and `Library/Homebrew/brew.sh` beside its `bin` folder, and, when there (else the nearest folder above that is), `Library/Taps` and the prefix's `etc/homebrew/brew.env` (the prefix of both the path as given and the real one); links followed one at a time by SimpleAdmin; each owned by this user or root, writable by group only for an administrators' group, never by others); `skipped` as root (Homebrew refuses) or when no `brew` passes (it would run another user's code) |
 | `apt` | `apt list --upgradable` (`-security` suite → `security`) | `apt-get update` as root; otherwise `note` says the lists weren't refreshed |
 | `dnf` | `dnf -q check-update` (exit 100: updates) | dnf refreshes by itself |
 | `pacman` | `checkupdates` (pacman-contrib; exit 2: none, 1: failed), with `CHECKUPDATES_DB` a new private folder (0700) removed afterwards, else `pacman -Qu` with a `note` | — |

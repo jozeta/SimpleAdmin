@@ -190,6 +190,9 @@ def brew_admin_gids(platform=None):
 
 _BREW_MAX_LINKS = 40
 _BREW_CODE = ("Library", "Library/Homebrew", "Library/Homebrew/brew.sh")  # what bin/brew runs
+# read by brew when there: under the repository, and under the prefix of both the path as given
+# and the real one
+_BREW_OPTIONAL = ("Library/Taps", "etc/homebrew/brew.env")
 
 
 def _walk(path, lstat, readlink, check):
@@ -262,6 +265,18 @@ def brew_trusted(path, uid, lstat=os.lstat, readlink=os.readlink, admin_gids=Non
                     return False
             elif _walk(where, lstat, readlink, check) is None:
                 return False
+        given = os.path.dirname(os.path.dirname(os.path.normpath(path)))
+        for where in dict.fromkeys(os.path.join(prefix, rel) for prefix in (repo, given)
+                                   for rel in _BREW_OPTIONAL):
+            while True:  # missing is fine when the nearest folder that is there passes
+                try:
+                    if _walk(where, lstat, readlink, check) is None:
+                        return False
+                    break
+                except FileNotFoundError:
+                    if where == os.path.dirname(where):
+                        return False
+                    where = os.path.dirname(where)
     except OSError:
         return False
     return True
