@@ -517,29 +517,40 @@ test("a composition that never ends doesn't leave keys cleaned", async ({ page, 
   await expect.poll(() => shell.typed()).toBe("\x1b[D\x03");
 });
 
-test("committed text: Backspace, Enter and Tab pass as keys; any other control is dropped", async ({ page, server }) => {
-  const shell = await fakeShell(page);
+test("committed text: one character is a key; longer text is cleaned, or sent as a paste with a line break", async ({ page, server }) => {
+  await fakeShell(page);
   await openTerminal(page, server);
-  // The one rule for text a keyboard commits (in a composition or just after one, or after input).
   const out = await page.evaluate(async () => {
     const { committedText } = await import("/assets/js/terminal.js");
-    return ["\x7f", "\b", "\r", "\t", "\x04", "\x1b", "\x9b", "\x03", "a", "ls\x1b[201~", "a\rb"].map((d) => committedText(d));
+    return ["\x7f", "\r", "\x04", "\x1b", "a", "ls\x1b[201~", "a\rb"].map((d) => committedText(d));
   });
   expect(out).toEqual([
-    { text: "\x7f", paste: false }, { text: "\b", paste: false }, { text: "\r", paste: false }, { text: "\t", paste: false },
-    { text: "", paste: false }, { text: "", paste: false }, { text: "", paste: false }, { text: "", paste: false },
+    { text: "\x7f", paste: false }, { text: "\r", paste: false }, { text: "\x04", paste: false }, { text: "\x1b", paste: false },
     { text: "a", paste: false }, { text: "ls[201~", paste: false }, { text: "a\rb", paste: true },
   ]);
-  // A lone Ctrl+D committed by a keyboard doesn't end the shell: nothing is sent for it.
+});
+
+test("the terminal's answer to a query reaches the shell intact during a composition", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
   const area = page.locator(".xterm-helper-textarea");
-  shell.sent.length = 0;
-  const commit = (text) => area.evaluate((el, t) => {
+  await area.evaluate((el) => {
     el.value = "";
     el.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
-    el.value = t;
-    el.dispatchEvent(new CompositionEvent("compositionend", { data: t }));
-  }, text);
-  await commit("\x04");
-  await commit("z");
-  await expect.poll(() => shell.typed()).toBe("z");
+  });
+  shell.sent.length = 0;
+  shell.socket.send(Buffer.from("\x1b[c\x1b[6n"));   // device attributes and cursor position
+  await expect.poll(() => shell.typed()).toMatch(/^\x1b\[\?[0-9;]+c\x1b\[\d+;\d+R$/);
+  await area.evaluate((el) => el.dispatchEvent(new CompositionEvent("compositionend", { data: "" })));
+});
+
+test("desktop keys: a letter, then Escape and Ctrl+C all arrive", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  await page.locator(".xterm-helper-textarea").focus();
+  shell.sent.length = 0;
+  await page.keyboard.press("x");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+C");
+  await expect.poll(() => shell.typed()).toBe("x\x1b\x03");
 });

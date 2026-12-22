@@ -98,14 +98,13 @@ export function cleanPaste(text) {
   return String(text ?? "").replace(PASTE_CONTROLS, "");
 }
 
-// Text a keyboard commits through the text area (an IME composition, a phone keyboard's commit or
-// clipboard chip), not typed as keys: Backspace, Enter and Tab alone pass as the keys they are;
-// anything else is cleaned like a paste, and with a line break in it is sent as one.
+// Text a phone or IME keyboard commits through the text area (a composition, a word, a clipboard
+// chip), not typed as keys: one character is a key (a phone's Backspace is DEL) and passes as it
+// is; longer text is cleaned like a paste, and with a line break in it is sent as one.
 //   committedText(data) -> {text, paste}
-const COMMITTED_KEYS = new Set(["\x7f", "\b", "\r", "\t"]);
 export function committedText(data) {
-  if (COMMITTED_KEYS.has(data)) return { text: data, paste: false };
-  return { text: cleanPaste(data), paste: data.length > 1 && /[\r\n]/.test(data) };
+  if (data.length <= 1) return { text: data, paste: false };
+  return { text: cleanPaste(data), paste: /[\r\n]/.test(data) };
 }
 
 export function createTerminal() {
@@ -115,16 +114,15 @@ export function createTerminal() {
   let page = null;
   let destroyed = false;
   let ctrlNext = false;
-  // Text the text area takes in (an IME composition, a phone keyboard's commit or clipboard chip)
-  // reaches onData without a paste event; while such text may be on its way, onData cleans it.
-  // The windows count open stretches of a couple of ticks, past xterm's own timers: compWindow
-  // after a composition ends, textWindow after input or a phone keyboard's keydown (229). Keys
-  // (arrows, Esc) come from keydown and pass as they are, and so do Backspace, Enter and Tab from
-  // a phone keyboard (its Backspace is DEL); committedText has the rule. Everything else (keys,
-  // the terminal's answers to queries) is sent as it is.
+  // Text a phone or IME keyboard commits (a composition, a clipboard chip) reaches onData without
+  // a paste event. It may be on its way while composing, and for a couple of ticks (past xterm's
+  // own timers) after a composition ends or after a keydown with keyCode 229 (a phone keyboard):
+  // commitWindow counts those stretches. In them, onData goes by committedText. Desktop keys never
+  // open one. The terminal's own answers to queries are told by origin: they come while output
+  // is parsed (parsing counts the writes not yet parsed) and match REPORT; they pass as they are.
   let composing = false;
-  let compWindow = 0;
-  let textWindow = 0;
+  let commitWindow = 0;
+  let parsing = 0;
   let pasting = false;
   let state = "connecting";   // connecting | open | ended | lost | failed
   let resizeObserver = null;
@@ -279,7 +277,12 @@ export function createTerminal() {
         }
         return;
       }
-      term.write(new Uint8Array(e.data));
+      parsing += 1;
+      try {
+        term.write(new Uint8Array(e.data), () => { parsing -= 1; });
+      } catch {
+        parsing -= 1;
+      }
     });
     socket.addEventListener("close", (e) => {
       if (ws !== socket) return;      // replaced by a newer connection
@@ -327,7 +330,8 @@ export function createTerminal() {
     fit = new FitAddon();
     term.loadAddon(fit);
     term.onData((data) => {
-      if (pasting || !(composing || compWindow > 0 || textWindow > 0)) return void send(data);
+      const answer = parsing > 0 && isTerminalReport(data);
+      if (pasting || answer || !(composing || commitWindow > 0)) return void send(data);
       const { text, paste } = committedText(data);
       if (paste) pasteClean(data);
       else if (text) send(text);
@@ -364,20 +368,18 @@ export function createTerminal() {
     }, true);
     term.open(host);
     const area = term.textarea;
-    const openTextWindow = () => {
-      textWindow += 1;
-      setTimeout(() => setTimeout(() => { textWindow -= 1; }, 0), 0);
+    const openCommitWindow = () => {
+      commitWindow += 1;
+      setTimeout(() => setTimeout(() => { commitWindow -= 1; }, 0), 0);
     };
     area.addEventListener("compositionstart", () => { composing = true; });
     area.addEventListener("compositionend", () => {
       composing = false;
-      compWindow += 1;
-      setTimeout(() => setTimeout(() => { compWindow -= 1; }, 0), 0);
+      openCommitWindow();
     });
     // A composition can end without compositionend (the focus leaves mid-way): not composing then.
     area.addEventListener("blur", () => { composing = false; });
-    area.addEventListener("input", openTextWindow);
-    area.addEventListener("keydown", (e) => { if (e.keyCode === 229) openTextWindow(); }, true);
+    area.addEventListener("keydown", (e) => { if (e.keyCode === 229) openCommitWindow(); }, true);
     resizeObserver = new ResizeObserver(() => refit());
     resizeObserver.observe(host);
     connect();
