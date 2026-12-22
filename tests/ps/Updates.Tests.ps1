@@ -206,6 +206,9 @@ Describe 'The process an install runs in' {
             $got[0] | Should -BeExactly $text
         }
     }
+    It 'looks in the real Program Files, from 32-bit PowerShell too' {
+        [SimpleAdmin.Winget]::ProgramFolder() | Should -Be $env:ProgramW6432
+    }
     It 'takes only plain ids' {
         $row = { param($id) "Name   Id                Version   Available`r`n$('-' * 45)`r`nApp    $($id.PadRight(18))1.0       2.0" }
         foreach ($id in "A.B$([char]0x2019);x", 'A.B;x', '-A.B', 'A.B$x') { @([SimpleAdmin.Winget]::Parse((& $row $id))).Count | Should -Be 0 -Because $id }

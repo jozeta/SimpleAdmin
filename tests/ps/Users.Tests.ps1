@@ -10,6 +10,7 @@ class FakeStore : SimpleAdmin.IAccountStore {
     [Collections.ArrayList] $Calls = [Collections.ArrayList]::new()
     [string] $Fail = ''
     [bool] $SignedIn = $false
+    [bool] $Unlisted = $false  # the list can't be read once a user was made
     [void] Note([string] $what) {
         [void]$this.Calls.Add($what)
         if ($this.Fail -and $what.StartsWith($this.Fail)) { throw [SimpleAdmin.ApiException]::new(502, 'system_refused', 'Windows said no.') }
@@ -19,7 +20,10 @@ class FakeStore : SimpleAdmin.IAccountStore {
         $this.People.Add($u)
     }
     [void] AddGroup([string] $name, [string] $sid) { $g = [SimpleAdmin.LocalGroup]::new(); $g.Name = $name; $g.Sid = $sid; $this.Teams.Add($g) }
-    [Collections.Generic.List[SimpleAdmin.LocalUser]] Users() { return $this.People }
+    [Collections.Generic.List[SimpleAdmin.LocalUser]] Users() {
+        if ($this.Unlisted -and $this.Calls.Count) { throw [SimpleAdmin.ApiException]::new(502, 'system_refused', 'Windows said no.') }
+        return $this.People
+    }
     [Collections.Generic.List[SimpleAdmin.LocalGroup]] Groups() { return $this.Teams }
     [void] Create([string] $name, [string] $fullName, [string] $password) { $this.Note("create $name|$fullName|$password"); $this.AddUser($name, 2000) }
     [void] SetPassword([SimpleAdmin.LocalUser] $u, [string] $password) { $this.Note("password $($u.Name) $password") }
@@ -69,6 +73,10 @@ Describe 'The rules for changing accounts' {
         $store.Fail = 'join dave team'
         Get-Code { $accounts.Create('dave', '', 'pw', [string[]]@('team')) } | Should -Be '502 system_refused'
         $store.Calls[-1] | Should -Be 'delete dave'
+        $store.Calls.Clear(); $store.Fail = ''; $store.Unlisted = $true
+        Get-Code { $accounts.Create('fred', '', 'pw', [string[]]@()) } | Should -Be '502 system_refused'
+        $store.Calls -join '; ' | Should -Be 'create fred||pw; delete fred' -Because 'an account nobody can find again must not stay'
+        $store.Unlisted = $false
         $store.Fail = 'create'; $store.Calls.Clear()
         Get-Code { $accounts.Create('erin', '', 'pw', [string[]]@()) } | Should -Be '502 system_refused'
         $store.Calls.Count | Should -Be 1 -Because 'nothing was made, so nothing is deleted'
@@ -149,6 +157,29 @@ Describe 'The rules for changing accounts' {
             Get-Code { & $said $bad[0] 'me' $bad[1] } | Should -Be '400 bad_request' -Because "$($bad[0]) $($bad[1] | ConvertTo-Json -Compress)"
         }
         foreach ($bad in @{}, @{ name = 1; password = 'x' }, @{ name = 'erin' }, @{ name = 'erin'; password = 'x'; full_name = 1 }) { Get-Code { & $said 'create' $null $bad } | Should -Be '400 bad_request' }
+    }
+}
+
+Describe 'Whose session, and what is left to end' {
+    BeforeAll {
+        $script:running = [Collections.Generic.List[SimpleAdmin.RunningProgram]]::new()
+        foreach ($p in @(1, 10, 'winlogon.exe', 'S-SYS'), @(1, 11, 'Explorer.EXE', 'S-BOB'), @(1, 12, 'tool.exe', 'S-ALICE'), @(0, 13, 'ssh.exe', 'S-ALICE'), @(2, 14, 'app.exe', 'S-ALICE'), @(2, 15, 'hidden.exe', $null)) {
+            $r = [SimpleAdmin.RunningProgram]::new(); $r.Session = $p[0]; $r.Pid = $p[1]; $r.Name = $p[2]; $r.Sid = $p[3]; $running.Add($r)
+        }
+    }
+    It 'ends their programs everywhere but in the sessions being signed out' {
+        $left = { param([int[]]$out) ([SimpleAdmin.WindowsAccounts]::Left($running, 'S-ALICE', [Collections.Generic.List[int]]$out) | ForEach-Object { $_.Pid }) -join ' ' }
+        & $left @(2) | Should -Be '12 13' -Because 'one runs in someone else''s session'
+        & $left @() | Should -Be '12 13 14'
+    }
+    It 'knows whose desktop it is after the account got another name' {
+        [SimpleAdmin.WindowsAccounts]::DesktopOwner($running, 1) | Should -Be 'S-BOB'
+        [SimpleAdmin.WindowsAccounts]::DesktopOwner($running, 2) | Should -BeNullOrEmpty
+    }
+    It 'finds its own desktop on this computer' {
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $mine = [SimpleAdmin.WindowsAccounts]::Running() | Where-Object { $_.Pid -eq $PID }
+        "$($mine.Sid) $($mine.Name -replace '\.exe$', '')" | Should -Be "$me $((Get-Process -Id $PID).ProcessName)"
     }
 }
 

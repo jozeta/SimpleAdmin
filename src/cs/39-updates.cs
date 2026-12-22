@@ -199,6 +199,18 @@ namespace SimpleAdmin
 
         // The account's own winget. As administrator only the one in Windows' protected folder:
         // the account's own link can be replaced by any program it runs. Null when there is none.
+        // The real Program Files: a 32-bit PowerShell is told of the one for 32-bit programs.
+        public static string ProgramFolder()
+        {
+            Microsoft.Win32.RegistryView view = Environment.Is64BitOperatingSystem ? Microsoft.Win32.RegistryView.Registry64 : Microsoft.Win32.RegistryView.Default;
+            using (Microsoft.Win32.RegistryKey machine = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, view))
+            using (Microsoft.Win32.RegistryKey key = machine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion"))
+            {
+                string folder = key == null ? null : key.GetValue("ProgramFilesDir") as string;
+                return string.IsNullOrEmpty(folder) ? Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles) : folder;
+            }
+        }
+
         static string Find(bool elevated)
         {
             if (!elevated)
@@ -210,7 +222,7 @@ namespace SimpleAdmin
             Version newest = null;
             try
             {
-                string apps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps");
+                string apps = Path.Combine(ProgramFolder(), "WindowsApps");
                 foreach (string folder in Directory.GetDirectories(apps, Package + "_*__8wekyb3d8bbwe"))
                 {
                     Version version;

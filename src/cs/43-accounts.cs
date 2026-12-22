@@ -214,8 +214,13 @@ namespace SimpleAdmin
                 join.Insert(0, g);
             }
             store.Create(name, fullName, password);  // when this fails there is nothing to take back
-            LocalUser made = Find(name);
-            try { foreach (LocalGroup g in join) store.Join(made, g); }
+            LocalUser made = new LocalUser();
+            made.Name = name;
+            try
+            {
+                made = Find(name);
+                foreach (LocalGroup g in join) store.Join(made, g);
+            }
             catch (Exception)
             {
                 try { store.Delete(made); } catch (Exception) { }

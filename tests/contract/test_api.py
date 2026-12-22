@@ -1574,7 +1574,7 @@ class UpdatesTests(ContractCase):
                                      "restart_needed", "job"})
         self.assertEqual((body["checking"], body["checked_at"], body["sources"], body["job"]),
                          (False, None, [], None))
-        self.assertIs(body["elevated"], False)
+        self.assertIs(body["elevated"], ELEVATED)
 
     def test_no_install_yet(self):
         _, client = self.logged_in()
@@ -1597,7 +1597,11 @@ class UpdatesTests(ContractCase):
     @unittest.skipUnless(KIND == "ps", "a view of Windows' own history")
     def test_history(self):
         _, client = self.logged_in()
-        entries = client.get("/api/updates/history").json()["entries"]
+        resp = client.get("/api/updates/history")
+        if resp.status == 502:  # the Windows Update service is disabled, as on GitHub's machines
+            self.assertEqual(resp.json()["error"], "failed")
+            self.skipTest("Windows Update doesn't answer on this computer")
+        entries = resp.json()["entries"]
         self.assertLessEqual(len(entries), 100)
         for e in entries:
             self.assertEqual(set(e), {"time", "name", "action", "result", "code"})

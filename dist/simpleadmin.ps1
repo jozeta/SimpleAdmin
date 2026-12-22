@@ -28798,6 +28798,18 @@ namespace SimpleAdmin
 
         // The account's own winget. As administrator only the one in Windows' protected folder:
         // the account's own link can be replaced by any program it runs. Null when there is none.
+        // The real Program Files: a 32-bit PowerShell is told of the one for 32-bit programs.
+        public static string ProgramFolder()
+        {
+            Microsoft.Win32.RegistryView view = Environment.Is64BitOperatingSystem ? Microsoft.Win32.RegistryView.Registry64 : Microsoft.Win32.RegistryView.Default;
+            using (Microsoft.Win32.RegistryKey machine = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, view))
+            using (Microsoft.Win32.RegistryKey key = machine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion"))
+            {
+                string folder = key == null ? null : key.GetValue("ProgramFilesDir") as string;
+                return string.IsNullOrEmpty(folder) ? Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles) : folder;
+            }
+        }
+
         static string Find(bool elevated)
         {
             if (!elevated)
@@ -28809,7 +28821,7 @@ namespace SimpleAdmin
             Version newest = null;
             try
             {
-                string apps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps");
+                string apps = Path.Combine(ProgramFolder(), "WindowsApps");
                 foreach (string folder in Directory.GetDirectories(apps, Package + "_*__8wekyb3d8bbwe"))
                 {
                     Version version;
@@ -30283,8 +30295,13 @@ namespace SimpleAdmin
                 join.Insert(0, g);
             }
             store.Create(name, fullName, password);  // when this fails there is nothing to take back
-            LocalUser made = Find(name);
-            try { foreach (LocalGroup g in join) store.Join(made, g); }
+            LocalUser made = new LocalUser();
+            made.Name = name;
+            try
+            {
+                made = Find(name);
+                foreach (LocalGroup g in join) store.Join(made, g);
+            }
             catch (Exception)
             {
                 try { store.Delete(made); } catch (Exception) { }
@@ -30449,6 +30466,12 @@ namespace SimpleAdmin
     using System.Net;
     using System.Runtime.InteropServices;
     using System.Security.Principal;
+
+    public sealed class RunningProgram
+    {
+        public int Session, Pid;
+        public string Name, Sid;  // Sid: whose it is; null when this account may not know
+    }
 
     public sealed class WindowsAccounts : IAccountStore
     {
@@ -30643,7 +30666,7 @@ namespace SimpleAdmin
         {
             List<string> sids = new List<string>();
             using (WindowsIdentity me = WindowsIdentity.GetCurrent()) sids.Add(me.User.Value);
-            string signedIn = SessionUser(System.Diagnostics.Process.GetCurrentProcess().SessionId);
+            string signedIn = SessionUser(System.Diagnostics.Process.GetCurrentProcess().SessionId, Running());
             if (signedIn != null && !sids.Contains(signedIn)) sids.Add(signedIn);
             return sids.ToArray();
         }
@@ -30658,12 +30681,53 @@ namespace SimpleAdmin
         }
 
         // The account signed in to a session, or null.
-        static string SessionUser(int session)
+        static string SessionUser(int session, List<RunningProgram> running)
         {
             string name = SessionText(session, 5), domain = SessionText(session, 7);
             if (name.Length == 0) return null;
             try { return new NTAccount(domain, name).Translate(typeof(SecurityIdentifier)).Value; }
-            catch (IdentityNotMappedException) { return null; }
+            catch (IdentityNotMappedException) { return DesktopOwner(running, session); }  // renamed since they signed in
+        }
+
+        // Whose desktop a session shows, or null.
+        public static string DesktopOwner(List<RunningProgram> running, int session)
+        {
+            foreach (RunningProgram p in running)
+                if (p.Session == session && p.Sid != null && string.Equals(p.Name, "explorer.exe", StringComparison.OrdinalIgnoreCase)) return p.Sid;
+            return null;
+        }
+
+        // The user's programs outside the sessions that are being signed out: over SSH, a task, or
+        // started as them in someone else's session.
+        public static List<RunningProgram> Left(List<RunningProgram> running, string sid, List<int> signedOut)
+        {
+            List<RunningProgram> left = new List<RunningProgram>();
+            foreach (RunningProgram p in running) if (p.Sid == sid && !signedOut.Contains(p.Session)) left.Add(p);
+            return left;
+        }
+
+        public static List<RunningProgram> Running()
+        {
+            IntPtr list;
+            int count;
+            if (!WTSEnumerateProcesses(IntPtr.Zero, 0, 1, out list, out count)) throw Refused(Marshal.GetLastWin32Error());
+            List<RunningProgram> running = new List<RunningProgram>();
+            try
+            {
+                int size = Marshal.SizeOf(typeof(SessionProcess));
+                for (int i = 0; i < count; i++)
+                {
+                    SessionProcess p = (SessionProcess)Marshal.PtrToStructure(new IntPtr(list.ToInt64() + (long)i * size), typeof(SessionProcess));
+                    RunningProgram program = new RunningProgram();
+                    program.Session = p.Session;
+                    program.Pid = p.Pid;
+                    program.Name = Marshal.PtrToStringUni(p.Name) ?? "";
+                    if (p.Sid != IntPtr.Zero) program.Sid = new SecurityIdentifier(p.Sid).Value;
+                    running.Add(program);
+                }
+            }
+            finally { WTSFreeMemory(list); }
+            return running;
         }
 
         public void Create(string name, string fullName, string password)
@@ -30727,35 +30791,32 @@ namespace SimpleAdmin
         public void Join(LocalUser user, LocalGroup group) { Member(user, group, true); }
         public void Leave(LocalUser user, LocalGroup group) { Member(user, group, false); }
 
-        // Signs them out everywhere, then ends what they run outside a session (over SSH, a task).
+        // Signs them out everywhere, then ends what they run elsewhere.
         public void EndSessions(LocalUser user)
         {
             IntPtr list;
             int count, failed = 0;
+            List<RunningProgram> running = Running();
+            List<int> signedOut = new List<int>();
             if (!WTSEnumerateSessions(IntPtr.Zero, 0, 1, out list, out count)) throw Refused(Marshal.GetLastWin32Error());
             try
             {
                 for (int i = 0; i < count; i++)
                 {
                     Session s = (Session)Marshal.PtrToStructure(new IntPtr(list.ToInt64() + (long)i * Marshal.SizeOf(typeof(Session))), typeof(Session));
-                    if (SessionUser(s.Id) == user.Sid && !WTSLogoffSession(IntPtr.Zero, s.Id, false)) failed = Marshal.GetLastWin32Error();
+                    if (SessionUser(s.Id, running) != user.Sid) continue;
+                    if (WTSLogoffSession(IntPtr.Zero, s.Id, false)) signedOut.Add(s.Id);
+                    else failed = Marshal.GetLastWin32Error();
                 }
             }
             finally { WTSFreeMemory(list); }
-            if (!WTSEnumerateProcesses(IntPtr.Zero, 0, 1, out list, out count)) throw Refused(Marshal.GetLastWin32Error());
-            try
+            foreach (RunningProgram p in Left(Running(), user.Sid, signedOut))
             {
-                for (int i = 0; i < count; i++)
-                {
-                    SessionProcess p = (SessionProcess)Marshal.PtrToStructure(new IntPtr(list.ToInt64() + (long)i * Marshal.SizeOf(typeof(SessionProcess))), typeof(SessionProcess));
-                    if (p.Session != 0 || p.Sid == IntPtr.Zero || new SecurityIdentifier(p.Sid).Value != user.Sid) continue;
-                    try { using (System.Diagnostics.Process running = System.Diagnostics.Process.GetProcessById(p.Pid)) running.Kill(); }
-                    catch (ArgumentException) { }          // ended by itself
-                    catch (InvalidOperationException) { }  // likewise
-                    catch (Win32Exception e) { failed = e.NativeErrorCode; }
-                }
+                try { using (System.Diagnostics.Process program = System.Diagnostics.Process.GetProcessById(p.Pid)) program.Kill(); }
+                catch (ArgumentException) { }          // ended by itself
+                catch (InvalidOperationException) { }  // likewise
+                catch (Win32Exception e) { failed = e.NativeErrorCode; }
             }
-            finally { WTSFreeMemory(list); }
             if (failed != 0) throw Refused(failed);
         }
 

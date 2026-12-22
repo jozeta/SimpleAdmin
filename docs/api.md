@@ -370,8 +370,8 @@ as a folder kept from an earlier delete), or any doubt, keeps it.
 - `current` is the account SimpleAdmin runs as, and the one signed in where it was started.
 - A new user always joins Users too, without which it can't sign in, and its password doesn't
   expire. A name can't end with a period or be one Windows keeps for devices (`con`, `com1`).
-- Lock disables the account. Ending sessions signs the user out and ends what they run outside a
-  session. Unlock also ends the wait after too many wrong passwords.
+- Lock disables the account. Ending sessions signs the user out and ends what they run elsewhere
+  (over SSH, a task, or in someone else's session). Unlock also ends the wait after too many wrong passwords.
 - The home folder is the user's profile. Deleting it is refused while they are signed in
   (`409 signed_in`); when the account went but the folder couldn't, the answer is
   `200 {"warning": …}`.
