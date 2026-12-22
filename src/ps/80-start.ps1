@@ -103,8 +103,7 @@ function Invoke-SaMain {
             } else {
                 Write-SaLine (Get-SaNotElevatedWarning -Port $settings.Port)
             }
-            $public = Get-SaPublicNetworkWarning
-            if ($public) { Write-SaLine $public }
+            foreach ($line in @(Get-SaPublicNetworkWarning)) { Write-SaLine $line }
         }
         foreach ($ip in [SimpleAdmin.Addresses]::ListenAddresses($settings.Bind, $ips)) {
             Write-SaLine ('Listening on ' + $server.Scheme + '://' + [SimpleAdmin.Addresses]::UrlHost($ip) + ':' + $settings.Port)

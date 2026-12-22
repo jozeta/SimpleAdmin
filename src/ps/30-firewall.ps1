@@ -3,19 +3,30 @@
 $SaFirewallRuleName = 'SimpleAdmin (temporary)'
 # Test-SaElevated is in 40-stats.ps1 (the stats runspaces need it too).
 
-# The line for active networks that Windows has set to Public, where the rule doesn't apply; nothing
-# when there is none or Windows can't tell.
+# The lines for active networks the temporary rule doesn't cover: those Windows has set to Public,
+# and domain networks (an office PC), where the domain's own rules decide. Nothing when every
+# network is Private or Windows can't tell.
 function Get-SaPublicNetworkWarning {
     try { $networks = @(Get-NetConnectionProfile -ErrorAction Stop) } catch { return }
     # A network's name comes from outside (a Wi-Fi name): no control characters in the console.
-    $names = @($networks | Where-Object { [string]$_.NetworkCategory -eq 'Public' } |
-        ForEach-Object { [SimpleAdmin.Log]::Printable([string]$_.Name, 100) })
-    if ($names.Count -eq 0) { return }
+    $namesOf = {
+        param([string]$Category)
+        @($networks | Where-Object { [string]$_.NetworkCategory -eq $Category } |
+            ForEach-Object { [SimpleAdmin.Log]::Printable([string]$_.Name, 100) })
+    }
+    $public = @(& $namesOf 'Public')
     $settings = 'set to Private in Windows Settings (Network & internet).'
-    if ($names.Count -eq 1) {
-        "Warning: Windows has the network $($names[0]) set to Public. Other devices on it can't reach SimpleAdmin until it is $settings"
-    } else {
-        "Warning: Windows has these networks set to Public: $($names -join ', '). Other devices on them can't reach SimpleAdmin until they are $settings"
+    if ($public.Count -eq 1) {
+        "Warning: Windows has the network $($public[0]) set to Public. Other devices on it can't reach SimpleAdmin until it is $settings"
+    } elseif ($public.Count -gt 1) {
+        "Warning: Windows has these networks set to Public: $($public -join ', '). Other devices on them can't reach SimpleAdmin until they are $settings"
+    }
+    $domain = @(& $namesOf 'DomainAuthenticated')
+    $rules = "SimpleAdmin's temporary firewall rule is for networks set to Private only"
+    if ($domain.Count -eq 1) {
+        "Warning: $($domain[0]) is a domain network. $rules, so other devices on it reach SimpleAdmin only if the domain's firewall rules allow it."
+    } elseif ($domain.Count -gt 1) {
+        "Warning: these are domain networks: $($domain -join ', '). $rules, so other devices on them reach SimpleAdmin only if the domain's firewall rules allow it."
     }
 }
 

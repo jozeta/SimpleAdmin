@@ -229,10 +229,20 @@ Describe 'Public networks' {
             [pscustomobject]@{ Name = "Caf$([char]0xE9)`r`n$([char]27)[2J"; NetworkCategory = 'Public' }
             [pscustomobject]@{ Name = 'Work'; NetworkCategory = 'DomainAuthenticated' }
         }
-        $line = Get-SaPublicNetworkWarning
-        $line | Should -HaveCount 1
-        $line | Should -BeExactly ("Warning: Windows has these networks set to Public: Home 3, Caf$([char]0xE9)???[2J. " +
+        $line = @(Get-SaPublicNetworkWarning)
+        $line | Should -HaveCount 2
+        $line[0] | Should -BeExactly ("Warning: Windows has these networks set to Public: Home 3, Caf$([char]0xE9)???[2J. " +
             'Other devices on them can''t reach SimpleAdmin until they are set to Private in Windows Settings (Network & internet).')
+        $line[1] | Should -BeExactly ('Warning: Work is a domain network. SimpleAdmin''s temporary firewall rule is for networks set to Private only, ' +
+            'so other devices on it reach SimpleAdmin only if the domain''s firewall rules allow it.')
+    }
+    It 'names domain networks, where the domain''s rules decide' {
+        Mock Get-NetConnectionProfile {
+            [pscustomobject]@{ Name = 'corp.example'; NetworkCategory = 'DomainAuthenticated' }
+            [pscustomobject]@{ Name = 'lab.example'; NetworkCategory = 'DomainAuthenticated' }
+        }
+        Get-SaPublicNetworkWarning | Should -BeExactly ('Warning: these are domain networks: corp.example, lab.example. ' +
+            'SimpleAdmin''s temporary firewall rule is for networks set to Private only, so other devices on them reach SimpleAdmin only if the domain''s firewall rules allow it.')
     }
     It 'says it for one network' {
         Mock Get-NetConnectionProfile { [pscustomobject]@{ Name = 'Home 3'; NetworkCategory = 'Public' } }

@@ -4,6 +4,10 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+- Windows (security): `LOG_FILE` is opened once at start and kept open, and refused when a junction or link anywhere in its path leads elsewhere, so a local user who can change a folder on the way can't send an administrator's log into another file. An existing file is used only if it belongs to the account running SimpleAdmin, and its permissions are left alone.
+- Windows: a log file made by a run as administrator belongs to the user, so later runs without administrator rights keep writing to it.
+- Windows: at start it says when an active network is a domain network (an office PC), where the temporary firewall rule doesn't apply either.
+
 ## 0.9.0 (2026-12-22)
 
 - Windows server: `simpleadmin.ps1` now runs. Its network core is C# compiled at start with `Add-Type` (no install, no admin rights, no `netsh`): HTTPS through `SslStream` (TLS 1.2, and 1.3 on Windows 11 / Server 2022), the same routes, login back-off, Host and Origin checks, connection limits, stats WebSocket and idle timeout as the macOS/Linux server, and the API contract suite passes against it on Windows PowerShell 5.1 and PowerShell 7. The dashboard reads CPU, memory and disks from WMI, and GPU usage from the GPU Engine performance counters. The users routes answer `501 not_supported` until the Windows users backend is built.

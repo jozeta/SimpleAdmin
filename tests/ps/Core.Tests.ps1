@@ -706,6 +706,8 @@ Describe 'LOG_FILE' {
         function Assert-OnlyMine([string]$Path) {
             $acl = Get-Acl -LiteralPath $Path
             $acl.AreAccessRulesProtected | Should -BeTrue
+            # also when run as administrator, whose new files would belong to the Administrators group
+            $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value | Should -Be $script:me
             $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
             $rules.Count | Should -Be 1
             $rules[0].IdentityReference.Value | Should -Be $script:me
@@ -724,14 +726,43 @@ Describe 'LOG_FILE' {
         [Math]::Abs(((Get-Date) - [datetime]::ParseExact($lines[0].Substring(0, 19), 'yyyy-MM-dd HH:mm:ss', [cultureinfo]::InvariantCulture)).TotalSeconds) | Should -BeLessThan 60
         Assert-OnlyMine $path
     }
-    It 'appends to an existing file and makes it private' {
+    It 'appends to the file of an earlier run' {
+        $path = Join-Path $script:dir 'again.log'
+        Get-Said $path @('one') | Out-Null
+        Get-Said $path @('two') | Should -Be "two`r`n"
+        $lines = [IO.File]::ReadAllLines($path)
+        $lines.Count | Should -Be 2
+        $lines[1] | Should -Match ' two$'
+        Assert-OnlyMine $path
+    }
+    It 'uses an existing file only if it belongs to this account, and leaves its permissions alone' {
         $path = Join-Path $script:dir 'old.log'
         [IO.File]::WriteAllText($path, "keep`r`n")
-        Get-Said $path @('more') | Out-Null
+        $acl = Get-Acl -LiteralPath $path
+        $before = $acl.Sddl
+        $said = Get-Said $path @('more')
         $lines = [IO.File]::ReadAllLines($path)
         $lines[0] | Should -BeExactly 'keep'
-        $lines[1] | Should -Match ' more$'
-        Assert-OnlyMine $path
+        if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -eq $script:me) {
+            $lines[1] | Should -Match ' more$'
+        } else {
+            # made by an administrator: it belongs to the Administrators group
+            $said | Should -BeLike "*LOG_FILE * can't be written (it belongs to another account): writing to it stopped.*"
+            $lines.Count | Should -Be 1
+        }
+        (Get-Acl -LiteralPath $path).Sddl | Should -BeExactly $before
+    }
+    It 'refuses a path through a folder junction, and makes no file where it leads' {
+        $target = Join-Path $script:dir 'elsewhere'
+        New-Item -ItemType Directory -Path $target | Out-Null
+        $junction = Join-Path $script:dir 'swapped'
+        New-Item -ItemType Junction -Path $junction -Value $target | Out-Null
+        Get-Said (Join-Path $junction 'sa.log') @('x') |
+            Should -BeLike "*LOG_FILE * can't be written (its folder is reached through a link or junction, as *elsewhere): writing to it stopped.*"
+        Test-Path -LiteralPath (Join-Path $target 'sa.log') | Should -BeFalse
+    }
+    It 'says at start, before any line, that the file can''t be used' {
+        Get-Said (Join-Path $script:dir 'nope\sa.log') @() | Should -BeLike "LOG_FILE * can't be written (*): writing to it stopped.*"
     }
     It 'refuses a hard link to another file, says so once and leaves it alone' {
         $precious = Join-Path $script:dir 'precious.txt'
