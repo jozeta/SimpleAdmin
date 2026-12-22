@@ -24686,6 +24686,14 @@ namespace SimpleAdmin
                 else SendText(c, r, 404, "404 Not Found\n");
                 return;
             }
+            if (r.IsApi && (stopping || stopRequested.WaitOne(0)))
+            {
+                // A kept-alive connection can still bring a request after the sessions are gone:
+                // "stopping", not "not logged in", so the page says SimpleAdmin stopped.
+                r.Close = true;
+                SendJsonError(c, r, 503, "stopping", "SimpleAdmin is stopping.");
+                return;
+            }
             string allowed;  // the methods this path answers
             switch (path)
             {

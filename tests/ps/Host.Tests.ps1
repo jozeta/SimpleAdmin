@@ -302,3 +302,33 @@ Describe 'EXTRA_HOSTS' {
         foreach ($h in 'server.home.arpa', '[fd00::5]') { $allowed.Contains($h) | Should -BeTrue -Because $h }
     }
 }
+
+Describe 'While the server stops' {
+    It 'answers an API request with 503 stopping, not 401' {
+        $options = [SimpleAdmin.ServerOptions]::new()
+        $options.Password = 'x'; $options.Bind = '127.0.0.1'; $options.Version = '0'; $options.StateDir = [string]$TestDrive; $options.FileRoot = [string]$TestDrive
+        $options.Networks = [SimpleAdmin.Net]::ParseNetworks([string[]]@('127.0.0.0/8')); $options.HostNames = [string[]]@('localhost'); $options.HostAddresses = [string[]]@('127.0.0.1'); $options.Ips = [string[]]@()
+        $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $probe.Start(); $options.Port = $probe.LocalEndpoint.Port; $probe.Stop()
+        $actions = New-SaActions -MaxRunspaces 1
+        $server = [SimpleAdmin.Server]::new($options, $actions)
+        $server.Start()
+        $client = [Net.Sockets.TcpClient]::new('127.0.0.1', $options.Port)
+        try {
+            $client.ReceiveTimeout = 5000
+            $stream = $client.GetStream()
+            $ask = {
+                $bytes = [Text.Encoding]::ASCII.GetBytes("GET /api/system HTTP/1.1`r`nHost: 127.0.0.1:$($options.Port)`r`n`r`n")
+                $stream.Write($bytes, 0, $bytes.Length)
+                $got = ''; $buffer = [byte[]]::new(4096)
+                while ($got -notmatch '\}$') { $n = $stream.Read($buffer, 0, 4096); if ($n -eq 0) { break }; $got += [Text.Encoding]::UTF8.GetString($buffer, 0, $n) }
+                $got
+            }
+            & $ask | Should -Match '^HTTP/1\.1 401 '
+            $server.RequestStop()
+            $answer = & $ask
+            $answer | Should -Match '^HTTP/1\.1 503 '
+            $answer | Should -Match '"error": ?"stopping"'
+            $answer | Should -Match '(?i)connection: close'
+        } finally { $client.Close(); $server.Stop(); $actions.Dispose() }
+    }
+}

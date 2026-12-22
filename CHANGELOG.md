@@ -27,6 +27,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Files: the server says which entries are hidden (`hidden` in `/api/files`), so Windows' own hidden files are left out too until **Show hidden files** is ticked.
 - Windows: **Logs** works: search, count and follow the Event Log (System, Application, Setup and, as administrator, Security, together or any one log) and SimpleAdmin's own record, with ready-made searches for sign-ins, account changes, service failures, crashes, restarts, disks and updates. Each message starts with the event's number.
 - Windows: **Updates** works: what waits from Windows Update and from winget, installed all or selected (Windows Update as administrator), with the output followed on the page, and what Windows Update has done. Optional updates aren't installed, no licence is accepted for you, and the computer isn't restarted by itself.
+- Windows: a request that comes while SimpleAdmin stops gets `503 stopping`, so the page says it stopped instead of asking to log in.
 - Windows: `EXTRA_HOSTS` works: other names and addresses SimpleAdmin answers to and puts in its certificate.
 - Windows: **Updates** has a searchable list of the installed apps.
 - Windows: **Users** works: the computer's own accounts and groups, and, run as administrator, creating, locking and deleting accounts, their groups and passwords.
