@@ -170,6 +170,34 @@ Describe 'Files' {
             (Get-Acl -LiteralPath $path).Sddl | Should -Be $rights
             Get-Names "$root\docs" | Should -Be 'a.txt'  # nothing left behind
         }
+        It 'keeps the mark that a file was downloaded when it is edited' {
+            Set-Content -LiteralPath "$root\docs\a.txt" -Stream 'Zone.Identifier' -Value '[ZoneTransfer]'
+            [void]$files.WriteText('docs/a.txt', 'new', $null)
+            [IO.File]::ReadAllText("$root\docs\a.txt") | Should -Be 'new'
+            Get-Content -LiteralPath "$root\docs\a.txt" -Stream 'Zone.Identifier' | Should -Be '[ZoneTransfer]'
+        }
+        It 'keeps an encrypted file encrypted, saved or copied' {
+            try { [IO.File]::Encrypt("$root\docs\a.txt") } catch { Set-ItResult -Skipped -Because 'this Windows can''t encrypt files'; return }
+            [void]$files.WriteText('docs/a.txt', 'new', $null)
+            [void]$files.Copy('docs/a.txt', '', 'b.txt', $null)
+            foreach ($path in "$root\docs\a.txt", "$root\b.txt") {
+                [IO.File]::GetAttributes($path) -band 'Encrypted' | Should -Be 'Encrypted'
+                [IO.File]::ReadAllText($path) | Should -Be 'new'
+            }
+        }
+        It 'refuses to write what should be encrypted where it can''t be' {
+            # this disk or Windows can't encrypt: the file must not be made in the clear
+            $folder = $files.OpenFolder('')
+            try {
+                try { [SimpleAdmin.NtFile]::MakeFile($folder, 'e.txt', 3, $null, $true).Dispose(); $made = [IO.File]::GetAttributes("$root\e.txt") } catch { $made = 'refused' }
+                if ($made -ne 'refused') { $made -band 'Encrypted' | Should -Be 'Encrypted' }
+                else { Get-Names $root | Should -Be 'docs' }
+            } finally { $folder.Dispose() }
+        }
+        It 'leaves nothing behind when the copy is stopped at the end' {
+            Get-Refusal { $files.Copy('docs', '', 'copy', [Action] { throw [IO.IOException]::new('signed out') }) } | Should -Match 'signed out'
+            Get-Names $root | Should -Be 'docs'
+        }
         It 'refuses to replace a read-only file, and one that another program holds' {
             [IO.File]::SetAttributes("$root\docs\a.txt", 'ReadOnly')
             Get-Refusal { $files.WriteText('docs/a.txt', 'x', $null) } | Should -Be '403 permission_denied'

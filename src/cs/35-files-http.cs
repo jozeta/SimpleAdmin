@@ -94,8 +94,10 @@ namespace SimpleAdmin
             Respond(c, r, 204, null, null, null);
         }
 
+        // Each part of a transfer is activity, but only while its session lasts: signing out stops it.
         void Active(string token)
         {
+            if (!Sessions.Valid(token)) throw new IOException("the session ended");
             Idle.Touch();
             Sessions.Touch(token);
         }

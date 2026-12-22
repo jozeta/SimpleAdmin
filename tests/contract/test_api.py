@@ -621,6 +621,26 @@ class FilesTests(ContractCase):
         self.assertEqual(sorted(os.listdir(docs)), ["a.txt"])
         self.assertEqual(client.get(self.q("/api/files", path="")).status, 200)
 
+    @unittest.skipUnless(KIND == "ps", "the Python server finishes a transfer under way")
+    def test_signing_out_stops_an_upload(self):
+        running, client = self.logged_in(FILE_ROOT=self.root)
+        cookie = "; ".join("{}={}".format(*kv) for kv in client.cookies.items())
+        sock = raw_socket(running)
+        self.addCleanup(sock.close)
+        sock.sendall((f"POST {self.q('/api/files/upload', path='docs', name='out.bin')} "
+                      f"HTTP/1.1\r\nHost: {running.host}:{running.port}\r\n"
+                      f"Origin: {running.base_url}\r\nX-SimpleAdmin: 1\r\nCookie: {cookie}\r\n"
+                      f"Content-Length: {2 * 65536}\r\n\r\n").encode() + b"y" * 65536)
+        time.sleep(0.5)
+        self.assertEqual(client.post("/api/logout").status, 204)
+        try:
+            sock.sendall(b"y" * 65536)
+            sock.settimeout(5)
+            self.assertEqual(sock.recv(4096), b"")
+        except ConnectionError:
+            pass  # cut off
+        self.assertEqual(sorted(os.listdir(os.path.join(self.root, "docs"))), ["a.txt"])
+
     def test_a_slow_upload_keeps_the_server_running(self):
         # Idle timeout 2.4 s; the upload's steady progress over ~4 s counts as activity.
         running, client = self.logged_in(FILE_ROOT=self.root, IDLE_TIMEOUT_MINUTES=0.04)

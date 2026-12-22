@@ -25675,6 +25675,7 @@ namespace SimpleAdmin
         const uint SynchronousIo = 0x20, OpenReparsePoint = 0x200000;
         const uint CaseInsensitive = 0x40, DontReparse = 0x1000;
         const uint OpenExisting = 1, CreateNew = 2;
+        public const uint Encrypted = 0x4000;
         const int LinkDataMax = 16384;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -25708,7 +25709,7 @@ namespace SimpleAdmin
 
         static void Check(uint status) { if ((int)status < 0) throw new NtException(status); }
 
-        static SafeFileHandle Create(SafeFileHandle folder, string name, uint access, uint disposition, uint options, byte[] security)
+        static SafeFileHandle Create(SafeFileHandle folder, string name, uint access, uint disposition, uint options, byte[] security, uint attributes)
         {
             IntPtr text = Marshal.StringToHGlobalUni(name), nameMemory = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(UnicodeString)));
             GCHandle securityPin = new GCHandle();
@@ -25732,7 +25733,7 @@ namespace SimpleAdmin
                 }
                 SafeFileHandle handle;
                 IoStatus io;
-                uint status = NtCreateFile(out handle, access | Synchronize, ref o, out io, IntPtr.Zero, 0x80, 7, disposition, options | SynchronousIo, IntPtr.Zero, 0);
+                uint status = NtCreateFile(out handle, access | Synchronize, ref o, out io, IntPtr.Zero, attributes, 7, disposition, options | SynchronousIo, IntPtr.Zero, 0);
                 if ((int)status < 0) { if (handle != null) handle.SetHandleAsInvalid(); throw new NtException(status); }
                 return handle;
             }
@@ -25748,20 +25749,44 @@ namespace SimpleAdmin
         // The entry itself: a link is opened as the link. An empty name opens the folder again.
         public static SafeFileHandle Open(SafeFileHandle folder, string name, uint access, uint options)
         {
-            return Create(folder, name, access, OpenExisting, options | OpenReparsePoint, null);
+            return Create(folder, name, access, OpenExisting, options | OpenReparsePoint, null, 0x80);
         }
 
         // A file kept in the cloud, opened so that Windows fetches it. Only for one just seen to be a file.
-        public static SafeFileHandle OpenAway(SafeFileHandle file, uint access) { return Create(file, "", access, OpenExisting, FileOnly, null); }
+        public static SafeFileHandle OpenAway(SafeFileHandle file, uint access) { return Create(file, "", access, OpenExisting, FileOnly, null, 0x80); }
 
         public static SafeFileHandle MakeFile(SafeFileHandle folder, string name, uint access, byte[] security)
         {
-            return Create(folder, name, access, CreateNew, FileOnly | OpenReparsePoint, security);
+            return Create(folder, name, access, CreateNew, FileOnly | OpenReparsePoint, security, 0x80);
+        }
+
+        // encrypted: the new file must be (Windows' own encryption, EFS), or it isn't made at all.
+        public static SafeFileHandle MakeFile(SafeFileHandle folder, string name, uint access, byte[] security, bool encrypted)
+        {
+            if (!encrypted) return MakeFile(folder, name, access, security);
+            SafeFileHandle made = null;
+            bool kept = false;
+            try
+            {
+                made = Create(folder, name, access | ReadData | WriteData | ReadAttributes | Delete, CreateNew, FileOnly | OpenReparsePoint, security, Encrypted);
+                kept = (Facts(made).Attributes & Encrypted) != 0;
+            }
+            catch (NtException e) { if (e.Status == 0xC0000022 || e.Status == 0xC0000035 || e.Status == 0xC0000043) throw; }
+            finally
+            {
+                if (made != null && !kept)
+                {
+                    try { Remove(made); } catch (NtException) { }
+                    made.Dispose();
+                }
+            }
+            if (!kept) throw new ApiException(409, "encrypted", "This file is encrypted, and it can't be kept encrypted there, so nothing was written.");
+            return made;
         }
 
         public static void MakeFolder(SafeFileHandle folder, string name)
         {
-            Create(folder, name, ReadAttributes, CreateNew, FolderOnly | OpenReparsePoint, null).Dispose();
+            Create(folder, name, ReadAttributes, CreateNew, FolderOnly | OpenReparsePoint, null, 0x80).Dispose();
         }
 
         // The top folder by its full path, any link in it followed: it is what the settings say.
@@ -26468,8 +26493,10 @@ namespace SimpleAdmin
         }
 
         // Writes a temporary file with write, then puts it at name in one step. A file it replaces
-        // keeps who may use it (set before anything is written), its attributes and when it was made.
-        FileFacts WriteInto(SafeFileHandle folder, string name, FileFacts old, bool replace, string doing, Action<Stream> write)
+        // keeps who may use it (set before anything is written), its attributes, encryption and when it
+        // was made; with streams (an edit of the same content) also its extra streams, such as the mark
+        // that it was downloaded, which Windows warns by.
+        FileFacts WriteInto(SafeFileHandle folder, string name, FileFacts old, bool streams, bool replace, string doing, Action<Stream> write)
         {
             byte[] access = null;
             if (old != null)
@@ -26478,7 +26505,8 @@ namespace SimpleAdmin
                     access = Try(doing, delegate { return NtFile.Security(h, 4); });
             SafeFileHandle temporary = Try(doing, delegate
             {
-                return NtFile.MakeFile(folder, TempName(), NtFile.WriteData | NtFile.ReadAttributes | NtFile.WriteAttributes | NtFile.Delete | NtFile.WriteDac, access);
+                return NtFile.MakeFile(folder, TempName(), NtFile.WriteData | NtFile.ReadAttributes | NtFile.WriteAttributes | NtFile.Delete | NtFile.WriteDac, access,
+                    old != null && (old.Attributes & NtFile.Encrypted) != 0);
             });
             bool placed = false;
             using (FileStream stream = new FileStream(temporary, FileAccess.Write, 1, false))
@@ -26486,6 +26514,9 @@ namespace SimpleAdmin
                 try
                 {
                     if (access != null) Try(doing, delegate { NtFile.SetAccess(temporary, access); return 0; });  // exactly as it was
+                    if (old != null && streams)
+                        using (SafeFileHandle h = Try(doing, delegate { return NtFile.Open(folder, name, NtFile.ReadAttributes, NtFile.FileOnly); }))
+                            CopyStreams(h, temporary, true, delegate { });
                     write(stream);
                     Disk(doing, delegate { stream.Flush(true); return 0; });
                     return Try(doing, delegate
@@ -26511,7 +26542,7 @@ namespace SimpleAdmin
             return kept == 0 ? 0x80 : kept;
         }
 
-        // Streams length bytes from read into the folder rel as name. A short one leaves nothing behind.
+        // Streams length bytes from read (which throws once it may not go on) into the folder rel as name. A short one leaves nothing behind.
         public void Upload(string rel, string name, long length, ReadBytes read, bool overwrite)
         {
             NewName(name);
@@ -26521,7 +26552,7 @@ namespace SimpleAdmin
                 if (old != null && (old.Attributes & 0x10) != 0) throw new ApiException(409, "is_folder", "A folder with that name is already there.");
                 if (old != null && !overwrite) throw new ApiException(409, "exists", "A file with that name is already there.");
                 if (NtFile.FreeSpace(folder) < length) throw new ApiException(507, "no_space", "There isn't enough free space for this file.");
-                WriteInto(folder, name, old != null && old.IsFile ? old : null, overwrite, old == null ? TextDoing : "replace this file", delegate(Stream stream)
+                WriteInto(folder, name, old != null && old.IsFile ? old : null, false, overwrite, old == null ? TextDoing : "replace this file", delegate(Stream stream)
                 {
                     long left = length;
                     while (left > 0)
@@ -26531,6 +26562,7 @@ namespace SimpleAdmin
                         Disk(TextDoing, delegate { stream.Write(chunk, 0, chunk.Length); return 0; });
                         left -= chunk.Length;
                     }
+                    read(0);  // a last look at whether it may still go on, before it is put in place
                 });
             }
         }
@@ -26555,7 +26587,7 @@ namespace SimpleAdmin
                         || Convert.ToString(d["size"], CultureInfo.InvariantCulture) != old.Size.ToString(CultureInfo.InvariantCulture))
                         throw new ApiException(409, "changed", "The file has changed on disk since it was opened.");
                 }
-                FileFacts now = WriteInto(folder, name, old, true, old == null ? TextDoing : "change this file",
+                FileFacts now = WriteInto(folder, name, old, true, true, old == null ? TextDoing : "change this file",
                     delegate(Stream stream) { Disk(TextDoing, delegate { stream.Write(data, 0, data.Length); return 0; }); });
                 return Obj("mtime_ns", FileFacts.Nanoseconds(now.Written), "size", now.Size);
             }
@@ -26636,6 +26668,7 @@ namespace SimpleAdmin
                     {
                         if (!CopyEntry(source, from, folder, temporary, 0, activity, ref leftOut))
                             throw new ApiException(409, "hard_link", "This file has other names (hard links), so it may be a system file linked in. Copy it in the terminal if you are sure.");
+                        activity();  // it throws once the copy may not go on
                         Try(into, delegate
                         {
                             using (SafeFileHandle h = NtFile.Open(folder, temporary, NtFile.Delete, 0)) Place(h, folder, wanted, false);
@@ -26673,10 +26706,8 @@ namespace SimpleAdmin
                     return true;
                 }
                 if (!facts.IsFile) return true;
-                if (facts.Links > 1 && Rights.Elevated()) return false;
             }
-            CopyFile(source, from, folder, name, activity);
-            return true;
+            return CopyFile(source, from, folder, name, activity);
         }
 
         static void CopyLink(SafeFileHandle link, SafeFileHandle folder, string name, bool isFolder)
@@ -26691,7 +26722,23 @@ namespace SimpleAdmin
             });
         }
 
-        static void CopyFile(SafeFileHandle source, string from, SafeFileHandle folder, string name, Action activity)
+        // The extra streams of a file. Without must, a disk that has none does without them.
+        static void CopyStreams(SafeFileHandle old, SafeFileHandle made, bool must, Action activity)
+        {
+            foreach (string stream in NtFile.Streams(old))
+            {
+                using (SafeFileHandle one = Try("read this file", delegate { return NtFile.Open(old, stream, NtFile.ReadData, 0); }))
+                {
+                    SafeFileHandle other;
+                    try { other = NtFile.MakeFile(made, stream, NtFile.WriteData, null); }
+                    catch (NtException e) { if (must) throw Refusal(e, TextDoing); return; }
+                    using (other) Pour(one, other, activity);
+                }
+            }
+        }
+
+        // False, with nothing made, for a file with other names (the open file itself is asked).
+        static bool CopyFile(SafeFileHandle source, string from, SafeFileHandle folder, string name, Action activity)
         {
             const string doing = "read this file", into = "copy into this folder";
             SafeFileHandle old = Try(doing, delegate { return NtFile.Open(source, from, NtFile.ReadData | NtFile.ReadAttributes, NtFile.FileOnly); });
@@ -26700,26 +26747,18 @@ namespace SimpleAdmin
             {
                 FileFacts facts = Try(doing, delegate { return NtFile.Facts(old); });
                 if (!facts.IsFile) throw new ApiException(409, "changed", "It changed while being copied.");
+                if (facts.Links > 1 && Rights.Elevated()) return false;
                 if (facts.IsAway)
                 {
                     SafeFileHandle fetched = Try(doing, delegate { return NtFile.OpenAway(old, NtFile.ReadData | NtFile.ReadAttributes); });
                     old.Dispose();
                     old = fetched;
                 }
-                made = Try(into, delegate { return NtFile.MakeFile(folder, name, NtFile.WriteData | NtFile.ReadAttributes | NtFile.WriteAttributes, null); });
-                // The extra streams first (where it was downloaded from, say); a disk without them does without
-                foreach (string stream in NtFile.Streams(old))
-                {
-                    using (SafeFileHandle one = Try(doing, delegate { return NtFile.Open(old, stream, NtFile.ReadData, 0); }))
-                    {
-                        SafeFileHandle other;
-                        try { other = NtFile.MakeFile(made, stream, NtFile.WriteData, null); }
-                        catch (NtException) { break; }
-                        using (other) Pour(one, other, activity);
-                    }
-                }
+                made = Try(into, delegate { return NtFile.MakeFile(folder, name, NtFile.WriteData | NtFile.ReadAttributes | NtFile.WriteAttributes, null, (facts.Attributes & NtFile.Encrypted) != 0); });
+                CopyStreams(old, made, false, activity);  // where it was downloaded from, say
                 Pour(old, made, activity);
                 Try(into, delegate { NtFile.SetBasics(made, 0, facts.Written, KeptAttributes(facts)); return 0; });
+                return true;
             }
             finally
             {
@@ -27176,8 +27215,10 @@ namespace SimpleAdmin
             Respond(c, r, 204, null, null, null);
         }
 
+        // Each part of a transfer is activity, but only while its session lasts: signing out stops it.
         void Active(string token)
         {
+            if (!Sessions.Valid(token)) throw new IOException("the session ended");
             Idle.Touch();
             Sessions.Touch(token);
         }

@@ -572,14 +572,16 @@ On Windows:
   that doesn't share it. A read-only file is never replaced (`403 permission_denied`), also as
   administrator, but is deleted when asked.
 - A save or an upload that replaces a file keeps its access rights (set before anything is written),
-  attributes and creation time; its owner becomes the account SimpleAdmin runs as, and extra streams
-  aren't carried over. A copy gets the access rights of the folder it lands in, as in File Explorer,
+  attributes and creation time; its owner becomes the account SimpleAdmin runs as. A save also keeps
+  its extra streams, such as the mark that it was downloaded. An encrypted (EFS) file stays
+  encrypted, saved or copied, or nothing is written (`409 encrypted`). A copy gets the access rights of the folder it lands in, as in File Explorer,
   and keeps the modified time, attributes and extra streams (the mark that a file was downloaded).
   A link that only an administrator may make stops the copy with `403 permission_denied`.
 - `mode`, `mode_octal` and `group` are `null`; `owner` is like `PC\alex` (`null` when it can't be
   read), and `attributes` lists `read_only`, `hidden` and `system` (it is `null` on macOS and
   Linux). `chmod` and `chown` give `501 not_supported`: permissions are only shown. `system` is
   `true` in the Windows and Program Files folders.
+- An upload, a download or a copy stops, leaving nothing behind, when its session ends.
 - A download, the editor and a copy fetch a file that is kept in the cloud; a search doesn't, and
   matches only its name.
 
