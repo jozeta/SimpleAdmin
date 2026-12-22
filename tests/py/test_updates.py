@@ -319,21 +319,33 @@ class BrewTrustTests(unittest.TestCase):
         self.assertTrue(self.ok(brew, tree, own_gids={1001}))
 
     def test_which_groups_are_this_users_own(self):
-        Pw = lambda name, uid, gid: mock.Mock(pw_name=name, pw_uid=uid, pw_gid=gid)  # noqa: E731
-        users = [Pw("alice", 1001, 1001), Pw("bob", 1002, 1002), Pw("carol", 1003, 100)]
-        groups = {1001: mock.Mock(gr_mem=[]), 1002: mock.Mock(gr_mem=["bob", "alice"]),
-                  100: mock.Mock(gr_mem=[])}
+        # only the user-private-group pattern: named after the user, the user's primary group,
+        # no other member, and no other group entry with the same number
+        def Pw(name, uid, gid):
+            return mock.Mock(pw_name=name, pw_uid=uid, pw_gid=gid)
 
-        def own(uid):
-            return sa.brew_own_gids(uid, getpwuid=lambda u: next(p for p in users
-                                                                 if p.pw_uid == u),
-                                    getgrgid=groups.__getitem__, getpwall=lambda: users)
-        self.assertEqual(own(1001), {1001})  # private: no one else in it
+        def Gr(name, gid, mem=()):
+            return mock.Mock(gr_name=name, gr_gid=gid, gr_mem=list(mem))
+        users = [Pw("alice", 1001, 1001), Pw("bob", 1002, 1002), Pw("carol", 1003, 100),
+                 Pw("erin", 1005, 1005), Pw("frank", 1006, 1006)]
+        groups = [Gr("alice", 1001), Gr("bob", 1002, ["bob", "alice"]), Gr("users", 100),
+                  Gr("devs", 1005), Gr("frank", 1006), Gr("frank2", 1006)]
+
+        def own(uid, platform="linux"):
+            return sa.brew_own_gids(
+                uid, getpwuid=lambda u: next(p for p in users if p.pw_uid == u),
+                getgrgid=lambda g: next(x for x in groups if x.gr_gid == g),
+                getgrall=lambda: groups, getpwall=lambda: users, platform=platform)
+        self.assertEqual(own(1001), {1001})  # alice's own group
+        self.assertEqual(own(1001, "darwin"), set())  # macOS: only the admin-group rule
         self.assertEqual(own(1002), set())   # alice is a member too
-        users.append(Pw("dave", 1004, 100))
-        self.assertEqual(own(1003), set())   # dave's primary group as well
-        self.assertEqual(sa.brew_own_gids(424242, getpwuid=lambda u: (_ for _ in ()).throw(
-            KeyError(u))), set())
+        self.assertEqual(own(1003), set())   # "users": not named after carol
+        self.assertEqual(own(1005), set())   # "devs": not named after erin
+        self.assertEqual(own(1006), set())   # a second group entry with the same number
+
+        def missing(_):
+            raise KeyError("no such entry")
+        self.assertEqual(sa.brew_own_gids(424242, getpwuid=missing, platform="linux"), set())
 
     def test_admin_groups(self):
         gids = sa.brew_admin_gids()

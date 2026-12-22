@@ -228,17 +228,25 @@ def _walk(path, lstat, readlink, check):
     return current
 
 
-def brew_own_gids(uid, getpwuid=pwd.getpwuid, getgrgid=grp.getgrgid, getpwall=pwd.getpwall):
-    """{uid's primary group} when it is that user's own (no other member, nobody else's
-    primary group), as Linuxbrew's installer uses for its folders (ug=rwx); else empty."""
+def brew_own_gids(uid, getpwuid=pwd.getpwuid, getgrgid=grp.getgrgid, getgrall=grp.getgrall,
+                  getpwall=pwd.getpwall, platform=None):
+    """{uid's primary group} when it is a user private group, as Linuxbrew's installer gives its
+    folders (ug=rwx): named after the user, the user's primary group, no other member, and the
+    only group entry with that number (nor anyone else's primary group). Otherwise, on any
+    lookup error and on macOS (where membership can't be seen whole), empty."""
+    if (platform or sys.platform) == "darwin":
+        return set()
     try:
         me = getpwuid(uid)
         gid = me.pw_gid
-        if set(getgrgid(gid).gr_mem) - {me.pw_name}:
+        group = getgrgid(gid)
+        if group.gr_name != me.pw_name or set(group.gr_mem) - {me.pw_name}:
+            return set()
+        if sum(1 for g in getgrall() if g.gr_gid == gid) != 1:
             return set()
         if any(p.pw_gid == gid and p.pw_uid != uid for p in getpwall()):
             return set()
-    except (KeyError, OSError):
+    except (KeyError, OSError, StopIteration):
         return set()
     return {gid}
 
