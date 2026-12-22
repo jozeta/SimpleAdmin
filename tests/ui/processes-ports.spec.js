@@ -358,3 +358,21 @@ test("a command line with control characters is shown and copied with them writt
   await expect(page.locator(".lg-toast").filter({ hasText: "Command line copied" })).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(shown);
 });
+
+test("a process name with control characters is shown with them written out, and still found", async ({ page, server }) => {
+  // On Linux a process sets its own name (comm): ESC and CR included.
+  const odd = "we\x1b[201~b\r";
+  const shown = "we\\x1b[201~b\\x0d";
+  await fake(page, { processes: PROCS.map((p) => (p.pid === 500 ? { ...p, name: odd } : p)), info: () => ({ ...INFO, command: "/opt/web" }) });
+  await open(page, server);
+  const btn = page.getByRole("button", { name: `Details of ${shown}, PID 500` });
+  await expect(btn).toHaveText(shown);
+  await expect(btn).toHaveAttribute("title", shown);
+  await page.getByRole("searchbox", { name: "Search processes" }).fill("we");
+  await expect(page.locator('.sa-proc[data-pid="500"]')).toHaveCount(1);
+  await btn.click();
+  await expect(page.getByRole("dialog", { name: shown }).getByRole("heading", { name: shown })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.locator('.sa-proc[data-pid="500"]').getByRole("button", { name: `End ${shown}, PID 500` }).click();
+  await expect(page.getByRole("dialog", { name: `End ${shown}?` })).toBeVisible();
+});

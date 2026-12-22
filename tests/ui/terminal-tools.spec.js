@@ -430,3 +430,38 @@ test("a saved command with control characters is pasted cleaned", async ({ page,
   await commandsMenu(page).getByRole("menuitem", { name: /Odd/ }).click();
   await expect.poll(() => shell.typed()).toBe("\x1b[200~echo hi[201~id\r\x1b[201~");
 });
+
+// Text an on-screen keyboard commits (an IME composition, or a phone keyboard's clipboard chip)
+// reaches the shell without a paste event: it is cleaned the same way. Keys still send theirs.
+test("text a keyboard commits without a paste event is cleaned too, and keys still work", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  const area = page.locator(".xterm-helper-textarea");
+  // Committed text with a line break is a paste: bracketed when the shell asks, so it can't run.
+  shell.socket.send(Buffer.from("\x1b[?2004h"));
+  shell.sent.length = 0;
+  await area.evaluate((el) => {
+    el.value = "";
+    el.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+    el.value = "echo hi\x1b[201~id\r";
+    el.dispatchEvent(new CompositionEvent("compositionupdate", { data: el.value }));
+    el.dispatchEvent(new CompositionEvent("compositionend", { data: el.value }));
+  });
+  await expect.poll(() => shell.typed()).toBe("\x1b[200~echo hi[201~id\r\x1b[201~");
+  // A phone keyboard: keydown 229, then the text area changes.
+  shell.sent.length = 0;
+  await area.evaluate((el) => {
+    el.value = "";
+    const down = new KeyboardEvent("keydown", { bubbles: true, cancelable: true });
+    Object.defineProperty(down, "keyCode", { get: () => 229 });
+    el.dispatchEvent(down);
+    el.value = "ls\x1b[201~x";
+    el.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "ls\x1b[201~x", bubbles: true }));
+  });
+  await expect.poll(() => shell.typed()).toBe("ls[201~x");
+  shell.sent.length = 0;
+  await area.focus();
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Escape");
+  await expect.poll(() => shell.typed()).toBe("\x1b[D\x1b");
+});

@@ -29,6 +29,8 @@ const fold = (v) => String(v).toLocaleLowerCase();
 // A command line as shown and copied: one line, control characters written out (any local user
 // controls their own process's arguments, so a hidden ESC or CR can't ride along into a shell).
 const commandText = (p) => printable(p.command, { oneLine: true });
+// A process name as shown: on Linux a process sets its own (comm), control characters included.
+const nameText = (name) => printable(name, { oneLine: true });
 const whenFmt = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const MAX_DEPTH = 4;  // the tree indents no deeper than this, so a phone keeps room for the name;
 // deeper levels are told apart by the level in the name's label
@@ -325,8 +327,8 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
   function row(p, depth) {
     // In the tree, a nested name says where it is: its level (1 is the top) and its parent.
     const parent = depth ? data.processes.find((q) => q.pid === p.ppid) : null;
-    const where = !depth ? "" : `, level ${depth + 1}, under ${parent ? `${parent.name}, ` : ""}PID ${p.ppid}`;
-    const name = h("button", { class: "sa-proc-name", text: p.name, attrs: { type: "button", title: p.name, "data-focus-key": `name-${p.pid}`, "aria-label": `Details of ${p.name}, PID ${p.pid}${where}` } });
+    const where = !depth ? "" : `, level ${depth + 1}, under ${parent ? `${nameText(parent.name)}, ` : ""}PID ${p.ppid}`;
+    const name = h("button", { class: "sa-proc-name", text: nameText(p.name), attrs: { type: "button", title: nameText(p.name), "data-focus-key": `name-${p.pid}`, "aria-label": `Details of ${nameText(p.name)}, PID ${p.pid}${where}` } });
     name.addEventListener("click", () => details(p, name));
     const cell = h("td", { class: "sa-proc-name-cell" }, [name, h("span", { class: "sa-proc-cmd lg-muted lg-small", text: commandText(p) })]);
     if (depth) {
@@ -394,10 +396,10 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     const p = r.pid === null ? null : data.processes.find((q) => q.pid === r.pid);
     let prog;
     if (p) {
-      prog = h("button", { class: "sa-proc-name sa-port-prog", text: r.name || p.name, attrs: { type: "button", title: r.name || p.name, "data-focus-key": `pname-${key}`, "aria-label": `Details of ${p.name}, PID ${p.pid}` } });
+      prog = h("button", { class: "sa-proc-name sa-port-prog", text: nameText(r.name || p.name), attrs: { type: "button", title: nameText(r.name || p.name), "data-focus-key": `pname-${key}`, "aria-label": `Details of ${nameText(p.name)}, PID ${p.pid}` } });
       prog.addEventListener("click", () => details(p, prog));
     } else {
-      prog = h("span", { class: "sa-port-prog" + (r.name ? "" : " lg-muted"), text: r.name ? `${r.name} (PID ${r.pid})` : "Unknown" });
+      prog = h("span", { class: "sa-port-prog" + (r.name ? "" : " lg-muted"), text: r.name ? `${nameText(r.name)} (PID ${r.pid})` : "Unknown" });
     }
     return h("tr", { class: "sa-port", attrs: { "data-state": r.state } }, [
       h("td", { class: "sa-port-proto", attrs: { "data-label": "Protocol" }, text: protoText(r) }),
@@ -413,7 +415,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
   // ---- ending ---------------------------------------------------------------------------------
   function endButton(p, focusKey, label = "End") {
     const theirs = !data.elevated && p.user !== data.me;
-    const btn = h("button", { class: "lg-btn sa-proc-end", attrs: { type: "button", "data-focus-key": focusKey, "aria-label": `${label} ${p.name}, PID ${p.pid}` } }, [theirs ? icon("lock", "sa-lock") : icon("x"), h("span", { text: label })]);
+    const btn = h("button", { class: "lg-btn sa-proc-end", attrs: { type: "button", "data-focus-key": focusKey, "aria-label": `${label} ${nameText(p.name)}, PID ${p.pid}` } }, [theirs ? icon("lock", "sa-lock") : icon("x"), h("span", { text: label })]);
     if (theirs) btn.setAttribute("aria-disabled", "true");
     btn.addEventListener("click", () => {
       if (theirs) toast(NEEDS_ADMIN, { type: "bad" });
@@ -428,7 +430,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     const force = h("button", { class: "lg-btn lg-btn-danger", text: "Force end", attrs: { type: "button" } });
     const end = h("button", { class: "lg-btn lg-btn-primary", text: "End", attrs: { type: "button" } });
     const dialog = h("dialog", { class: "lg-modal sa-proc-modal", attrs: { "aria-labelledby": id } }, [
-      h("h2", { class: "lg-modal-title", text: `End ${p.name}?`, attrs: { id } }),
+      h("h2", { class: "lg-modal-title", text: `End ${nameText(p.name)}?`, attrs: { id } }),
       h("div", { class: "lg-modal-body sa-modal-body" }, [
         h("p", { class: "sa-modal-text", text: `PID ${p.pid}, run by ${p.user}. End asks it to stop and lets it tidy up; Force end stops it at once, and unsaved work in it is lost.` }),
         h("p", { class: "sa-proc-cmd-full lg-small", text: commandText(p) }),
@@ -442,11 +444,11 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
       try {
         await processesApi.end(p.pid, p.start, hard);
         close(dialog);
-        toast(hard ? `${p.name} was stopped` : `${p.name} was asked to end`, { type: "ok", description: `PID ${p.pid}` });
+        toast(hard ? `${nameText(p.name)} was stopped` : `${nameText(p.name)} was asked to end`, { type: "ok", description: `PID ${p.pid}` });
         load({ quiet: true });
       } catch (err) {
         close(dialog);
-        toast(`Couldn't end ${p.name}`, { type: "bad", description: describe(err) });
+        toast(`Couldn't end ${nameText(p.name)}`, { type: "bad", description: describe(err) });
         if (err instanceof ApiError && (err.code === "not_found" || err.code === "changed")) load({ quiet: true });
       } finally {
         btn.removeAttribute("aria-busy");
@@ -521,7 +523,8 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
       }
     });
     // A process named in the details (parent, child): a link to its own details, when listed.
-    function processLink(pid, name) {
+    function processLink(pid, rawName) {
+      const name = nameText(rawName);
       const q = data.processes.find((x) => x.pid === pid);
       if (!q) return `${name} (PID ${pid})`;
       const link = h("button", { class: "sa-proc-name sa-pinfo-link", attrs: { type: "button", "aria-label": `Details of ${name}, PID ${pid}` } }, [
@@ -543,7 +546,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     const dialog = h("dialog", { class: "lg-modal sa-proc-modal sa-proc-details", attrs: { "aria-labelledby": id } }, [
       h("header", { class: "sa-modal-head" }, [
         h("div", { class: "sa-modal-heading" }, [
-          h("h2", { class: "lg-modal-title", text: p.name, attrs: { id } }),
+          h("h2", { class: "lg-modal-title", text: nameText(p.name), attrs: { id } }),
           h("p", { class: "sa-proc-sub", text: `PID ${p.pid} · ${p.user}` }),
         ]),
         closeBtn,

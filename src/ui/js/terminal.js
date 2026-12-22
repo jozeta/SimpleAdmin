@@ -104,6 +104,13 @@ export function createTerminal() {
   let page = null;
   let destroyed = false;
   let ctrlNext = false;
+  // Text the text area takes in (an IME composition, a phone keyboard's commit or clipboard chip)
+  // reaches onData without a paste event; while such text may be on its way, onData cleans it
+  // (textWindow counts the open windows, each a couple of ticks, past xterm's own timers). Keys
+  // (arrows, Esc) come from keydown and pass as they are.
+  let composing = false;
+  let textWindow = 0;
+  let pasting = false;
   let state = "connecting";   // connecting | open | ended | lost | failed
   let resizeObserver = null;
   const media = matchMedia("(prefers-color-scheme: light)");
@@ -121,7 +128,7 @@ export function createTerminal() {
     },
     paste: (text) => {
       if (!term) return;
-      term.paste(cleanPaste(text));
+      pasteClean(text);
       term.focus();
     },
     canPaste: () => state === "open",
@@ -182,6 +189,17 @@ export function createTerminal() {
     status.dataset.state = next;
     again.hidden = !(next === "ended" || next === "lost" || next === "failed");
     tools.update();
+  }
+
+  // A paste, cleaned; what xterm sends for it (its own bracket included) goes out as it is.
+  function pasteClean(text) {
+    if (!term) return;
+    pasting = true;
+    try {
+      term.paste(cleanPaste(text));
+    } finally {
+      pasting = false;
+    }
   }
 
   function send(data) {
@@ -293,7 +311,16 @@ export function createTerminal() {
     });
     fit = new FitAddon();
     term.loadAddon(fit);
-    term.onData((data) => send(data));
+    term.onData((data) => {
+      if (!pasting && (composing || textWindow > 0) && !isTerminalReport(data)) {
+        // Committed text with a line break is a paste (bracketed when the shell asks); a lone
+        // Enter stays a key.
+        if (data.length > 1 && /[\r\n]/.test(data)) return void pasteClean(data);
+        send(cleanPaste(data));
+        return;
+      }
+      send(data);
+    });
     term.onBinary((data) => {
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(Uint8Array.from(data, (c) => c.charCodeAt(0)));
@@ -322,9 +349,21 @@ export function createTerminal() {
       e.preventDefault();
       e.stopPropagation();
       const text = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
-      if (text) term.paste(cleanPaste(text));
+      if (text) pasteClean(text);
     }, true);
     term.open(host);
+    const area = term.textarea;
+    const openTextWindow = () => {
+      textWindow += 1;
+      setTimeout(() => setTimeout(() => { textWindow -= 1; }, 0), 0);
+    };
+    area.addEventListener("compositionstart", () => { composing = true; });
+    area.addEventListener("compositionend", () => {
+      composing = false;
+      openTextWindow();
+    });
+    area.addEventListener("input", openTextWindow);
+    area.addEventListener("keydown", (e) => { if (e.keyCode === 229) openTextWindow(); }, true);
     resizeObserver = new ResizeObserver(() => refit());
     resizeObserver.observe(host);
     connect();
