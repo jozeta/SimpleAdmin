@@ -489,7 +489,7 @@ export function mountLogs(page, { params, os } = {}) {
         return;
       }
       loadFiles().then((ok) => {
-        if (!destroyed && ok && sourceSel.value === "file") toast(words.choose, { type: "ok" });
+        if (!destroyed && ok && sourceSel.value === "file" && !fileSel.value) toast(words.choose, { type: "ok" });
       });
       return;
     }
@@ -518,7 +518,20 @@ export function mountLogs(page, { params, os } = {}) {
     fillPresets();
     filePick.hidden = sourceSel.value !== "file";
     if (sourceSel.value === "file") {
-      loadFiles();
+      if (windows) {
+        // Most of these logs hold a few info entries a day: look a week back, and show them.
+        for (const box of levelBoxes.values()) box.checked = box.value !== "debug";
+        if (rangeSel.value !== "custom") rangeSel.value = "604800";
+        loadFiles().then((ok) => {
+          if (destroyed || !ok || linked || sourceSel.value !== "file" || fileSel.value) return;
+          const first = [...fileSel.options].find((o) => o.value);
+          if (!first) return;
+          fileSel.value = first.value;
+          submit();
+        });
+      } else {
+        loadFiles();
+      }
       if (!fileSel.value) return;  // searched once a file is chosen
     }
     submit();

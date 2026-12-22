@@ -106,6 +106,23 @@ test("highlight terms mark in their own colours without filtering", async ({ pag
   await expect(rows(page)).toHaveCount(3);
 });
 
+for (const colorScheme of ["dark", "light"]) {
+  test(`the × of an entry is easy to see (${colorScheme})`, async ({ page, server }) => {
+    await page.emulateMedia({ colorScheme });
+    await fake(page);
+    await openLogs(page, server);
+    await rows(page).nth(0).locator(".sa-log-open").click();
+    const close = page.locator("dialog.sa-log-details").getByRole("button", { name: "Close" });
+    const look = await close.evaluate((el) => {
+      const icon = getComputedStyle(el.querySelector(".sa-i"));
+      return { size: parseFloat(icon.width), icon: icon.backgroundColor, text: getComputedStyle(el.closest("dialog")).color, border: getComputedStyle(el).borderTopColor };
+    });
+    expect(look.size).toBeGreaterThanOrEqual(20);
+    expect(look.icon).toBe(look.text);  // as strong as the text, not muted
+    expect(look.border).not.toMatch(/, 0\)$|\/ 0\)$|transparent/);
+  });
+}
+
 test("Copy writes out control characters, so a paste can't press Enter or end bracketed paste", async ({ page, server, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   // Any local user can write to the log: ESC and CR stay in what the server sends.
@@ -546,6 +563,23 @@ test.describe("files in /var/log", () => {
     await page.locator("dialog.sa-log-details").getByRole("button", { name: "Show surrounding entries" }).click();
     await expect(page.getByText(/Every entry from 2 minutes before/)).toBeVisible();
     await expect.poll(() => calls.filter((c) => c.source === "file" && c.file === "Setup").length).toBeGreaterThanOrEqual(3);
+  });
+
+  test("on Windows choosing one log shows the first at once, a week back and with Info", async ({ page, server }) => {
+    const calls = await fake(page, (params) => answer({ kind: "eventlog", source: params.source || "system" }));
+    await page.route("**/api/system", async (route) => {
+      const res = await fetchReal(route);
+      await route.fulfill({ response: res, json: { ...(await res.json()), os: "Windows" } });
+    });
+    await page.route("**/api/logs/files", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ root: "Event Log", files: [
+      { path: "Application", size: 1052672, mtime: T0, gz: false }, { path: "Setup", size: 1052672, mtime: T0, gz: false }] }) }));
+    await openLogs(page, server);
+    await page.getByLabel("Source", { exact: true }).selectOption("file");
+    await expect(page.getByLabel("Log", { exact: true })).toHaveValue("Application");
+    await expect.poll(() => calls.at(-1)).toMatchObject({ source: "file", file: "Application", last: "604800", levels: "critical,error,warning,info" });
+    await page.getByLabel("Log", { exact: true }).selectOption("Setup");
+    await expect.poll(() => calls.at(-1).file).toBe("Setup");
+    await expect(page.getByText("Choose a log.")).toHaveCount(0);
   });
 
   test("no files to read", async ({ page, server }) => {

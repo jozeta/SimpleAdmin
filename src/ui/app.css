@@ -746,8 +746,9 @@ body { min-height: 100dvh; }
 .sa-modal-heading { flex: 1 1 auto; min-width: 0; padding-top: var(--lg-space-s); }
 .sa-modal-head .lg-modal-title { padding: 0; overflow-wrap: anywhere; }
 .sa-modal-x { flex: none; display: inline-grid; place-items: center; width: var(--lg-touch); height: var(--lg-touch); min-width: var(--lg-touch); padding: 0;
-              border-color: transparent; background: transparent; color: var(--lg-muted); }
-.sa-modal-x:hover { background: var(--lg-field); color: var(--lg-text); }
+              border-color: var(--lg-line); background: var(--lg-field); color: var(--lg-text); }
+.sa-modal-x .sa-i { width: 20px; height: 20px; }
+.sa-modal-x:hover { border-color: var(--lg-muted); }
 .sa-proc-sub { margin: var(--lg-space-xs) 0 0; color: var(--lg-muted); font-size: var(--lg-fs-subtitle); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
 /* ---- process details ----------------------------------------------------------------------------- */
