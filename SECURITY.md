@@ -97,7 +97,9 @@ The design limits who can reach the login, protects the session, and keeps each 
    Updates: an install takes ids from the last check's listing of one tool (none starting with
    `-`), as one job at a time, with no input and in its own session, so it keeps going if the page
    or SimpleAdmin goes away (stopping `apt` halfway can break the system). Homebrew is never run
-   as root, nor when it belongs to another account (that would run their code). Nothing is
+   as root, nor when another account (bar root and administrators) could change the file, its
+   link or any folder above either (that would run their code); this is checked without following
+   links, and again right before an install. Nothing is
    accepted on the owner's behalf (licences, passwords). Restart, shut down and Stop wait for an
    install, and an install waits for a restart or shutdown that has been asked for.
    Power: restart and shut down run a second after the answer, as root only, behind a confirmation

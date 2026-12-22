@@ -140,14 +140,14 @@ class SourceTests(unittest.TestCase):
     def test_another_users_homebrew_isnt_run(self):
         have = {"/usr/local/bin/brew"}
         got = sa.update_sources("darwin", False, lambda n: n if n in have else None, "/Users/a",
-                                owner=lambda path: 502, uid=501)
+                                trusted=lambda path, uid: False, uid=501)
         self.assertTrue(got[0]["skip"])
         self.assertIn("another user", got[0]["note"])
 
     def test_this_users_homebrew_is_found_after_another_users(self):
         have = {"/opt/homebrew/bin/brew", "/usr/local/bin/brew"}
         got = sa.update_sources("darwin", False, lambda n: n if n in have else None, "/Users/b",
-                                owner=lambda path: 501 if path.startswith("/opt") else 502,
+                                trusted=lambda path, uid: not path.startswith("/opt"),
                                 uid=502)
         self.assertFalse(got[0]["skip"])
         self.assertEqual(got[0]["list"][0], "/usr/local/bin/brew")
@@ -155,7 +155,7 @@ class SourceTests(unittest.TestCase):
     def test_mac_sources_and_brew(self):
         have = {"softwareupdate", "/opt/homebrew/bin/brew"}
         got = sa.update_sources("darwin", False, lambda n: n if n in have else None, "/Users/me",
-                                owner=lambda path: 501, uid=501)
+                                trusted=lambda path, uid: uid == 501, uid=501)
         self.assertEqual([s["id"] for s in got], ["softwareupdate", "brew"])
         brew = got[1]
         self.assertEqual(brew["env"]["HOME"], "/Users/me")
@@ -165,6 +165,82 @@ class SourceTests(unittest.TestCase):
         as_root = sa.update_sources("darwin", True, lambda n: n if n in have else None, "/var/root")
         self.assertTrue(as_root[1]["skip"])
         self.assertIn("root", as_root[1]["note"])
+
+
+def st(kind, mode, uid, gid=20):
+    return os.stat_result((kind | mode, 0, 0, 1, uid, gid, 0, 0, 0, 0))
+
+
+DIR, REG, LNK = 0o040000, 0o100000, 0o120000
+
+
+class BrewTrustTests(unittest.TestCase):
+    """Homebrew runs as this user only when no other account (bar root and administrators) can
+    change what runs: the file, its link, and every folder above either."""
+
+    def tree(self, **changes):
+        t = {"/": st(DIR, 0o755, 0, 0), "/opt": st(DIR, 0o755, 0, 0),
+             "/opt/homebrew": st(DIR, 0o755, 501, 80),
+             "/opt/homebrew/bin": st(DIR, 0o775, 501, 80),  # group admin may write: as installed
+             "/opt/homebrew/bin/brew": st(REG, 0o755, 501, 80),
+             "/usr": st(DIR, 0o755, 0, 0), "/usr/local": st(DIR, 0o755, 0, 0),
+             "/usr/local/bin": st(DIR, 0o755, 0, 0),
+             "/usr/local/bin/brew": st(LNK, 0o777, 501, 80),  # a link's own mode means nothing
+             "/usr/local/Homebrew": st(DIR, 0o755, 501, 80),
+             "/usr/local/Homebrew/bin": st(DIR, 0o755, 501, 80),
+             "/usr/local/Homebrew/bin/brew": st(REG, 0o755, 501, 80)}
+        t.update(changes)
+        return t
+
+    def ok(self, path, tree, uid=501):
+        links = {"/usr/local/bin/brew": "/usr/local/Homebrew/bin/brew"}
+
+        def lstat(p):
+            if p not in tree:
+                raise FileNotFoundError(p)
+            return tree[p]
+        return sa.brew_trusted(path, uid, lstat=lstat, realpath=lambda p: links.get(p, p),
+                               admin_gids={0, 80})
+
+    def test_this_users_homebrew(self):
+        self.assertTrue(self.ok("/opt/homebrew/bin/brew", self.tree()))
+        self.assertTrue(self.ok("/usr/local/bin/brew", self.tree()))
+
+    def test_another_users_file_or_folder(self):
+        self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(), uid=502))
+        self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(
+            **{"/opt/homebrew": st(DIR, 0o755, 502, 20)})))
+
+    def test_a_link_another_user_owns_or_can_swap(self):
+        # bob's link to a file alice owns: he can point it elsewhere after the check
+        self.assertFalse(self.ok("/usr/local/bin/brew", self.tree(
+            **{"/usr/local/bin/brew": st(LNK, 0o777, 502, 20)})))
+        self.assertFalse(self.ok("/usr/local/bin/brew", self.tree(
+            **{"/usr/local/bin": st(DIR, 0o775, 502, 20)})))
+        # the link is alice's, its target bob's
+        self.assertFalse(self.ok("/usr/local/bin/brew", self.tree(
+            **{"/usr/local/Homebrew/bin": st(DIR, 0o755, 502, 20)})))
+
+    def test_folders_others_or_a_plain_group_can_write(self):
+        self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(
+            **{"/opt/homebrew/bin": st(DIR, 0o1777, 0, 0)})))  # sticky, like /tmp: still not
+        self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(
+            **{"/opt/homebrew/bin": st(DIR, 0o775, 501, 20)})))  # staff, not admin
+        self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(
+            **{"/opt/homebrew/bin/brew": st(REG, 0o757, 501, 80)})))
+
+    def test_not_a_program_or_gone(self):
+        self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(
+            **{"/opt/homebrew/bin/brew": st(REG, 0o644, 501, 80)})))
+        self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(
+            **{"/opt/homebrew/bin/brew": st(DIR, 0o755, 501, 80)})))
+        t = self.tree()
+        del t["/opt/homebrew/bin/brew"]
+        self.assertFalse(self.ok("/opt/homebrew/bin/brew", t))
+
+    def test_admin_groups(self):
+        gids = sa.brew_admin_gids()
+        self.assertIn(0, gids)
 
 
 class CheckTests(unittest.TestCase):
@@ -346,7 +422,7 @@ class InstallSourceTests(unittest.TestCase):
                 elevated=True):
         return {s["id"]: s for s in sa.update_sources(
             platform, elevated, lambda n: n if n in have or n.endswith("/brew") else None,
-            "/home/me", owner=lambda p: 501, uid=501)}
+            "/home/me", trusted=lambda p, u: True, uid=501)}
 
     def test_commands(self):
         s = self.sources()
@@ -382,7 +458,7 @@ class InstallSourceTests(unittest.TestCase):
 
 class InstallTests(unittest.TestCase):
     def updates(self, elevated=True, have=("apt-get", "apt"), answers=None, text="Done.\n",
-                code=0, polls=0, platform="linux", power=None, say=None):
+                code=0, polls=0, platform="linux", power=None, say=None, trusted=None):
         self.tools = Tools(answers or {"apt list": (0, APT, "")})
         self.spawned, self.said = [], []
 
@@ -396,7 +472,8 @@ class InstallTests(unittest.TestCase):
                        exists=lambda p: False, home="/home/me", clock=lambda: 1700000000.0,
                        thread=InlineThread, spawn=spawn, sleep=lambda s: None,
                        say=say or self.said.append,
-                       power_pending=power or (lambda: None))
+                       power_pending=power or (lambda: None),
+                       brew_trusted=trusted or sa.brew_trusted)
         u.check()
         return u
 
@@ -555,20 +632,26 @@ class InstallTests(unittest.TestCase):
     def test_ids_are_cleaned_in_the_record(self):
         brew = '{"formulae": [{"name": "a\\nError: forged", "installed_versions": ["1"], ' \
                '"current_version": "2", "pinned": false}], "casks": []}'
-        real_stat = os.stat
-
-        def stat(path, *args, **kwargs):  # this user's brew, also where there is no Homebrew
-            if path == "/opt/homebrew/bin/brew":
-                return os.stat_result((0o100755, 0, 0, 1, os.getuid(), 0, 0, 0, 0, 0))
-            return real_stat(path, *args, **kwargs)
-
-        with mock.patch.object(sa.os, "stat", stat):
-            u = self.updates(platform="darwin", have=("/opt/homebrew/bin/brew",), elevated=False,
-                             answers={"brew outdated": (0, brew, "")})
+        u = self.updates(platform="darwin", have=("/opt/homebrew/bin/brew",), elevated=False,
+                         answers={"brew outdated": (0, brew, "")},
+                         trusted=lambda path, uid: True)  # this user's brew, also without one
         u._home = "/home/me"
         u.install("brew", ["a\nError: forged"])
         self.assertTrue(self.said)
         self.assertFalse(any("\n" in s for s in self.said), self.said)
+
+    def test_homebrew_is_checked_again_before_an_install(self):
+        brew = '{"formulae": [{"name": "a", "installed_versions": ["1"], ' \
+               '"current_version": "2", "pinned": false}], "casks": []}'
+        mine = [True]
+        u = self.updates(platform="darwin", have=("/opt/homebrew/bin/brew",), elevated=False,
+                         answers={"brew outdated": (0, brew, "")},
+                         trusted=lambda path, uid: mine[0])
+        mine[0] = False  # another user's since the check
+        self.refused(u, "brew", ["a"], 409, "not_checked")
+        mine[0] = True
+        u.install("brew", ["a"])
+        self.assertEqual(self.spawned[0][0], ["/opt/homebrew/bin/brew", "upgrade", "a"])
 
     def test_a_second_install_doesnt_count_the_first_ones_lines_as_dropped(self):
         u = self.updates(text="one\ntwo\nthree\n")

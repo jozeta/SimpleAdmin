@@ -4,10 +4,12 @@
 # Tools run as argument lists, never through a shell.
 import codecs
 import collections
+import grp
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -173,8 +175,55 @@ def _first_line(*texts):
     return ""
 
 
-def update_sources(platform, elevated, which, home, owner=lambda path: os.stat(path).st_uid,
-                   uid=None):
+def brew_admin_gids(platform=None):
+    """Groups whose members can become root anyway (root's group and the administrators'), so
+    a folder they may write to is no way in for them."""
+    names = ADMIN_GROUPS["darwin" if (platform or sys.platform) == "darwin" else "linux"]
+    gids = {0}
+    for name in names:
+        try:
+            gids.add(grp.getgrnam(name).gr_gid)
+        except KeyError:
+            pass
+    return gids
+
+
+def _with_folders(path):
+    out = [path]
+    while path != os.path.dirname(path):
+        path = os.path.dirname(path)
+        out.append(path)
+    return out
+
+
+def brew_trusted(path, uid, lstat=os.lstat, realpath=os.path.realpath, admin_gids=None):
+    """True when no account but uid, root and administrators can change what running `path`
+    runs: the entry at path (a link's own mode means nothing, its owner does), the program it
+    leads to (a regular, executable file), and every folder above either up to /, each owned
+    by uid or root, not writable by others, and writable by its group only when that is an
+    administrators' group. Checked without following any link, so nobody else can swap one in
+    between this check and the run."""
+    if admin_gids is None:
+        admin_gids = brew_admin_gids()
+    real = realpath(path)
+    try:
+        st = lstat(real)
+        if not stat.S_ISREG(st.st_mode) or not st.st_mode & 0o111:
+            return False
+        for entry in dict.fromkeys(_with_folders(path) + _with_folders(real)):
+            st = lstat(entry)
+            if st.st_uid not in (uid, 0):
+                return False
+            if stat.S_ISLNK(st.st_mode):
+                continue
+            if st.st_mode & 0o002 or (st.st_mode & 0o020 and st.st_gid not in admin_gids):
+                return False
+    except OSError:
+        return False
+    return True
+
+
+def update_sources(platform, elevated, which, home, trusted=brew_trusted, uid=None):
     """The sources on this computer: [{id, name, refresh, list, ok, parse, env, note}], in
     the order they're checked. refresh runs first when not None (and its failure is noted, not
     fatal); list's exit code must be in ok."""
@@ -233,12 +282,9 @@ def update_sources(platform, elevated, which, home, owner=lambda path: os.stat(p
     me = os.geteuid() if uid is None else uid
 
     def mine(path):
-        try:
-            return owner(path) == me
-        except OSError:
-            return False
+        return bool(trusted(path, me))
     # Running another user's brew would run their code (its Ruby) as this user: the first one
-    # this user owns, or none.
+    # that only this user (or root, or an administrator) can change, or none.
     brew = next((path for path in brews if mine(path)), brews[0] if brews else None)
     if brew:
         note, skip = None, elevated
@@ -247,8 +293,9 @@ def update_sources(platform, elevated, which, home, owner=lambda path: os.stat(p
                     "runs as root.")
         elif not mine(brew):
             skip = True
-            note = ("Homebrew here belongs to another user, so it isn't checked: run "
-                    "SimpleAdmin as that user to see its updates.")
+            note = ("Homebrew here belongs to another user (or sits in a folder another user "
+                    "can change), so it isn't checked: run SimpleAdmin as that user to see its "
+                    "updates.")
         brew_env = {"LC_ALL": "C", "PATH": os.path.dirname(brew) + ":" + UPDATES_PATH,
                     "HOME": home or "/", "HOMEBREW_NO_AUTO_UPDATE": "1",
                     "HOMEBREW_NO_ENV_HINTS": "1", "HOMEBREW_NO_ANALYTICS": "1",
@@ -258,7 +305,9 @@ def update_sources(platform, elevated, which, home, owner=lambda path: os.stat(p
                     "list": [brew, "outdated", "--json=v2"], "ok": (0, 1),
                     "parse": parse_brew_outdated, "env": brew_env, "note": note,
                     "install_all": [brew, "upgrade"], "install_some": [brew, "upgrade"],
-                    "needs_root": False})
+                    "needs_root": False,
+                    # checked again right before an install: time has passed since the check
+                    "still_trusted": lambda: mine(brew)})
     for source in out:
         source.setdefault("needs_root", True)
         source["can_select"] = source.get("install_some") is not None
@@ -351,8 +400,10 @@ class Updates:
 
     def __init__(self, elevated, run=_run_tool, which=_which, platform=None,
                  exists=os.path.exists, home=None, clock=time.time, thread=threading.Thread,
-                 spawn=_spawn_install, sleep=time.sleep, say=None, power_pending=lambda: None):
+                 spawn=_spawn_install, sleep=time.sleep, say=None, power_pending=lambda: None,
+                 brew_trusted=brew_trusted):
         self._elevated = elevated
+        self._brew_trusted = brew_trusted
         self._run = run
         self._which = which
         self._platform = platform or sys.platform
@@ -417,7 +468,7 @@ class Updates:
         results, defs = [], {}
         try:
             sources = update_sources(self._platform, bool(self._elevated()), self._which,
-                                     self._home)
+                                     self._home, trusted=self._brew_trusted)
             defs = {s["id"]: s for s in sources if not s.get("skip")}
             for source in sources:
                 result = check_source(source, self._run)
@@ -491,6 +542,9 @@ class Updates:
             if ids and not source["can_select"]:
                 raise UpdatesError("%s installs all its updates at once, not a selection."
                                    % source["name"], 400, "select_not_supported")
+            if source.get("still_trusted") and not source["still_trusted"]():
+                raise UpdatesError("%s here has changed hands since the check: check again."
+                                   % source["name"], 409, "not_checked")
             listed = {u["id"] for u in result["updates"]}
             if any(i not in listed or i.startswith("-") for i in ids):
                 raise UpdatesError("An update asked for isn't in the last check: check "
