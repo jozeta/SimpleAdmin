@@ -494,6 +494,19 @@ def start_server(kind: str = "py", overrides: dict | None = None, *, env: dict |
     return _start_once(kind, overrides, env=env, expect=expect)
 
 
+def _stack_dump(running) -> str:
+    """The output of a Python server that hangs, with where each of its threads is: SIGABRT makes
+    faulthandler (PYTHONFAULTHANDLER) print the stacks before the process ends."""
+    if running.kind == "py" and running.proc.poll() is None:
+        running.proc.send_signal(signal.SIGABRT)
+        try:
+            running.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            pass
+        running._reader.join(2)
+    return running.output()
+
+
 def _start_once(kind, overrides, *, env, expect) -> Running:
     if kind not in DIST:
         raise ValueError("kind must be 'py' or 'ps'")
@@ -511,7 +524,9 @@ def _start_once(kind, overrides, *, env, expect) -> Running:
         text = rewrite_config(source, kind, settings)
         script.write_bytes(text.encode("utf-8-sig" if kind == "ps" else "utf-8"))
         full_env = dict(os.environ)
-        full_env.update({"PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"})
+        full_env.update({"PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1",
+                         # a start-up that hangs is dumped on SIGABRT (see _stack_dump)
+                         "PYTHONFAULTHANDLER": "1"})
         full_env.update(env or {})
         proc = subprocess.Popen(
             _command(kind, script), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -534,10 +549,12 @@ def _start_once(kind, overrides, *, env, expect) -> Running:
             return running
         match = running.wait_for(LISTEN_RE.pattern, START_TIMEOUT)
         if not match:
+            waited = time.monotonic() - started
+            code = proc.poll()
             raise HarnessError(
-                f"server did not print 'Listening on' after {time.monotonic() - started:.1f} s "
-                f"(limit {START_TIMEOUT:.0f} s, exit code {proc.poll()})\n"
-                f"--- output ---\n{running.output()}"
+                f"server did not print 'Listening on' after {waited:.1f} s "
+                f"(limit {START_TIMEOUT:.0f} s, exit code {code})\n"
+                f"--- output ---\n{_stack_dump(running) if code is None else running.output()}"
             )
         running.scheme = match.group(1)
         if running.scheme == "https":
