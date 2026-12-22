@@ -332,7 +332,7 @@ class BrewTrustTests(unittest.TestCase):
                   "hal:x:1008:1007::/home/hal:/bin/bash\n")
         group = ("root:x:0:\nalice:x:1001:\nbob:x:1002:bob,alice\nusers:x:100:\n"
                  "devs:x:1005:\nfrank:x:1006:\nfrank2:x:1006:\ngina:x:1007:\n")
-        nss = "# local only\npasswd: files systemd\ngroup:  files [SUCCESS=merge] systemd\n"
+        nss = "# local only\npasswd: files\ngroup:  files [SUCCESS=merge]\n"
         files = {"/etc/passwd": passwd, "/etc/group": group, "/etc/nsswitch.conf": nss}
 
         def nss_group(gid):  # what the system's lookup says: here the same as the file
@@ -383,16 +383,30 @@ class BrewTrustTests(unittest.TestCase):
                     raise FileNotFoundError(path)
                 return files[path]
             return sa.brew_own_gids(1001, read=read, platform="linux", getgrgid=nss_group)
-        local = "passwd: files\ngroup: files systemd\n"
+        local = "passwd: files\ngroup: files\n"
         self.assertEqual(own(local), {1001})
-        self.assertEqual(own(local + "initgroups: files systemd\n"), {1001})
-        self.assertEqual(own("passwd: files [NOTFOUND=return] systemd\ngroup: files\n"),
-                         {1001})
+        self.assertEqual(own(local + "initgroups: files\n"), {1001})
+        self.assertEqual(own("passwd: files [NOTFOUND=return]\ngroup: files\n"), {1001})
         for nss in (None, "passwd: files sss\ngroup: files sss\n",
                     "passwd: files\ngroup: files ldap\n", "passwd: compat\ngroup: compat\n",
                     "passwd: files\n", "passwd: files nis\ngroup: files\n",
-                    local + "initgroups: files sss\n"):
+                    local + "initgroups: files sss\n",
+                    # systemd's userdb accounts aren't in /etc/passwd
+                    "passwd: files systemd\ngroup: files\n", local + "initgroups: systemd\n",
+                    # a second line: which one counts isn't ours to guess
+                    local + "passwd: files\n", local + "group: files\n",
+                    local + "initgroups: files\ninitgroups: files\n"):
             self.assertEqual(own(nss), set(), nss)
+        # numbers: ASCII digits only, 0 to 4294967294
+        for bad in ("１００１", "+1001", " 1001", "1001 ", "-1", "4294967295",
+                    str(2 ** 32 + 1000)):
+            self.assertEqual(own(local, passwd=passwd + f"zed:x:{bad}:1001::/:/bin/sh\n"),
+                             set(), bad)
+            self.assertEqual(own(local, passwd=passwd + f"zed:x:1009:{bad}::/:/bin/sh\n"),
+                             set(), bad)
+            self.assertEqual(own(local, group=group + f"zed:x:{bad}:\n"), set(), bad)
+        self.assertEqual(own(local, passwd=passwd + "zed:x:4294967294:0::/:/bin/sh\n"),
+                         {1001})
         # fail closed on a line that can't be read, or a NIS +/- line
         self.assertEqual(own(local, passwd=passwd + "bad:x:5\n"), set())
         self.assertEqual(own(local, group=group + "bad:x\n"), set())
@@ -408,6 +422,26 @@ class BrewTrustTests(unittest.TestCase):
         def missing(g):
             raise KeyError(g)
         self.assertEqual(own(local, nss_group=missing), set())
+
+    def test_a_broken_ownership_check_never_stops_the_check(self):
+        def lstat(p):
+            raise OverflowError("an odd number")
+        self.assertFalse(sa.brew_trusted("/opt/homebrew/bin/brew", 501, lstat=lstat,
+                                         readlink=lambda p: "", admin_gids={0}, own_gids=set()))
+        # a gid past 32 bits in /etc/passwd: no exception, nothing accepted
+        huge = str(2 ** 32 + 1000)
+        files = {"/etc/nsswitch.conf": "passwd: files\ngroup: files\n",
+                 "/etc/passwd": f"alice:x:1001:{huge}::/home/alice:/bin/sh\n",
+                 "/etc/group": f"alice:x:{huge}:\n"}
+        self.assertEqual(sa.brew_own_gids(1001, read=files.__getitem__, platform="linux"), set())
+
+        def boom(path, uid):
+            raise OverflowError("signed integer is greater than maximum")
+        got = sa.update_sources("linux", False, lambda n: n if n in ("apt-get", "apt")
+                                or n.endswith("/brew") else None, "/home/me", trusted=boom,
+                                uid=1001)
+        self.assertEqual([s["id"] for s in got], ["apt", "brew"])
+        self.assertTrue(got[1]["skip"])
 
     def test_admin_groups(self):
         gids = sa.brew_admin_gids()

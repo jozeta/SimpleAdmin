@@ -27243,10 +27243,22 @@ def _read_text(path):
         return f.read()
 
 
-def _colon_rows(text, fields):
+_ACCOUNT_ID = re.compile(r"[0-9]+")
+_ACCOUNT_ID_MAX = 4294967294  # (uid_t) -1 is "none"
+
+
+def _account_id(text):
+    """A user or group number: ASCII digits only, 0 to _ACCOUNT_ID_MAX; else ValueError."""
+    if not _ACCOUNT_ID.fullmatch(text) or int(text) > _ACCOUNT_ID_MAX:
+        raise ValueError("not an account number")
+    return int(text)
+
+
+def _colon_rows(text, fields, ids):
     """The rows of an /etc/passwd or /etc/group text, lines ended at \n only (str.splitlines
-    would also break at U+2028 inside a field). Blank and # lines are skipped; a line with
-    fewer than `fields` fields, or a NIS +/- line, is a ValueError: fail closed."""
+    would also break at U+2028 inside a field), with the fields at `ids` as numbers. Blank and
+    # lines are skipped; a line with fewer than `fields` fields, a NIS +/- line or a number
+    that can't be read is a ValueError: fail closed."""
     rows = []
     for line in text.split("\n"):
         if not line.strip() or line.lstrip().startswith("#"):
@@ -27254,61 +27266,76 @@ def _colon_rows(text, fields):
         f = line.split(":")
         if len(f) < fields or not f[0] or f[0].startswith(("+", "-")):
             raise ValueError("unreadable line")
+        for i in ids:
+            f[i] = _account_id(f[i])
         rows.append(f)
     return rows
 
 
 def _nss_local_only(text):
-    """True when nsswitch.conf's passwd and group lines (and initgroups, when there) name only
-    files and/or systemd (actions in [...] aside): accounts can't come from a directory (sss,
-    ldap, nis, compat)."""
+    """True when nsswitch.conf has one passwd and one group line (and at most one initgroups
+    line), each naming only files (actions in [...] aside): accounts can't come from a
+    directory (sss, ldap, nis, compat) or systemd's userdb, which /etc/passwd doesn't show."""
     found = {}
     for line in text.split("\n"):
         line = line.split("#", 1)[0]
         key, sep, rest = line.partition(":")
-        if sep and key.strip() in ("passwd", "group", "initgroups"):
-            found[key.strip()] = re.sub(r"\[[^\]]*\]", " ", rest).split()
+        key = key.strip()
+        if sep and key in ("passwd", "group", "initgroups"):
+            if key in found:
+                return False  # which line counts isn't ours to guess
+            found[key] = re.sub(r"\[[^\]]*\]", " ", rest).split()
     return {"passwd", "group"} <= set(found) and all(
-        names and set(names) <= {"files", "systemd"} for names in found.values())
+        names == ["files"] for names in found.values())
 
 
 def brew_own_gids(uid, read=_read_text, platform=None, getgrgid=grp.getgrgid):
     """{uid's primary group} when it is the user's private group, as Linuxbrew's installer
     gives its folders (ug=rwx), and accounts are local only: /etc/nsswitch.conf names only
-    files and/or systemd for passwd and group; every line of /etc/passwd and /etc/group can be
-    read (no NIS +/- lines); the user has one line in /etc/passwd, which names the group;
-    /etc/group has exactly one line with that number, named after the user, with no other
-    member; no other /etc/passwd line has it as primary group; and the system's own lookup
-    gives that group the same name and no other member. Otherwise (a directory account, a
+    files for passwd, group and initgroups, once each; every line of /etc/passwd and /etc/group
+    can be read (no NIS +/- lines, numbers ASCII digits up to 4294967294); the user has one
+    line in /etc/passwd, which names the group; /etc/group has exactly one line with that
+    number, named after the user, with no other member; no other /etc/passwd line has it as
+    primary group; and the system's own lookup gives that group the same name and no other
+    member. Otherwise (a directory account, a
     missing file, any error) and on macOS, empty."""
     if (platform or sys.platform) == "darwin":
         return set()
     try:
         if not _nss_local_only(read("/etc/nsswitch.conf")):
             return set()
-        users = _colon_rows(read("/etc/passwd"), 4)
-        groups = _colon_rows(read("/etc/group"), 3)
-        mine = [u for u in users if int(u[2]) == uid]
+        users = _colon_rows(read("/etc/passwd"), 4, (2, 3))
+        groups = _colon_rows(read("/etc/group"), 3, (2,))
+        mine = [u for u in users if u[2] == uid]
         if len(mine) != 1:
             return set()
-        name, gid = mine[0][0], int(mine[0][3])
-        lines = [g for g in groups if int(g[2]) == gid]
+        name, gid = mine[0][0], mine[0][3]
+        lines = [g for g in groups if g[2] == gid]
         members = {m for m in (lines[0][3] if len(lines) == 1 and len(lines[0]) > 3 else "")
                    .split(",") if m}
         if len(lines) != 1 or lines[0][0] != name or members - {name}:
             return set()
-        if any(u is not mine[0] and int(u[3]) == gid for u in users):
+        if any(u is not mine[0] and u[3] == gid for u in users):
             return set()
         group = getgrgid(gid)
         if group.gr_name != name or set(group.gr_mem) - {name}:
             return set()
-    except (KeyError, OSError, ValueError):
+    except Exception:  # noqa: BLE001 - any surprise: the rule doesn't apply
         return set()
     return {gid}
 
 
 def brew_trusted(path, uid, lstat=os.lstat, readlink=os.readlink, admin_gids=None,
                  own_gids=None):
+    """_brew_trusted, False on any error: a check that breaks never runs brew, nor stops the
+    other sources."""
+    try:
+        return _brew_trusted(path, uid, lstat, readlink, admin_gids, own_gids)
+    except Exception:  # noqa: BLE001 - a broken check means "not trusted"
+        return False
+
+
+def _brew_trusted(path, uid, lstat, readlink, admin_gids, own_gids):
     """True when no account but uid, root and administrators can change what running `path`
     runs: every entry on the way from / to the program (each folder, and each link, whose own
     mode means nothing but whose owner does), the program (a regular, executable file), and the
@@ -27425,7 +27452,10 @@ def update_sources(platform, elevated, which, home, trusted=brew_trusted, uid=No
     me = os.geteuid() if uid is None else uid
 
     def mine(path):
-        return bool(trusted(path, me))
+        try:
+            return bool(trusted(path, me))
+        except Exception:  # noqa: BLE001 - a broken check never stops the other sources
+            return False
     # Running another user's brew would run their code (its Ruby) as this user: the first one
     # that only this user (or root, or an administrator) can change, or none.
     brew = next((path for path in brews if mine(path)), brews[0] if brews else None)
