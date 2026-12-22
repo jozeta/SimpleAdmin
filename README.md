@@ -16,6 +16,10 @@ will be in version 1.0. The [milestones](#roadmap) show what exists so far.
 ### 0.7.2
 
 - Fixed: SimpleAdmin could hang at start-up where looking up the computer's own name never answers (no network, a name no DNS server knows). It now waits at most 2 seconds for it and starts without those addresses.
+- Accessibility and small screens: keyboard focus is kept after bulk actions, Refresh and the
+  permissions question; the process tree and search results are read out; Ports and Scheduled
+  show cards on tablets; long names no longer overlap; toasts stay clear of the tab bar and the
+  idle countdown.
 
 ### 0.7.1
 

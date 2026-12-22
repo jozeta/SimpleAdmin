@@ -170,7 +170,7 @@ F. Scheduled tasks, read-only (10).
   opens Files at the folder's parent with the folder marked, like Go to file. (my call) On macOS
   SimpleAdmin's own `ps`/`lsof` runs are not listed as its children. (my call) Tree: a process
   whose parent isn't shown (search, or not listed) starts its own tree; the indent stops growing
-  after 8 levels; the Tree box is not kept in the address. (my call)
+  after 4 levels (8 before the accessibility fixes below); the Tree box is not kept in the address. (my call)
 
 ## C1. File search (item 17)
 
@@ -432,6 +432,58 @@ permissions on Windows stay read-only in Properties), and adds three Windows-onl
 Installed apps (read-only, from the uninstall registry keys), Microsoft Defender status as a
 Security check (`Get-MpComputerStatus`), and update history (`Microsoft.Update.Session`
 `QueryHistory`). The contract tests then stop skipping `ps` for these routes.
+
+## Accessibility and responsive fixes (after 0.7.1)
+
+An accessibility review (WCAG 2.2 AA) and a responsive review (375, 768, 1024, 1280 px) of the
+0.7.0 work. Each ruling where the findings left a choice:
+
+- Files, several items: after a batch that went through, once the confirmation has finished
+  closing, the focus goes to the row now where the first of the items was (the next one after
+  those deleted or moved, the first one copied), or the last row; only when the focus was left on
+  the hidden selection bar or nowhere. The failure report hands the focus back to the button that
+  started the batch. (my call)
+- Files search: one visually hidden status in the tools says "Searching …", the result count,
+  "Nothing matches …" or that the search failed, and is emptied when the search ends; the visible
+  count is plain text. (my call)
+- Processes, Tree: a nested name's label says its level and parent ("Details of worker, PID 510,
+  level 3, under web, PID 500"; the top level is 1 and keeps its old label). The indent stops at
+  4 levels: 6 px a level, 14 px once the list is 900 px wide or more. (my call)
+- Processes, counts: the visible count stays plain text, because the 3 s refresh would read it out
+  again and again; a visually hidden status says what a search or filter left ("3 processes
+  shown", "No process matches …", "No port matches …"), only after the person changed it (or once
+  the list it was typed for has loaded). Services' count is a status itself (it never refreshes
+  by itself) and says "no task matches …" / "no service matches …" when nothing is left. (my call)
+- Process details: the long lists are no longer a live region; a visually hidden status says
+  "Details loaded." (or that they couldn't be read). Go to file and End sit after the command
+  line, before the lists, in the page and the Tab order. Children shows the first 20 and
+  **Show all N**, which moves the focus to the first one it adds. (my call)
+- Hardware **Refresh** is aria-disabled and aria-busy while it reads, keeps the focus, and presses
+  meanwhile do nothing. A disk's mount points are a group named "Mounted at". (my call)
+- Terminal settings: Tab past the last control closes them and moves to the control after the gear;
+  Shift+Tab before the first closes them onto the gear. The Commands menu's notes (loading, can't be
+  loaded, none saved, no shell) are plain muted text, not items, and the menu is described by them
+  (`aria-describedby`), so a screen reader reads them when it opens. (my call)
+- Permissions: the inline question's buttons move the focus to the button that asked (Apply
+  permissions or Change owner) before the question goes away. In read-only mode the boxes, and
+  Also change everything inside, are aria-disabled (focusable, greyed, a lock in the grid's corner
+  and before the label; a press says READ_ONLY_TEXT and changes nothing), through a new
+  `lockBoxForReadOnly` in rights.js. The question's danger button gets a solid surface under its
+  tint (about 5.3:1 in dark). Owner and Group are 44 px tall on touch screens. (my call)
+- Narrow labels: Ports' Local address and Program, and Scheduled's Name and Result, have
+  `data-label`; the address and the name lead their card, so their label is for screen readers
+  only. (my call)
+- Ports and Scheduled switch to cards by the width of their list, not the window (a container
+  query): Ports below 900 px, Scheduled below 960 px, so a 768 px tablet and a 1024 px screen with
+  the sidebar get cards, 1280 px the table. A task's name breaks only between words (or at a
+  hyphen). (my call)
+- A long program name ends in "…" inside its cell (the full name is its title and in its label);
+  process and program names are at least 44 px wide on touch screens. (my call)
+- Phone layout: toasts sit above the bottom tab bar (its height plus the safe area). While the idle
+  countdown shows, other toasts stack above it at every width (idle.js keeps its height in
+  `--sa-idle-h`), so neither covers the other or Keep running. (my call) The tab bar
+  fades at an edge it can still scroll to (a sticky gradient shown by a `data-more` attribute,
+  nothing animated). Files' hint on touch screens says "Touch and hold an item for more." (my call)
 
 ## What's left to the builder
 

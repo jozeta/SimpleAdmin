@@ -92,6 +92,16 @@ export function createTermTools({ prefs, onPrefs, paste, canPaste }) {
     return b;
   }
 
+  // A note at the top of the menu (loading, an error, nothing saved, no shell): plain text in the
+  // muted colour, not a greyed item.
+  const infoId = uid("sa-term-cmd-info");
+  function info(text, detail) {
+    return h("div", { class: "sa-term-cmd-info", attrs: { id: infoId } }, [
+      h("p", { class: "sa-term-cmd-info-text", text }),
+      detail ? h("p", { class: "sa-term-cmd-info-detail", text: detail }) : null,
+    ]);
+  }
+
   // The commands as the menu shows them, by item value: a pick pastes what was shown, never what
   // the live list holds at that index now. Values are new on every render.
   let shown = new Map();
@@ -108,15 +118,14 @@ export function createTermTools({ prefs, onPrefs, paste, canPaste }) {
     const next = new Map();
     const round = ++renders;
     if (model.status === "loading") {
-      els.push(item("none", "Loading the saved commands…", { disabled: true }));
+      els.push(info("Loading the saved commands…"));
     } else if (model.status === "error") {
-      els.push(item("none", "The saved commands couldn't be loaded.", { detail: model.error, disabled: true }),
-        item("retry", "Try again"));
+      els.push(info("The saved commands couldn't be loaded.", model.error), item("retry", "Try again"));
     } else if (!model.commands.length) {
-      els.push(item("none", "No saved commands yet.", { detail: "Add the ones you type often.", disabled: true }));
+      els.push(info("No saved commands yet.", "Add the ones you type often."));
     } else {
       const off = !canPaste();
-      if (off) els.push(item("none", "Start a shell to paste a command.", { disabled: true }));
+      if (off) els.push(info("Start a shell to paste a command."));
       model.commands.forEach((c, i) => {
         const value = `c${round}-${i}`;
         next.set(value, c.command);
@@ -126,6 +135,9 @@ export function createTermTools({ prefs, onPrefs, paste, canPaste }) {
     els.push(h("div", { class: "lg-menu-sep", attrs: { role: "separator" } }), item("edit", "Edit commands…"));
     shown = next;
     menu.replaceChildren(...els);
+    // A note is read out with the menu (it is not an item, so the arrow keys pass it by).
+    if (els[0].id === infoId) menu.setAttribute("aria-describedby", infoId);
+    else menu.removeAttribute("aria-describedby");
     if (!open) return;
     const items = [...menu.querySelectorAll('[role="menuitem"]')];
     for (const i of items) i.setAttribute("tabindex", "-1");
@@ -190,6 +202,21 @@ export function createTermTools({ prefs, onPrefs, paste, canPaste }) {
     class: "lg-btn sa-term-tool sa-term-gear",
     attrs: { type: "button", "data-lg-popover": popId, "aria-label": "Terminal settings", "aria-expanded": "false", "aria-controls": popId },
   }, [icon("settings")]);
+  // The popover lives at the end of the page: Tab out of it closes it and goes on from the gear,
+  // as the menus do (Tab past the last control: on to what follows the gear; Shift+Tab before the
+  // first: the gear itself).
+  popover.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab" || event.defaultPrevented || !LadaGlass._float.isOpen(popover)) return;
+    const all = LadaGlass.util.focusables(popover);
+    const last = all[all.length - 1];
+    if (!(event.shiftKey ? event.target === all[0] : event.target === last)) return;
+    event.preventDefault();
+    LadaGlass._float.close(popover, { focus: true });   // the focus is back on the gear
+    if (event.shiftKey) return;
+    const order = LadaGlass.util.focusables(document.body).filter((el) => !popover.contains(el));
+    const next = order[order.indexOf(gearBtn) + 1];
+    if (next) next.focus();
+  });
 
   // ---- the editor ----------------------------------------------------------------------------
   function openEditor(trigger) {

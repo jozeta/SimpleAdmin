@@ -7,8 +7,8 @@
 //     info       GET /api/files/info's answer for path (a file or a folder)
 //     onChanged  runs after a change went through (Files reloads its list)
 import { ApiError, filesApi } from "./api.js";
-import { h } from "./dom.js";
-import { createGuards, isReadOnly, lockForReadOnly } from "./rights.js";
+import { h, icon } from "./dom.js";
+import { createGuards, isReadOnly, lockBoxForReadOnly, lockForReadOnly } from "./rights.js";
 
 const toast = (title, opts) => LadaGlass.toast(title, opts);
 const WHO = [["Owner", 6], ["Group", 3], ["Others", 0]];
@@ -56,13 +56,14 @@ export function permissionsBlock({ path, info, elevated, onChanged }) {
 
   // ---- read, write, execute
   const boxes = [];
-  const head = h("tr", {}, [h("th", { attrs: { scope: "col" } }, [h("span", { class: "lg-sr-only", text: "Who" })]),
+  // read-only: the boxes keep their values, greyed, with a lock in the corner of the grid
+  const head = h("tr", {}, [h("th", { attrs: { scope: "col" } }, [readOnly ? icon("lock", "sa-lock") : null, h("span", { class: "lg-sr-only", text: "Who" })]),
     ...WHAT.map(([label]) => h("th", { text: label, attrs: { scope: "col" } }))]);
   const rows = WHO.map(([who, shift]) => h("tr", {}, [
     h("th", { text: who, attrs: { scope: "row" } }),
     ...WHAT.map(([, bit, verb]) => {
       const box = h("input", { class: "lg-check", attrs: { type: "checkbox", "aria-label": `${who} can ${verb}` } });
-      box.disabled = readOnly;
+      lockBoxForReadOnly(box);
       box.addEventListener("change", () => {
         clearAsk();
         show();
@@ -99,9 +100,9 @@ export function permissionsBlock({ path, info, elevated, onChanged }) {
 
   // ---- everything inside, and the question before a big or risky change
   const deepBox = h("input", { class: "lg-check", attrs: { type: "checkbox", id: `${id}-deep` } });
-  deepBox.disabled = readOnly;
+  lockBoxForReadOnly(deepBox);
   const deep = isDir
-    ? h("label", { class: "sa-check", attrs: { for: deepBox.id } }, [deepBox, h("span", { text: "Also change everything inside" })])
+    ? h("label", { class: "sa-check", attrs: { for: deepBox.id } }, [deepBox, readOnly ? icon("lock", "sa-lock") : null, h("span", { text: "Also change everything inside" })])
     : null;
   const ask = h("div", { class: "sa-perm-ask", attrs: { role: "group", "aria-label": "Confirm the change" } });
   // A question asked for one set of values is withdrawn as soon as any of them changes.
@@ -117,7 +118,7 @@ export function permissionsBlock({ path, info, elevated, onChanged }) {
     const inside = isDir && deepBox.checked;
     if (mode === octal(current) && !inside) return void toast("The permissions are already like this.", { type: "info" });
     const note = inside ? "Folders inside get exactly these permissions; files get the read and write ones, and execute only where they already had some." : null;
-    confirmThen("Change permissions", inside, note, () => filesApi.chmod(path, mode, inside), "Permissions changed");
+    confirmThen(applyBtn, "Change permissions", inside, note, () => filesApi.chmod(path, mode, inside), "Permissions changed");
   });
   const guards = createGuards({ elevated: () => elevated });
   const ownerBtn = guards.guard(h("button", { class: "lg-btn", text: "Change owner", attrs: { type: "button" } }), () => {
@@ -131,13 +132,14 @@ export function permissionsBlock({ path, info, elevated, onChanged }) {
     const newGroup = group !== String(info.group) ? group : "";
     if (!newOwner && !newGroup && !inside) return void toast("The owner is already like this.", { type: "info" });
     const send = newOwner || newGroup ? [newOwner, newGroup] : [owner, group];
-    confirmThen("Change owner", inside, null, () => filesApi.chown(path, send[0], send[1], inside), "Owner changed");
+    confirmThen(ownerBtn, "Change owner", inside, null, () => filesApi.chown(path, send[0], send[1], inside), "Owner changed");
   });
 
   let busy = false;
   // Asks first when everything inside is included or SimpleAdmin flags it as a system file;
-  // then runs call() and reports.
-  function confirmThen(verb, inside, note, call, done) {
+  // then runs call() and reports. opener: the button that asked, where the focus goes back to
+  // (before the question, and the focus in it, goes away).
+  function confirmThen(opener, verb, inside, note, call, done) {
     if (busy) return;
     const lines = [];
     if (info.system) lines.push(`${name} is a system file or folder. Changing it can stop the system or its programs from working.`);
@@ -150,10 +152,11 @@ export function permissionsBlock({ path, info, elevated, onChanged }) {
     const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button" } });
     const go = h("button", { class: "lg-btn lg-btn-danger", text: verb, attrs: { type: "button" } });
     cancel.addEventListener("click", () => {
+      opener.focus();
       ask.replaceChildren();
-      applyBtn.focus();
     });
     go.addEventListener("click", () => {
+      opener.focus();
       ask.replaceChildren();
       run(call, done);
     });

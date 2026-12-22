@@ -8,6 +8,16 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 - Fixed: SimpleAdmin could hang at start-up, before printing anything, where looking up the computer's own name never answers (no network, a name no DNS server knows). It now waits at most 2 seconds for it and starts without those addresses.
 - Tests: a reset connection in the browser tests is retried once, and the contract harness shows where a server that hangs at start-up is stuck.
+- Fixed (accessibility): Files keeps the keyboard focus after copying, moving or deleting several items (on the row where they were, or back on the button that started it when some failed), and a search's outcome is read out, "Nothing matches" too.
+- Fixed (accessibility): Processes' Tree says each nested process's level and parent; a search or filter that leaves nothing is read out; the details no longer read out their long lists, put Go to file and End before them, and list the first 20 children with **Show all**.
+- Fixed (accessibility): the Hardware card's **Refresh** keeps the keyboard focus while it reads, and a disk's mount points are a named group.
+- Fixed (accessibility): Tab out of the Terminal settings closes them and moves on from the gear; the Commands menu's notes are plain text with enough contrast and are read out with the menu.
+- Fixed (accessibility): in Properties, the permissions question hands the focus back to the button that asked; in read-only mode the permission boxes stay reachable and say why they can't change; the question's danger button reaches 4.5:1 in dark; Owner and Group are 44 px tall on touch screens.
+- Fixed (accessibility): Services' task count is a status, so a search that leaves nothing is read out; on narrow screens every value in Ports and Scheduled says what it is.
+- Fixed (narrow screens): Ports and Scheduled show cards until their list is wide enough for the table (a tablet, or 1024 px with the sidebar), so names no longer collapse to a letter a line; a long program name ends in "…" in its cell instead of running over User and End; the tree's indent stops after four levels.
+- Changed (touch screens): process and program names are at least 44 px wide, and Files says "Touch and hold an item for more."
+- Fixed (phones): toasts sit above the bottom tab bar, and the bar fades at an edge with more sections beyond it.
+- Fixed: a toast shown while the idle countdown is up stacks above it instead of covering **Keep running**.
 
 ## 0.7.1 (2026-12-22)
 

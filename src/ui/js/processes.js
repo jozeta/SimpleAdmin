@@ -27,7 +27,9 @@ const COLUMNS = [
 ];
 const fold = (v) => String(v).toLocaleLowerCase();
 const whenFmt = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-const MAX_DEPTH = 8;  // the tree indents no deeper than this, so a phone keeps room for the name
+const MAX_DEPTH = 4;  // the tree indents no deeper than this, so a phone keeps room for the name;
+// deeper levels are told apart by the level in the name's label
+const MAX_KIDS = 20; // the details list this many children until Show all
 const STATES = { listen: "Listening", established: "Established", syn_sent: "Connecting", syn_recv: "Being connected", time_wait: "Closed, waiting", close_wait: "Closing (other side done)" };
 const stateText = (st) => STATES[st] || (st.charAt(0).toUpperCase() + st.slice(1)).replace(/_/g, " ");
 const endpoint = (addr, port) => (addr.includes(":") ? `[${addr}]:${port}` : `${addr}:${port}`);
@@ -70,7 +72,12 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
   const search = h("input", { class: "lg-input", attrs: { type: "search", "aria-label": "Search processes", placeholder: "Search name, command, user or PID", autocomplete: "off", spellcheck: "false" } });
   search.addEventListener("input", () => {
     query = fold(search.value.trim());
+    if (!data) {
+      sayNext = true;
+      return;
+    }
     render();
+    say();
   });
   const pauseBtn = h("button", { class: "lg-btn", attrs: { type: "button", "aria-pressed": "false" } });
   pauseBtn.addEventListener("click", () => {
@@ -80,6 +87,15 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     else load({ quiet: true });
   });
   const count = h("p", { class: "sa-proc-count lg-muted lg-small" });
+  // What a search or filter left, said after the person changed it (never on the 3 s refresh,
+  // which would read the count out again and again).
+  const announce = h("p", { class: "lg-sr-only sa-proc-announce", attrs: { role: "status" } });
+  let summary = "";
+  let sayNext = false;  // a search or filter changed before its list had loaded: say it once it has
+  const say = () => {
+    sayNext = false;
+    announce.textContent = summary;
+  };
   const sortId = uid("sa-psort");
   const sortMenu = h("select", { class: "lg-select", attrs: { id: sortId } }, SORTS.map((o) => h("option", { text: o.label, attrs: { value: o.value } })));
   sortMenu.addEventListener("change", () => {
@@ -88,7 +104,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     render();
   });
   const sortField = h("div", { class: "sa-proc-sortby" }, [h("label", { text: "Sort by", attrs: { for: sortId } }), sortMenu]);
-  const listHost = h("div");
+  const listHost = h("div", { class: "sa-proc-host" });
   // Programs | Ports
   const viewId = uid("sa-pview");
   const viewSwitch = h("div", { class: "lg-segmented sa-proc-views", attrs: { role: "radiogroup", "aria-label": "Show" } },
@@ -106,10 +122,22 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
   const portSearch = h("input", { class: "lg-input", attrs: { type: "search", "aria-label": "Filter ports", placeholder: "Filter port, address, program or user", autocomplete: "off", spellcheck: "false" } });
   portSearch.addEventListener("input", () => {
     portQuery = fold(portSearch.value.trim());
-    if (ports) render();
+    if (!ports) {
+      sayNext = true;
+      return;
+    }
+    render();
+    say();
   });
   const listenBox = h("input", { class: "lg-check", attrs: { type: "checkbox", id: uid("sa-plisten"), checked: true } });
-  listenBox.addEventListener("change", () => { if (ports) render(); });
+  listenBox.addEventListener("change", () => {
+    if (!ports) {
+      sayNext = true;
+      return;
+    }
+    render();
+    say();
+  });
   const listenField = h("label", { class: "sa-check sa-port-listen", attrs: { for: listenBox.id } }, [listenBox, h("span", { text: "Listening only" })]);
   const programTools = [h("div", { class: "lg-search sa-proc-search" }, [h("span", { class: "lg-icon sa-i sa-i-search", attrs: { "aria-hidden": "true" } }), search]), sortField, treeField];
   const portTools = [h("div", { class: "lg-search sa-proc-search" }, [h("span", { class: "lg-icon sa-i sa-i-search", attrs: { "aria-hidden": "true" } }), portSearch]), listenField];
@@ -118,6 +146,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     h("header", { class: "sa-page-head" }, [h("h1", { class: "sa-page-title", text: "Processes" }), canStart ? startBtn : null]),
     viewSwitch,
     h("div", { class: "sa-proc-tools" }, [...programTools, ...portTools, pauseBtn, count]),
+    announce,
     listHost,
   );
   drawPause();
@@ -187,6 +216,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     if (destroyed) return;
     if (view === "ports" ? ports && data : data) {
       render();
+      if (sayNext) say();
       if (liveDetails) liveDetails();
     }
     if (again) {
@@ -256,6 +286,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     sortMenu.value = match ? match.value : sort.key;
     const rows = shown();
     count.textContent = query ? `${data.processes.length} processes, ${rows.length} shown` : `${data.processes.length} processes`;
+    summary = rows.length ? `${rows.length} ${rows.length === 1 ? "process" : "processes"} shown` : `No process matches “${search.value.trim()}”.`;
     // Keep focus on the same control of the same process across a refresh; when that process has
     // gone, the search box takes it, so the keyboard isn't sent back to the top of the page.
     const focused = document.activeElement && listHost.contains(document.activeElement) ? document.activeElement.dataset.focusKey || "" : null;
@@ -289,7 +320,10 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
   }
 
   function row(p, depth) {
-    const name = h("button", { class: "sa-proc-name", text: p.name, attrs: { type: "button", "data-focus-key": `name-${p.pid}`, "aria-label": `Details of ${p.name}, PID ${p.pid}` } });
+    // In the tree, a nested name says where it is: its level (1 is the top) and its parent.
+    const parent = depth ? data.processes.find((q) => q.pid === p.ppid) : null;
+    const where = !depth ? "" : `, level ${depth + 1}, under ${parent ? `${parent.name}, ` : ""}PID ${p.ppid}`;
+    const name = h("button", { class: "sa-proc-name", text: p.name, attrs: { type: "button", title: p.name, "data-focus-key": `name-${p.pid}`, "aria-label": `Details of ${p.name}, PID ${p.pid}${where}` } });
     name.addEventListener("click", () => details(p, name));
     const cell = h("td", { class: "sa-proc-name-cell" }, [name, h("span", { class: "sa-proc-cmd lg-muted lg-small", text: p.command })]);
     if (depth) {
@@ -319,11 +353,13 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     const rows = portRows();
     const total = ports.ports.length;
     count.textContent = rows.length === total ? `${total} ports` : `${total} ports, ${rows.length} shown`;
+    const filtered = portSearch.value.trim();
+    summary = rows.length ? `${rows.length} ${rows.length === 1 ? "port" : "ports"} shown`
+      : filtered ? `No port matches “${filtered}”.` : listenBox.checked ? "Nothing is listening on a port." : "No ports are in use.";
     const focused = document.activeElement && listHost.contains(document.activeElement) ? document.activeElement.dataset.focusKey || "" : null;
     const note = ports.complete ? null : h("p", { class: "sa-port-note lg-muted lg-small", text: "Run as root to see which program owns every port." });
     let body;
     if (!rows.length) {
-      const filtered = portSearch.value.trim();
       body = h("section", { class: "lg-card" }, [state({
         kind: "empty",
         iconName: filtered ? "search" : "activity",
@@ -355,17 +391,17 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     const p = r.pid === null ? null : data.processes.find((q) => q.pid === r.pid);
     let prog;
     if (p) {
-      prog = h("button", { class: "sa-proc-name sa-port-prog", text: r.name || p.name, attrs: { type: "button", "data-focus-key": `pname-${key}`, "aria-label": `Details of ${p.name}, PID ${p.pid}` } });
+      prog = h("button", { class: "sa-proc-name sa-port-prog", text: r.name || p.name, attrs: { type: "button", title: r.name || p.name, "data-focus-key": `pname-${key}`, "aria-label": `Details of ${p.name}, PID ${p.pid}` } });
       prog.addEventListener("click", () => details(p, prog));
     } else {
       prog = h("span", { class: "sa-port-prog" + (r.name ? "" : " lg-muted"), text: r.name ? `${r.name} (PID ${r.pid})` : "Unknown" });
     }
     return h("tr", { class: "sa-port", attrs: { "data-state": r.state } }, [
       h("td", { class: "sa-port-proto", attrs: { "data-label": "Protocol" }, text: protoText(r) }),
-      h("td", { class: "sa-port-local", text: endpoint(r.local, r.local_port) }),
+      h("td", { class: "sa-port-local", attrs: { "data-label": "Local address" }, text: endpoint(r.local, r.local_port) }),
       h("td", { class: "sa-port-remote", attrs: { "data-label": "Remote" }, text: r.remote ? endpoint(r.remote, r.remote_port) : "–" }),
       h("td", { class: "sa-port-state", attrs: { "data-label": "State" }, text: stateText(r.state) }),
-      h("td", { class: "sa-port-prog-cell" }, [prog]),
+      h("td", { class: "sa-port-prog-cell", attrs: { "data-label": "Program" } }, [prog]),
       h("td", { class: "sa-port-user", attrs: { "data-label": "User" }, text: r.user || "–" }),
       h("td", { class: "sa-proc-act" }, p ? [endButton(p, `pend-${key}`)] : []),
     ]);
@@ -495,7 +531,12 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
       return link;
     }
     const factList = h("dl", { class: "sa-props sa-proc-facts" }, facts.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", {}, [v])]));
-    const more = h("div", { class: "sa-pinfo", attrs: { "aria-live": "polite" } }, [state({ kind: "loading", title: "Reading its files and connections…" })]);
+    // The long lists are not a live region (a screen reader would read them all out): a short
+    // status says when they are there.
+    const more = h("div", { class: "sa-pinfo" }, [state({ kind: "loading", title: "Reading its files and connections…" })]);
+    const loadedNote = h("p", { class: "lg-sr-only", attrs: { role: "status" } });
+    // Go to file and End come before the long lists, in the page and in the Tab order.
+    const actions = h("div", { class: "lg-modal-actions sa-pinfo-actions" }, [...(goTo ? [goTo] : []), endButton(p, `dend-${p.pid}`)]);
     const dialog = h("dialog", { class: "lg-modal sa-proc-modal sa-proc-details", attrs: { "aria-labelledby": id } }, [
       h("header", { class: "sa-modal-head" }, [
         h("div", { class: "sa-modal-heading" }, [
@@ -513,9 +554,10 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
           h("div", { class: "sa-proc-cmd-head" }, [h("p", { class: "lg-label", text: "Command line" }), copyBtn]),
           h("p", { class: "sa-proc-cmd-full lg-small", text: p.command }),
         ]),
+        actions,
+        loadedNote,
         more,
       ]),
-      h("div", { class: "lg-modal-actions" }, [...(goTo ? [goTo] : []), endButton(p, `dend-${p.pid}`)]),
     ]);
     // Follow the list's refresh: the same process (PID and start time) or, once it is gone, say so.
     liveDetails = () => {
@@ -547,7 +589,10 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
           processesApi.ports().then((r) => r, () => null),  // the details stand without them
         ]);
       } catch (err) {
-        if (dialog.isConnected) more.replaceChildren(state({ kind: "error", title: "Couldn't read its details", text: describe(err) }));
+        if (dialog.isConnected) {
+          more.replaceChildren(state({ kind: "error", title: "Couldn't read its details", text: describe(err) }));
+          loadedNote.textContent = "Couldn't read its details.";
+        }
         return;
       }
       if (!dialog.isConnected) return;
@@ -558,7 +603,26 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
       const note = (text) => h("p", { class: "lg-muted lg-small sa-pinfo-note", text });
       const parts = [];
       if (info.children.length) {
-        parts.push(section(`Children (${info.children.length})`, [h("ul", { class: "sa-pinfo-list sa-pinfo-kids" }, info.children.map((c) => h("li", {}, [processLink(c.pid, c.name)])))]));
+        const kid = (c) => h("li", {}, [processLink(c.pid, c.name)]);
+        const list = h("ul", { class: "sa-pinfo-list sa-pinfo-kids" }, info.children.slice(0, MAX_KIDS).map(kid));
+        const body = [list];
+        if (info.children.length > MAX_KIDS) {
+          const all = h("button", { class: "lg-btn sa-pinfo-all", text: `Show all ${info.children.length}`, attrs: { type: "button" } });
+          all.addEventListener("click", () => {
+            const rest = info.children.slice(MAX_KIDS).map(kid);
+            list.append(...rest);
+            all.remove();
+            // the first one just shown takes the focus, so the keyboard carries on from there
+            let first = rest[0].querySelector("button");
+            if (!first) {
+              first = rest[0];
+              first.setAttribute("tabindex", "-1");
+            }
+            first.focus();
+          });
+          body.push(all);
+        }
+        parts.push(section(`Children (${info.children.length})`, body));
       }
       let cwdGo = null;
       if (goToFile && info.cwd_files_path) {
@@ -590,6 +654,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
             h("span", { class: "sa-pinfo-path", text: `${endpoint(r.local, r.local_port)}${r.remote ? ` → ${endpoint(r.remote, r.remote_port)}` : ""} · ${stateText(r.state)}` }),
           ])))]));
       more.replaceChildren(...parts);
+      loadedNote.textContent = "Details loaded.";
     }
   }
 

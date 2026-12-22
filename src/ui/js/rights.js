@@ -11,7 +11,7 @@
 // Read-only mode (READ_ONLY in the settings, /api/system read_only) locks every change control the
 // same way, with READ_ONLY_TEXT as the reason: guarded buttons by themselves, other change
 // controls through lockForReadOnly(btn). The server refuses the change anyway (403 read_only_mode).
-//   setReadOnly(on), isReadOnly(), lockForReadOnly(btn) -> btn
+//   setReadOnly(on), isReadOnly(), lockForReadOnly(btn) -> btn, lockBoxForReadOnly(checkbox) -> checkbox
 import { icon } from "./dom.js";
 
 export const NEEDS_ADMIN = "This needs administrator rights. Start SimpleAdmin as administrator (Windows) or with sudo (macOS/Linux).";
@@ -41,6 +41,20 @@ export function lockForReadOnly(btn) {
     toast(READ_ONLY_TEXT, { type: "info" });
   }, true);
   return btn;
+}
+
+// A checkbox the same way: in read-only mode it stays focusable with aria-disabled, a press
+// (click, Space) explains why and leaves it as it was.
+export function lockBoxForReadOnly(box) {
+  if (!readOnly) return box;
+  box.setAttribute("aria-disabled", "true");
+  box.classList.add("sa-read-only-locked");
+  box.addEventListener("click", (event) => {
+    event.preventDefault();   // a checkbox's click default is the tick: it stays as it was
+    event.stopImmediatePropagation();
+    toast(READ_ONLY_TEXT, { type: "info" });
+  }, true);
+  return box;
 }
 
 export function createGuards({ elevated, loaded = () => true, onNotLoaded = () => toast("This couldn't be loaded. Try again.", { type: "bad" }) }) {

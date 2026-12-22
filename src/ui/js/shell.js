@@ -341,6 +341,16 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     ]);
     const tabbar = h("nav", { class: "sa-tabbar", attrs: { "aria-label": "Sections" } },
       sections.map((sec) => navItem(sec, "sa-tab")));
+    // data-more: which edges of the phone bar can still be scrolled to (the CSS fades them)
+    const edges = () => {
+      const more = [];
+      if (tabbar.scrollLeft > 1) more.push("start");
+      if (tabbar.scrollLeft + tabbar.clientWidth < tabbar.scrollWidth - 1) more.push("end");
+      if (tabbar.getAttribute("data-more") !== more.join(" ")) tabbar.setAttribute("data-more", more.join(" "));
+    };
+    tabbar.addEventListener("scroll", edges, { passive: true });
+    window.addEventListener("resize", edges);
+    requestAnimationFrame(edges);
     const footer = h("footer", { class: "sa-footer" }, [
       h("div", { class: "sa-footer-info" }, [
         h("span", { class: "sa-footer-item", text: `Version ${system.version}` }),

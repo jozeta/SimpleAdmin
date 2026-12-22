@@ -342,3 +342,59 @@ test("a slow refresh from before a save doesn't bring back the old list", async 
   await page.getByRole("button", { name: "Commands" }).click();
   await expect(commandsMenu(page).getByRole("menuitem")).toHaveText([/New/, "Edit commands…"]);
 });
+
+test("Tab out of the settings closes them and moves on from the gear", async ({ page, server }) => {
+  await fakeShell(page);
+  await openTerminal(page, server);
+  const gear = page.getByRole("button", { name: "Terminal settings" });
+  await gear.click();
+  const prefs = page.getByRole("dialog", { name: "Terminal settings" });
+  await expect(prefs.getByLabel("Font size")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(prefs.getByLabel("Cursor")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(prefs).toBeHidden();
+  await expect(gear).toHaveAttribute("aria-expanded", "false");
+  const after = await page.evaluate(() => {
+    const g = document.querySelector(".sa-term-gear");
+    const a = document.activeElement;
+    return Boolean(a && a !== document.body && a !== g && (g.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING));
+  });
+  expect(after).toBe(true);
+  // Shift+Tab from the first control goes back to the gear
+  await gear.click();
+  await expect(prefs.getByLabel("Font size")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(prefs).toBeHidden();
+  await expect(gear).toBeFocused();
+});
+
+test("the menu's notes are plain text in the muted colour, not greyed items", async ({ page, server }) => {
+  await fakeShell(page);
+  await openTerminal(page, server);
+  await page.getByRole("button", { name: "Commands" }).click();
+  const menu = commandsMenu(page);
+  const note = menu.locator(".sa-term-cmd-info");
+  await expect(note).toContainText("No saved commands yet.");
+  await expect(menu.getByRole("menuitem", { name: /No saved commands/ })).toHaveCount(0);
+  // full strength once the menu has finished fading in
+  await expect.poll(() => note.evaluate((el) => {
+    let o = 1;
+    for (let n = el; n; n = n.parentElement) o *= Number(getComputedStyle(n).opacity);
+    return o;
+  })).toBe(1);
+  const look = await note.evaluate((el) => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--lg-muted)";
+    document.body.append(probe);
+    const muted = getComputedStyle(probe).color;
+    probe.remove();
+    return { color: getComputedStyle(el).color, muted, tab: el.tabIndex };
+  });
+  expect(look.color).toBe(look.muted);
+  expect(look.tab).toBe(-1);
+  // read out with the menu
+  const described = await menu.getAttribute("aria-describedby");
+  expect(described).toBeTruthy();
+  expect(await note.getAttribute("id")).toBe(described);
+});

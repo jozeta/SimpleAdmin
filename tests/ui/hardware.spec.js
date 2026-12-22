@@ -164,3 +164,38 @@ test("fits a 375 px phone with no sideways scrolling", async ({ page, server }) 
   const box = await hwCard(page).getByRole("button", { name: "Refresh hardware information" }).boundingBox();
   expect(box.height).toBeGreaterThanOrEqual(44);
 });
+
+test("Refresh keeps the keyboard focus while it reads, and ignores presses meanwhile", async ({ page, server }) => {
+  const asked = [];
+  let release;
+  await page.route("**/api/hardware*", async (route) => {
+    const search = new URL(route.request().url()).search;
+    asked.push(search);
+    if (search === "?refresh=1") await new Promise((r) => { release = r; });
+    route.fulfill({ json: HW });
+  });
+  await login(page, server);
+  const card = hwCard(page);
+  await expect(card.locator(".sa-disk")).toHaveCount(3);
+  const refresh = card.getByRole("button", { name: "Refresh hardware information" });
+  await refresh.focus();
+  await page.keyboard.press("Enter");
+  await expect(refresh).toHaveAttribute("aria-busy", "true");
+  await expect(refresh).toHaveAttribute("aria-disabled", "true");
+  await expect(refresh).toBeFocused();
+  expect(await refresh.evaluate((b) => b.disabled)).toBe(false);
+  await page.keyboard.press("Enter");
+  await expect.poll(() => release !== undefined).toBe(true);
+  release();
+  await expect(card.locator(".sa-disk")).toHaveCount(3);
+  await expect(refresh).not.toHaveAttribute("aria-busy", "true");
+  await expect(refresh).not.toHaveAttribute("aria-disabled", "true");
+  await expect(refresh).toBeFocused();
+  expect(asked.filter((s) => s === "?refresh=1")).toHaveLength(1);
+});
+
+test("a disk's mount points are a named group", async ({ page, server }) => {
+  await page.route("**/api/hardware*", (route) => route.fulfill({ json: HW }));
+  await login(page, server);
+  await expect(hwCard(page).getByRole("group", { name: "Mounted at" })).toHaveCount(3);
+});
