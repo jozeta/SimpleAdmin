@@ -32,7 +32,8 @@ Changes since 0.7.3, from a full security review before this release:
   run a command before you press Enter; Processes, Logs, Services and Files show and copy control
   characters written out (`\x1b`).
 - **Sign-in and connections:** at most 24 connections from one address, and a login back-off that
-  caps guesses from many addresses while letting the owner back in.
+  caps guesses from many addresses; a recent sign-in survives a typo. During a sustained flood an
+  owner without a recent sign-in may have to wait it out, or restart SimpleAdmin to clear it.
 - **Updates, Logs, Processes and Users:** Homebrew runs only when no other account can change it;
   Arch's `checkupdates` uses a private folder; huge log entries and command lines are shortened;
   a Unicode line separator in a full name can no longer hide an account.
