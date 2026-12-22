@@ -479,7 +479,9 @@ An accessibility review (WCAG 2.2 AA) and a responsive review (375, 768, 1024, 1
   hyphen). (my call)
 - A long program name ends in "…" inside its cell (the full name is its title and in its label);
   process and program names are at least 44 px wide on touch screens. (my call)
-- Phone layout: toasts sit above the bottom tab bar (its height plus the safe area). The tab bar
+- Phone layout: toasts sit above the bottom tab bar (its height plus the safe area). While the idle
+  countdown shows, other toasts stack above it at every width (idle.js keeps its height in
+  `--sa-idle-h`), so neither covers the other or Keep running. (my call) The tab bar
   fades at an edge it can still scroll to (a sticky gradient shown by a `data-more` attribute,
   nothing animated). Files' hint on touch screens says "Touch and hold an item for more." (my call)
 

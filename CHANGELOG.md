@@ -13,6 +13,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Fixed (narrow screens): Ports and Scheduled show cards until their list is wide enough for the table (a tablet, or 1024 px with the sidebar), so names no longer collapse to a letter a line; a long program name ends in "…" in its cell instead of running over User and End; the tree's indent stops after four levels.
 - Changed (touch screens): process and program names are at least 44 px wide, and Files says "Touch and hold an item for more."
 - Fixed (phones): toasts sit above the bottom tab bar, and the bar fades at an edge with more sections beyond it.
+- Fixed: a toast shown while the idle countdown is up stacks above it instead of covering **Keep running**.
 
 ## 0.7.1 (2026-12-22)
 

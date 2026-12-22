@@ -18,6 +18,7 @@ export function startIdleWatch(getRemaining, onKeepRunning) {
   let lastSpoken = null;
   let session = false;   // what the shown toast is about
   let before = null;      // where the keyboard focus was before the toast took it
+  let sizeWatch = null;   // keeps --sa-idle-h up to date while the toast shows
 
   // Someone typing in a field keeps the focus (a key press there shouldn't land on the button).
   const typing = (el) => Boolean(el && el.matches("input, textarea, select, [contenteditable], .xterm-helper-textarea"));
@@ -43,6 +44,14 @@ export function startIdleWatch(getRemaining, onKeepRunning) {
       live,
     ]);
     document.body.append(toast);
+    // Its height, for the CSS that lifts other toasts above it (--sa-idle-h on the root).
+    const root = document.documentElement;
+    const measure = () => { if (toast) root.style.setProperty("--sa-idle-h", `${toast.offsetHeight}px`); };
+    measure();
+    if (typeof ResizeObserver === "function") {
+      sizeWatch = new ResizeObserver(measure);
+      sizeWatch.observe(toast);
+    }
     lastSpoken = null;
     before = null;
     if (!typing(document.activeElement)) {
@@ -57,6 +66,9 @@ export function startIdleWatch(getRemaining, onKeepRunning) {
     const hadFocus = toast.contains(document.activeElement) || document.activeElement === document.body;
     toast.remove();
     toast = timeEl = live = button = null;
+    if (sizeWatch) sizeWatch.disconnect();
+    sizeWatch = null;
+    document.documentElement.style.removeProperty("--sa-idle-h");
     if (hadFocus && before && before !== document.body) {
       // A list redrawn meanwhile has replaced the control: find its successor by its focus key,
       // or else go to the page itself (never the top of the document).

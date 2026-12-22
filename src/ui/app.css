@@ -326,6 +326,12 @@ body { min-height: 100dvh; }
 @media (max-width: 767.98px) {
   .sa-idle-toast { bottom: calc(var(--sa-tabbar-h) + var(--lg-space-s) + env(safe-area-inset-bottom)); right: var(--lg-space-s); left: var(--lg-space-s); width: auto; }
 }
+/* While the countdown shows, other toasts stack above it (idle.js sets --sa-idle-h to its height),
+   so neither covers the other or Keep running. */
+:root:has(.sa-idle-toast) .lg-toaster { bottom: calc(max(var(--lg-space-l), env(safe-area-inset-bottom)) + var(--sa-idle-h, 160px) + var(--lg-space-s)); }
+@media (max-width: 767.98px) {
+  :root:has(.sa-idle-toast) .lg-toaster { bottom: calc(var(--sa-tabbar-h) + var(--lg-space-s) + env(safe-area-inset-bottom) + var(--sa-idle-h, 160px) + var(--lg-space-s)); }
+}
 
 /* ---- users ------------------------------------------------------------------------------------- */
 @media (min-width: 481px) { .sa-users-page .sa-page-head { align-items: center; } }
