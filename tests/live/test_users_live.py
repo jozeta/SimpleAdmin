@@ -9,6 +9,12 @@ exists yet; its cleanup deletes only the exact user and group this run created. 
 "end sessions" runs ``pkill -KILL -u`` / ``loginctl terminate-user`` on the test user only.
 """
 
+import sys
+import unittest
+
+if sys.platform == "win32":
+    raise unittest.SkipTest("the macOS/Linux server needs pwd and grp, which Windows lacks")
+
 import datetime
 import grp
 import os

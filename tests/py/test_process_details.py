@@ -1,6 +1,12 @@
 """Ports and connections, and one process's details (src/py/54-processes.py): the Linux /proc
 parsing against fixture text and a fake /proc tree, the macOS lsof parsing against fixture text,
 and both against this machine's real processes."""
+import sys
+import unittest
+
+if sys.platform == "win32":
+    raise unittest.SkipTest("the macOS/Linux server needs pwd and grp, which Windows lacks")
+
 import os
 import pwd
 import socket

@@ -1,5 +1,11 @@
 """The permissions editor's backend (src/py/52-files.py, FileArea.chmod and chown): through
 folder descriptors, never changing or following a link, special bits kept."""
+import sys
+import unittest
+
+if sys.platform == "win32":
+    raise unittest.SkipTest("the macOS/Linux server needs pwd and grp, which Windows lacks")
+
 import grp
 import os
 import pwd

@@ -1,4 +1,10 @@
 """The Processes section's backend (src/py/54-processes.py): listing, ending and starting."""
+import sys
+import unittest
+
+if sys.platform == "win32":
+    raise unittest.SkipTest("the macOS/Linux server needs pwd and grp, which Windows lacks")
+
 import os
 import pwd
 import subprocess
