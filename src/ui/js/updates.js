@@ -5,9 +5,9 @@
 // closes; its output is followed here. Every value from the server is rendered with
 // textContent.
 //   mountUpdates(page, {os}) -> {destroy()}   os: from /api/system; on Windows the page also shows
-//   what Windows Update has done (GET /api/updates/history)
+//   what Windows Update has done (GET /api/updates/history) and the installed apps (…/apps)
 import { ApiError, updatesApi } from "./api.js";
-import { h, icon, state } from "./dom.js";
+import { h, icon, state, bytes } from "./dom.js";
 import { createGuards } from "./rights.js";
 
 const POLL_MS = 3000;
@@ -65,7 +65,7 @@ export function mountUpdates(page, { os } = {}) {
     h("header", { class: "sa-page-head" }, [h("h1", { class: "sa-page-title", text: "Updates" }), again]),
     summary,
     host,
-    ...(windows ? [historyCard()] : []),
+    ...(windows ? [historyCard(), appsCard()] : []),
   );
 
   async function check() {
@@ -392,6 +392,55 @@ export function mountUpdates(page, { os } = {}) {
     box.addEventListener("toggle", () => {
       if (!box.open || read) return;
       read = true;
+      fill();
+    });
+    return box;
+  }
+
+  // The installed apps: read when it is opened, filtered as you type.
+  function appsCard() {
+    const list = h("div", { class: "sa-upd-history" });
+    const search = h("input", { class: "lg-input", attrs: { type: "search", "aria-label": "Search installed apps", placeholder: "Search by name or publisher", autocomplete: "off", spellcheck: "false" } });
+    const count = h("p", { class: "lg-muted lg-small", attrs: { "aria-live": "polite" } });
+    const body = h("div", { class: "sa-upd-apps", attrs: { hidden: true } }, [search, count]);
+    const box = h("details", { class: "lg-card sa-upd-card" }, [h("summary", { class: "sa-upd-title", text: "Installed apps" }), body, list]);
+    let apps = null;
+    function show() {
+      const wanted = search.value.trim().toLowerCase();
+      const found = apps.filter((a) => `${a.name} ${a.publisher || ""}`.toLowerCase().includes(wanted));
+      count.textContent = `${wanted ? `${found.length} of ${apps.length}` : apps.length} ${apps.length === 1 ? "app" : "apps"}. Apps from Microsoft Store aren't listed.`;
+      if (!found.length) {
+        list.replaceChildren(state({ kind: "empty", iconName: "search", title: wanted ? "No app matches" : "No apps" }));
+        return;
+      }
+      list.replaceChildren(h("ul", { class: "sa-upd-list" }, found.map((a) => h("li", { class: "sa-upd-row" }, [
+        h("span", { class: "sa-upd-name", text: String(a.name) }),
+        h("span", { class: "sa-upd-version lg-muted", text: [a.version, a.publisher].filter(Boolean).join(" · ") }),
+        h("span", { class: "sa-upd-badges lg-muted lg-small", text: [
+          a.scope === "user" ? "Only this account" : "", Number.isFinite(a.size) ? bytes(a.size) : "", a.installed || "",
+        ].filter(Boolean).join(" · ") }),
+      ]))));
+    }
+    async function fill() {
+      list.replaceChildren(state({ kind: "loading", title: "Reading the apps…" }));
+      try {
+        ({ apps } = await updatesApi.apps());
+      } catch (err) {
+        if (destroyed) return;
+        const retry = h("button", { class: "lg-btn", text: "Try again", attrs: { type: "button" } });
+        retry.addEventListener("click", () => fill());
+        list.replaceChildren(state({ kind: "error", title: "The apps couldn't be read", text: describe(err), actions: [retry] }));
+        return;
+      }
+      if (destroyed) return;
+      body.hidden = false;
+      show();
+    }
+    search.addEventListener("input", show);
+    let asked = false;
+    box.addEventListener("toggle", () => {
+      if (!box.open || asked) return;
+      asked = true;
       fill();
     });
     return box;

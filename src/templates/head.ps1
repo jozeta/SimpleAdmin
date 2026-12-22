@@ -34,6 +34,9 @@ $BIND = '0.0.0.0'
 $ALLOWED_NETWORKS = @('private')
 # Serve HTTPS with a self-signed certificate. Set to $false only on a network you fully trust.
 $HTTPS = $true
+# Extra host names or IP addresses SimpleAdmin answers to and puts in its certificate, e.g.
+# @('server.home.arpa', 'studio.tail1234.ts.net'). List only names you control. No wildcards.
+$EXTRA_HOSTS = @()
 
 # ---- Sections in the menu ----
 # Set a section to $false to remove it from the menu and switch off everything behind it.

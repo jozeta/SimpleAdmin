@@ -220,6 +220,7 @@ export const updatesApi = {
   status: (auto = false) => request("GET", auto ? "/api/updates?auto=1" : "/api/updates"),
   check: () => request("POST", "/api/updates/check", {}),
   history: () => request("GET", "/api/updates/history"),  // Windows only
+  apps: () => request("GET", "/api/updates/apps"),  // Windows only
   // ids empty: all of that source's updates
   install: (source, ids) => request("POST", "/api/updates/install", { source, ids }),
   // the page following an install: not activity either

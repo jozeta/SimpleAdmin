@@ -1197,6 +1197,11 @@ own:
 "uninstall", result: "installed" | "installed_with_errors" | "failed" | "stopped" | "installing",
 code}]}`: what Windows Update did, the newest 100, `code` an error number as text or `null`.
 
+`GET /api/updates/apps` (Windows only) → `{apps: [{name, version, publisher, installed, size,
+scope}]}`: the installed apps by name, read from the registry's uninstall keys (without Store
+apps). `installed` is `YYYY-MM-DD`, `size` bytes; what an app doesn't say is `null`. `scope` is
+`computer`, or `user` for an app only the account SimpleAdmin runs as has.
+
 ## Login back-off
 
 The server calls the limiter before it compares the password, so parallel requests cannot beat it.

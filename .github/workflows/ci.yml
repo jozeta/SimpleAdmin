@@ -42,7 +42,6 @@ jobs:
 
   contract:
     # The API contract suite against the built macOS/Linux server (dist/simpleadmin.py).
-    # The Windows server joins with SA_SERVER=ps once it is on main.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -61,6 +60,51 @@ jobs:
         env:
           SA_SERVER: py
         run: python3 -m unittest -v tests.contract.test_api  # -v: a hang shows which test
+
+  windows:
+    # The Windows server in the PowerShell every Windows has (5.1, whose compiler knows C# 5) and in
+    # PowerShell 7: unit tests, PSScriptAnalyzer and the API contract suite. These machines run as
+    # administrator, so the tests that need an ordinary user skip themselves.
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - powershell: powershell
+            pwsh: ""
+          - powershell: pwsh
+            pwsh: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Check dist is up to date
+        run: python build.py --check
+      # From cmd: Windows PowerShell started from PowerShell 7 would inherit its module folders.
+      - name: Install Pester and PSScriptAnalyzer
+        shell: cmd
+        run: >-
+          ${{ matrix.powershell }} -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop';
+          if ($PSVersionTable.PSVersion.Major -eq 5) { [void](Install-PackageProvider NuGet -Force -Scope CurrentUser) };
+          Install-Module Pester -RequiredVersion 5.9.2 -Force -SkipPublisherCheck -Scope CurrentUser;
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Force -Scope CurrentUser"
+      - name: PSScriptAnalyzer
+        shell: cmd
+        run: >-
+          ${{ matrix.powershell }} -NoProfile -ExecutionPolicy Bypass -Command
+          "$found = @(Invoke-ScriptAnalyzer -Recurse -Path src/ps -Settings PSScriptAnalyzerSettings.psd1); $found; exit $found.Count"
+      - name: Unit tests
+        shell: cmd
+        run: >-
+          ${{ matrix.powershell }} -NoProfile -ExecutionPolicy Bypass -Command
+          "Import-Module Pester -RequiredVersion 5.9.2; Invoke-Pester tests/ps -CI -Output Detailed"
+      - name: Contract suite
+        env:
+          SA_SERVER: ps
+          SA_PWSH: ${{ matrix.pwsh }}
+        run: python -m unittest -v tests.contract.test_api
 
   ui:
     # ESLint (with no-unsanitized) and the Playwright browser tests.

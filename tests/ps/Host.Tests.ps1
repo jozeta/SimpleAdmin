@@ -272,3 +272,33 @@ Describe 'Firewall' {
         Add-SaFirewallRule -Port 48443 | Should -BeFalse
     }
 }
+
+Describe 'EXTRA_HOSTS' {
+    BeforeAll {
+        function Get-Hosts($Value) {
+            $config = @{ PASSWORD = 'x'; PORT = 8443; BIND = '0.0.0.0'; HTTPS = $true; FILE_ROOT = '~'; IDLE_TIMEOUT_MINUTES = 1; ALLOWED_NETWORKS = @('private'); SHELL = ''; FEATURES = @{}; STATE_DIR = '' }
+            if ($PSBoundParameters.ContainsKey('Value')) { $config['EXTRA_HOSTS'] = $Value }
+            , (Get-SaSettings -Config $config).ExtraHosts
+        }
+    }
+    It 'is none when the line is missing' { (Get-Hosts).Count | Should -Be 0; (Get-Hosts @()).Count | Should -Be 0 }
+    It 'takes names and addresses, each once' {
+        (Get-Hosts @('Server.Home.ARPA.', 'studio.tail1234.ts.net', 'nas', 'NAS', 'nas.', '10.8.0.1', 'FD00::0:5')) -join ' ' | Should -BeExactly 'server.home.arpa studio.tail1234.ts.net nas 10.8.0.1 fd00::5'
+    }
+    It 'refuses anything else' {
+        foreach ($bad in "nas`n", "10.0.0.1`n", ' nas', '*.example.com', 'host:8443', 'https://host', 'a,b', 'bad name', '-x.com', 'x-.com', '', 'a..b', 'fe80::1%en0', '[fd00::5]', (('a' * 64) + '.com'),
+            (('a.' * 127) + 'com'), 'host/path', "$([char]0xE9).com", 5, $null) {
+            { Get-Hosts @(, $bad) } | Should -Throw '*EXTRA_HOSTS*' -Because "'$bad'"
+        }
+        { Get-Hosts 'nas' } | Should -Throw '*EXTRA_HOSTS*'
+    }
+    It 'reaches the certificate''s names and the names it answers to' {
+        $names = [SimpleAdmin.Addresses]::ServerNames('host', [string[]]@('server.home.arpa', '10.8.0.1', 'fd00::5'))
+        $addresses = [SimpleAdmin.Addresses]::ServerAddresses('0.0.0.0', [string[]]@(), [string[]]@('server.home.arpa', '10.8.0.1', 'fd00::5'))
+        $names[-1] | Should -Be 'server.home.arpa'
+        $names | Should -Not -Contain '10.8.0.1'
+        ($addresses | Select-Object -Last 2) -join ' ' | Should -Be '10.8.0.1 fd00::5'
+        $allowed = [SimpleAdmin.HostRules]::AllowedHosts($names, $addresses)
+        foreach ($h in 'server.home.arpa', '[fd00::5]') { $allowed.Contains($h) | Should -BeTrue -Because $h }
+    }
+}

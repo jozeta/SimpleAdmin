@@ -32,6 +32,16 @@ from tests.contract import harness
 
 KIND = os.environ.get("SA_SERVER", "py")
 ROOT = harness.ROOT
+def _elevated():
+    """Whether these tests run with full rights: then a request the server should refuse could
+    really restart this computer or make an account."""
+    if hasattr(os, "geteuid"):
+        return os.geteuid() == 0
+    import ctypes
+    return bool(ctypes.windll.shell32.IsUserAnAdmin())
+
+
+ELEVATED = _elevated()
 WHOLE_DISK = os.environ.get("SystemDrive", "C:") + "\\" if KIND == "ps" else "/"
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
        "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; "
@@ -753,7 +763,7 @@ class FilesTests(ContractCase):
             resp = client.post("/api/files/chmod", body)
             self.assertEqual((resp.status, resp.json()["error"]), (status, code), body)
 
-    @unittest.skipIf(KIND == "ps" or os.geteuid() == 0, "needs a system with modes, not as root")
+    @unittest.skipIf(KIND == "ps" or ELEVATED, "needs a system with modes, not as root")
     def test_chown_needs_root(self):
         client = self.client()
         resp = client.post("/api/files/chown", {"path": "docs/a.txt", "owner": "root",
@@ -931,8 +941,7 @@ class SecurityTests(ContractCase):
         self.assertEqual(client.post("/api/security", {}).status, 405)
 
 
-@unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0,
-                 "never run account tests as root")
+@unittest.skipIf(ELEVATED, "never run account tests as root")
 class UsersTests(ContractCase):
     """Run unprivileged: they never create or change a real account."""
 
@@ -949,7 +958,7 @@ class UsersTests(ContractCase):
         resp = client.get("/api/users")
         self.assertEqual(resp.status, 200)
         body = resp.json()
-        self.assertIs(body["elevated"], False)
+        self.assertIs(body["elevated"], ELEVATED)
         self.assertIsInstance(body["filevault"], bool)
         self.assertIsInstance(body["users"], list)
         self.assertIsInstance(body["groups"], list)
@@ -1033,6 +1042,14 @@ class HostTests(ContractCase):
         self.assertEqual(resp.status, 403)
         self.assertEqual(resp.json()["error"], "bad_host")
         self.assertFalse(client.cookies)
+
+    def test_extra_hosts_are_answered(self):
+        running = self.start(EXTRA_HOSTS=["Nas.Home.ARPA"])
+        client = running.client()
+        for name, status in (("nas.home.arpa", 200), ("other.home.arpa", 403)):
+            host = f"{name}:{running.port}"
+            resp = client.get("/", headers={"Host": host}, origin=f"{running.scheme}://{host}")
+            self.assertEqual((name, resp.status), (name, status))
 
     def test_unlisted_ip_literal_host_ok(self):
         running = self.start()
@@ -1586,6 +1603,15 @@ class UpdatesTests(ContractCase):
             self.assertEqual(set(e), {"time", "name", "action", "result", "code"})
         self.assertEqual(client.post("/api/updates/history", {}).status, 405)
 
+    @unittest.skipUnless(KIND == "ps", "Windows' own list of apps")
+    def test_apps(self):
+        _, client = self.logged_in()
+        apps = client.get("/api/updates/apps").json()["apps"]
+        for app in apps:
+            self.assertEqual(set(app), {"name", "version", "publisher", "installed", "size",
+                                        "scope"})
+        self.assertEqual(client.post("/api/updates/apps", {}).status, 405)
+
     def test_the_pages_polling_is_not_activity(self):  # SLOW (about 4 s)
         for path in ("/api/updates?auto=1", "/api/updates/job?auto=1&since=0",
                      "/api/security?auto=1"):
@@ -1607,8 +1633,7 @@ class UpdatesTests(ContractCase):
         self.assertEqual(client.get("/api/updates/check").status, 405)
 
 
-@unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0,
-                 "running as root: a power test could restart this computer")
+@unittest.skipIf(ELEVATED, "running as root: a power test could restart this computer")
 class PowerTests(ContractCase):
     def test_status(self):
         _, client = self.logged_in()
@@ -1618,7 +1643,7 @@ class PowerTests(ContractCase):
         self.assertEqual(set(body), {"elevated", "actions", "how", "busy"})
         self.assertEqual(body["actions"], ["restart", "shutdown"])
         self.assertEqual(set(body["how"]), {"restart", "shutdown"})
-        self.assertIs(body["elevated"], False)
+        self.assertIs(body["elevated"], ELEVATED)
         self.assertIsNone(body["busy"])
 
     def test_refusals(self):

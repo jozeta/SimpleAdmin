@@ -242,8 +242,10 @@ namespace SimpleAdmin
         }
 
         // Names for the certificate and the Host allow-list: localhost, the hostname and
-        // <hostname>.local.
-        public static string[] ServerNames(string hostname)
+        // <hostname>.local, then the names in EXTRA_HOSTS (its addresses are in ServerAddresses).
+        public static string[] ServerNames(string hostname) { return ServerNames(hostname, new string[0]); }
+
+        public static string[] ServerNames(string hostname, string[] extra)
         {
             List<string> names = new List<string>();
             names.Add("localhost");
@@ -252,16 +254,22 @@ namespace SimpleAdmin
                 names.Add(hostname);
                 if (!hostname.EndsWith(".local", StringComparison.OrdinalIgnoreCase)) names.Add(hostname.Split('.')[0] + ".local");
             }
+            foreach (string host in extra) if (!IsAddress(host)) names.Add(host);
             return names.ToArray();
         }
 
-        public static string[] ServerAddresses(string bind, string[] ips)
+        static bool IsAddress(string host) { IPAddress a; return Net.TryParseAddress(host, out a); }
+
+        public static string[] ServerAddresses(string bind, string[] ips) { return ServerAddresses(bind, ips, new string[0]); }
+
+        public static string[] ServerAddresses(string bind, string[] ips, string[] extra)
         {
             List<string> addresses = new List<string>();
             addresses.Add("127.0.0.1");
             addresses.Add("::1");
             addresses.AddRange(ips);
             if (bind != "0.0.0.0" && bind != "::") addresses.Add(bind);
+            foreach (string host in extra) if (IsAddress(host)) addresses.Add(host);
             return addresses.ToArray();
         }
 

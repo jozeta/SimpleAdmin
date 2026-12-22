@@ -47,8 +47,8 @@ function Invoke-SaMain {
     }
     $hostname = [Net.Dns]::GetHostName()
     $ips = [SimpleAdmin.Addresses]::LocalIps($hostname)
-    $names = [SimpleAdmin.Addresses]::ServerNames($hostname)
-    $addresses = [SimpleAdmin.Addresses]::ServerAddresses($settings.Bind, $ips)
+    $names = [SimpleAdmin.Addresses]::ServerNames($hostname, $settings.ExtraHosts)
+    $addresses = [SimpleAdmin.Addresses]::ServerAddresses($settings.Bind, $ips, $settings.ExtraHosts)
     $cert = $null
     if ($settings.Https) {
         try {
@@ -108,6 +108,9 @@ function Invoke-SaMain {
         }
         foreach ($ip in [SimpleAdmin.Addresses]::ListenAddresses($settings.Bind, $ips)) {
             Write-SaLine ('Listening on ' + $server.Scheme + '://' + [SimpleAdmin.Addresses]::UrlHost($ip) + ':' + $settings.Port)
+        }
+        foreach ($extra in $settings.ExtraHosts) {
+            Write-SaLine ('Also answers at ' + $server.Scheme + '://' + [SimpleAdmin.Addresses]::UrlHost($extra) + ':' + $settings.Port)
         }
         if ($null -ne $cert) {
             Write-SaLine ('Certificate fingerprint (SHA-256): ' + [SimpleAdmin.Addresses]::Fingerprint($cert.RawData))

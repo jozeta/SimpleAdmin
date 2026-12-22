@@ -597,6 +597,7 @@ namespace SimpleAdmin
                 case "/api/updates": SendJson(c, r, 200, updates.State(), null); return;
                 case "/api/updates/check": SendJson(c, r, 202, updates.Check(), null); return;
                 case "/api/updates/history": SendJson(c, r, 200, windowsUpdates.History(), null); return;
+                case "/api/updates/apps": SendJson(c, r, 200, RunAction("apps", "{}"), null); return;
                 case "/api/updates/job":
                     string since = Asked(Query(r), "since");
                     if (since.Length == 0) since = "0";

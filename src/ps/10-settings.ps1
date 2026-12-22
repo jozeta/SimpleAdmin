@@ -1,7 +1,7 @@
 # Settings: validates the config block values (same rules and messages as the Python server).
 $SaFeatureNames = @('dashboard', 'files', 'editor', 'processes', 'terminal', 'services', 'logs', 'updates', 'power', 'users', 'security')
 $SaSettingNames = @('PASSWORD', 'ALLOW_EMPTY_PASSWORD', 'PORT', 'BIND', 'HTTPS', 'FILE_ROOT', 'IDLE_TIMEOUT_MINUTES', 'ALLOWED_NETWORKS', 'SHELL', 'FEATURES', 'STATE_DIR',
-    'SESSION_TIMEOUT_MINUTES', 'DASHBOARD_REFRESH_SECONDS', 'PROCESSES_REFRESH_SECONDS', 'MAX_TERMINALS', 'LOG_FILE', 'READ_ONLY')
+    'SESSION_TIMEOUT_MINUTES', 'DASHBOARD_REFRESH_SECONDS', 'PROCESSES_REFRESH_SECONDS', 'MAX_TERMINALS', 'LOG_FILE', 'READ_ONLY', 'EXTRA_HOSTS')
 
 function Test-SaWholeNumber($Value) {
     return $Value -is [int] -or $Value -is [long] -or $Value -is [int16] -or $Value -is [byte]
@@ -13,6 +13,18 @@ function Test-SaNumber($Value) {
 
 # Takes the config values (name -> value) and returns the checked settings, or throws with the
 # message to print after "Error: ".
+# One EXTRA_HOSTS entry as a lower-case name or an address; an error if it is neither.
+function ConvertTo-SaExtraHost($Item) {
+    if ($Item -isnot [string]) { throw "EXTRA_HOSTS entries must be text, got $Item" }
+    $address = $null
+    if ($Item -match '\A(\d{1,3}(\.\d{1,3}){3}|[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*)\z' -and [Net.IPAddress]::TryParse($Item, [ref]$address)) { return $address.ToString() }
+    $name = $Item.ToLowerInvariant()
+    if ($name.EndsWith('.')) { $name = $name.Substring(0, $name.Length - 1) }
+    $label = '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+    if ($name.Length -le 253 -and $name -cmatch "\A$label(\.$label)*\z") { return $name }
+    throw "EXTRA_HOSTS has an invalid entry '$Item': use a host name such as server.home.arpa or an IP address, without wildcards, ports or https://"
+}
+
 function Get-SaSettings {
     param([Parameter(Mandatory = $true)][hashtable]$Config)
     $need = {
@@ -47,6 +59,15 @@ function Get-SaSettings {
     }
     try { $networks = [SimpleAdmin.Net]::ParseNetworks([string[]]@($networksIn)) }
     catch { throw $_.Exception.InnerException.Message }
+    $extraHosts = New-Object Collections.Generic.List[string]
+    $extraIn = $Config['EXTRA_HOSTS']  # older settings blocks don't have the line
+    if ($null -ne $extraIn) {
+        if ($extraIn -isnot [Collections.IList]) { throw "EXTRA_HOSTS must be a list of host names or IP addresses, such as @('server.home.arpa')" }
+        foreach ($item in $extraIn) {
+            $extra = ConvertTo-SaExtraHost $item
+            if (-not $extraHosts.Contains($extra)) { $extraHosts.Add($extra) }
+        }
+    }
     $shell = & $need 'SHELL' $text 'text'
     $featuresIn = & $need 'FEATURES' { param($v) $v -is [Collections.IDictionary] } 'a hashtable, such as @{ dashboard = $true }'
     $stateDir = & $need 'STATE_DIR' $text 'text'
@@ -94,6 +115,7 @@ function Get-SaSettings {
         FileRoot                = [Environment]::ExpandEnvironmentVariables($fileRoot)
         IdleTimeoutSeconds      = [double]$idle * 60
         Networks                = $networks
+        ExtraHosts              = $extraHosts.ToArray()
         Shell                   = $shell
         Features                = $features
         StateDir                = [Environment]::ExpandEnvironmentVariables($stateDir)

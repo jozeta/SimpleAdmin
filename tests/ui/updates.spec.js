@@ -323,3 +323,31 @@ test("on Windows the history opens on demand, in 24-hour time", async ({ page, s
   await expect(rows.first()).toContainText(/2023-11-1\d \d{2}:\d{2}/);
   await expect(rows.last()).toContainText("Failed (0x80240017)");
 });
+
+test("on Windows the installed apps open on demand and can be searched", async ({ page, server }) => {
+  await page.route("**/api/system", async (route) => {
+    const res = await fetchReal(route);
+    await route.fulfill({ response: res, json: { ...(await res.json()), os: "Windows" } });
+  });
+  let asked = 0;
+  await page.route("**/api/updates/apps", (route) => {
+    asked += 1;
+    return route.fulfill({ json: { apps: [
+      { name: "<i>Editor</i>", version: "1.2", publisher: "Someone", installed: "2026-12-21", size: 2097152, scope: "computer" },
+      { name: "Player", version: null, publisher: null, installed: null, size: null, scope: "user" },
+    ] } });
+  });
+  await fake(page, { first: CHECKED });
+  await openUpdates(page, server);
+  expect(asked).toBe(0);
+  await page.getByText("Installed apps", { exact: true }).click();
+  const rows = page.locator(".sa-upd-history .sa-upd-row");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText("<i>Editor</i>");
+  await expect(rows.first()).toContainText("2026-12-21");
+  await expect(rows.last()).toContainText("Only this account");
+  await page.getByRole("searchbox", { name: "Search installed apps" }).fill("some");
+  await expect(rows).toHaveCount(1);
+  await page.getByRole("searchbox", { name: "Search installed apps" }).fill("zzz");
+  await expect(page.getByText("No app matches")).toBeVisible();
+});

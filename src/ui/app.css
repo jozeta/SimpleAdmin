@@ -208,6 +208,8 @@ body { min-height: 100dvh; }
 .sa-upd-title { margin: 0; font-size: var(--lg-text-l, 1.25rem); }
 .sa-upd-card p { margin: 0; }
 .sa-upd-card > summary { cursor: pointer; min-height: 44px; align-content: center; }
+.sa-upd-apps { display: grid; gap: var(--lg-space-xs); }
+.sa-upd-apps[hidden] { display: none; }
 .sa-upd-history { max-height: 60vh; overflow: auto; }
 .sa-upd-list { list-style: none; margin: 0; padding: 0; display: grid; }
 .sa-upd-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--lg-space-s); padding: var(--lg-space-xs) 0; border-top: 1px solid var(--lg-border, rgba(127,127,127,.2)); min-width: 0; }

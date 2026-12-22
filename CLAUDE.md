@@ -56,13 +56,14 @@ $env:SA_SERVER='ps'; python -m unittest tests.contract.test_api          # contr
 ```
 
 - Run Pester under both `powershell` (5.1, C# 5 compiler) and `pwsh`.
-- Planned: CI on Ubuntu, macOS and Windows.
 
 - CI (`.github/workflows/ci.yml`): lint, `build.py --check` and unit tests on Ubuntu and macOS with
   Python 3.9 and 3.13; the contract suite (`SA_SERVER=py`) on Ubuntu and macOS; ESLint and Playwright
   on Ubuntu. `security.yml`: Semgrep, gitleaks, npm audit, dependency review.
-- Planned with the Windows server's merge: Pester 5, PSScriptAnalyzer and the contract suite against
-  `dist/simpleadmin.ps1` (`SA_SERVER=ps`, Windows PowerShell 5.1 and PowerShell 7) as Windows CI jobs.
+  Windows: Pester 5, PSScriptAnalyzer and the contract suite against `dist/simpleadmin.ps1`, in
+  Windows PowerShell 5.1 and PowerShell 7.
+- GitHub's Windows machines run as administrator: a test that relies on being refused (power, users)
+  must skip when `ELEVATED` (`tests/contract/test_api.py`), or it does the thing for real.
 - `python3 build.py --check` fails if `dist/` is out of date.
 
 ## Layout
@@ -90,8 +91,13 @@ src/py/NN-*.py     macOS/Linux backend, in numbered parts joined in order by bui
                    launchd jobs with a schedule, cron in plain words for the simple cases;
                    59-logs: journald, the macOS unified log, syslog files and SimpleAdmin's own
                    record, searched newest first with a 20 s cap, and counted for the overview)
-src/ps/NN-*.ps1    Windows backend: system actions in PowerShell
-src/cs/NN-*.cs     Windows network core (TLS, HTTP, WebSockets, ConPTY), compiled at start via Add-Type
+src/ps/NN-*.ps1    Windows backend: settings, start-up and what is best read in PowerShell
+                   (40-stats, 50-services, 55-updates (runs in a hidden Windows PowerShell of its
+                   own), 57-apps, 60-security, 65-hardware); each file lists the functions its
+                   pooled runspaces need
+src/cs/NN-*.cs     Windows core, compiled at start via Add-Type: 10-27 network, TLS, sessions and log;
+                   28 processes; 29 power; 30 HTTP and routes; 31 terminal (ConPTY); 33-35 files;
+                   36-38 logs; 39 updates; 41 security; 42 hardware and temperatures; 43-44 users
 vendor/            lada-glass/2.6.0/, xterm-6.0.0/ (patched for the CSP: see its PATCHES.md)
                    (self-hosted, never a CDN)
 build.py           stdlib-only build that writes dist/ (with dist/SHA256SUMS)
@@ -112,11 +118,10 @@ tests/
 - **Config block** at the top of each dist file: `PASSWORD` (plain text, no strength rules, on the
   user's decision; empty refuses to start), `ALLOW_EMPTY_PASSWORD` False (True = start with an
   empty password, with the warning; optional, decided 2026-12-22), `PORT` 8443, `BIND`, `HTTPS` true, `FILE_ROOT` `/` (Windows `%SystemDrive%\`), `IDLE_TIMEOUT_MINUTES` 30,
-  `ALLOWED_NETWORKS` private, `SHELL`, `FEATURES`, `EXTRA_HOSTS` empty (macOS/Linux so far),
+  `ALLOWED_NETWORKS` private, `SHELL`, `FEATURES`, `EXTRA_HOSTS` empty,
   `STATE_DIR`, `SESSION_TIMEOUT_MINUTES` 30, `READ_ONLY` False,
   `DASHBOARD_REFRESH_SECONDS` 2, `PROCESSES_REFRESH_SECONDS` 3, `MAX_TERMINALS` 8, `LOG_FILE` empty
-  (the last six are optional: older config files without them get the defaults; the Windows
-  server reads them once merged). `READ_ONLY` is enforced by an allow-list of POST routes in
+  (the last six are optional: older config files without them get the defaults). `READ_ONLY` is enforced by an allow-list of POST routes in
   `_route` (`READ_ONLY_POSTS`): a new POST route is refused in read-only mode unless added there.
   The block is grouped under `# ---- Signing in ----` style headings. Keep it in sync with the
   README's Configuration table.

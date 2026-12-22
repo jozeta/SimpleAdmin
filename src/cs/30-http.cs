@@ -845,7 +845,7 @@ namespace SimpleAdmin
                 case "/api/login": case "/api/logout": case "/api/keepalive": case "/api/stop":
                 case "/api/sessions/end": case "/api/processes/end": case "/api/processes/start":
                 case "/api/services/action": case "/api/updates/check": case "/api/updates/install": allowed = "POST"; break;
-                case "/api/updates": case "/api/updates/job": case "/api/updates/history": allowed = "GET"; break;
+                case "/api/updates": case "/api/updates/job": case "/api/updates/history": case "/api/updates/apps": allowed = "GET"; break;
                 case "/api/users": allowed = "GET POST"; break;
                 default: allowed = AccountChange.Route(path) != null ? "POST" : null; break;
             }
@@ -911,7 +911,7 @@ namespace SimpleAdmin
                 case "/api/security": ApiSecurity(c, r); break;
                 case "/api/hardware": ApiHardware(c, r); break;
                 case "/api/updates": case "/api/updates/check": case "/api/updates/install": case "/api/updates/job":
-                case "/api/updates/history": ApiUpdates(c, r); break;
+                case "/api/updates/history": case "/api/updates/apps": ApiUpdates(c, r); break;
                 case "/api/logs": case "/api/logs/summary": case "/api/logs/files": ApiLogs(c, r, token); break;
                 case "/api/terminal/commands": ApiCommands(c, r); break;
                 case "/api/files": case "/api/files/download": case "/api/files/info": case "/api/files/search": case "/api/files/upload":

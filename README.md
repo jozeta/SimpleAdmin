@@ -8,8 +8,8 @@ local network, and stop it when you're done. It needs no installation, packages 
 - **Windows:** `simpleadmin.ps1` (the built-in Windows PowerShell 5.1), not released yet
 
 **Version:** 0.8.0 · **Status:** the first release for **macOS and Linux**; every section works
-there. The Windows server is not released yet: on this test branch `simpleadmin.ps1` runs sign-in,
-the dashboard, Files with the editor, Processes, the Terminal, Services and Power; its other sections follow. Version 1.0 follows with it. The [roadmap](#roadmap) shows what
+there. The Windows server is not released yet: on this test branch `simpleadmin.ps1` has every
+section too. Version 1.0 follows with it. The [roadmap](#roadmap) shows what
 exists so far.
 
 ## What's new
@@ -51,13 +51,13 @@ Linux today and on Windows with the same page once the Windows server is release
 
 ## Features
 
-Everything below works on macOS and Linux. The Windows server will have the same sections
-(PowerShell as the terminal's shell, Windows services and scheduled tasks); it is not released
-yet.
+Everything below works on macOS and Linux. The Windows server has the same sections (PowerShell as
+the terminal's shell, Windows services and scheduled tasks) and a list of the installed apps; it is
+not released yet.
 
 | Area | What you can do |
 |---|---|
-| Dashboard | Live CPU, memory and GPU graphs, the fullest disk, plus uptime, hostname, OS and IP addresses, and two lines saying whether SimpleAdmin is reachable from your local network and from the internet. Hardware (processor, memory, machine, disks with type, mounts and health) and, on Linux, temperatures and fans. GPU usage shows where the system reports it without administrator rights (macOS, AMD and NVIDIA on Linux) |
+| Dashboard | Live CPU, memory and GPU graphs, the fullest disk, plus uptime, hostname, OS and IP addresses, and two lines saying whether SimpleAdmin is reachable from your local network and from the internet. Hardware (processor, memory, machine, disks with type, mounts and health) and, on Linux and Windows, temperatures and fans. GPU usage shows where the system reports it without administrator rights (macOS, AMD and NVIDIA on Linux) |
 | Files | Browse, upload (drag and drop), download, new file and folder, rename, cut, copy, paste, move, delete and properties from a right-click menu; search by name or contents; select several to copy, move or delete; change permissions, owner and group; inside `FILE_ROOT` |
 | Editor | Open and save text files (UTF-8, up to 1 MB) in the browser, with line numbers, syntax colours, "Line X of N, column C" and a check for changes made elsewhere |
 | Processes | Every process with name, PID, user, CPU and memory, sortable and searchable and refreshed every 3 s, as a list or a tree; the ports in use and the program behind each; a process's details (parent, children, working folder, open files, connections); end or force-end a process after a confirmation; start a command |
@@ -139,7 +139,7 @@ fingerprint. Stop it with Ctrl+C, with the Stop button in the UI, or let the idl
 All settings are at the top of the file, in a clearly marked block grouped into signing in,
 network, sections in the menu, refresh, files and terminal, and advanced. Edit them in any text
 editor and start SimpleAdmin again. A setting with a wrong value stops it at start with a message
-that names the setting. The Windows server doesn't have `EXTRA_HOSTS` yet.
+that names the setting.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -221,7 +221,8 @@ that names the setting. The Windows server doesn't have `EXTRA_HOSTS` yet.
   by itself.
   On Windows the tools are Windows Update (run SimpleAdmin as administrator to install) and
   winget; an app's installer that needs an administrator asks on the computer's own screen unless
-  SimpleAdmin runs as administrator. **Windows Update history** shows what was installed.
+  SimpleAdmin runs as administrator. **Windows Update history** shows what was installed,
+  and **Installed apps** lists the computer's apps (without those from Microsoft Store).
 - **Restart or shut down the computer:** open **Power** (SimpleAdmin must run as root, with
   `sudo`). Each action asks first and names the computer, so the right machine goes down. The page
   shows the command it runs (`systemctl reboot` / `poweroff`, or `shutdown -r` / `-h now`). It
