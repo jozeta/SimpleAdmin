@@ -26,6 +26,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Windows: **Files** and the editor work, on the whole `C:` disk unless `FILE_ROOT` says otherwise: open, edit, upload, download, new, rename, copy, move, delete, search and properties. No change ever goes through a link; a file another program holds says so. Properties shows the owner and attributes; permissions aren't changed on Windows. **Go to file** in Processes works.
 - Files: the server says which entries are hidden (`hidden` in `/api/files`), so Windows' own hidden files are left out too until **Show hidden files** is ticked.
 - Windows: **Logs** works: search, count and follow the Event Log (System, Application, Setup and, as administrator, Security, together or any one log) and SimpleAdmin's own record, with ready-made searches for sign-ins, account changes, service failures, crashes, restarts, disks and updates. Each message starts with the event's number.
+- Windows: **Updates** works: what waits from Windows Update and from winget, installed all or selected (Windows Update as administrator), with the output followed on the page, and what Windows Update has done. Optional updates aren't installed, no licence is accepted for you, and the computer isn't restarted by itself.
 - Windows: `FILE_ROOT = "~"` means the home folder, as the README says.
 - Windows: the **Sessions** dialog works: see who is signed in and sign out one, the others or all.
 - Windows: the `READ_ONLY` setting: everything can be seen, nothing changed.

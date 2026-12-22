@@ -4,7 +4,8 @@
 // selection, behind a confirmation, as one job on the server that keeps going if the page
 // closes; its output is followed here. Every value from the server is rendered with
 // textContent.
-//   mountUpdates(page) -> {destroy()}
+//   mountUpdates(page, {os}) -> {destroy()}   os: from /api/system; on Windows the page also shows
+//   what Windows Update has done (GET /api/updates/history)
 import { ApiError, updatesApi } from "./api.js";
 import { h, icon, state } from "./dom.js";
 import { createGuards } from "./rights.js";
@@ -25,7 +26,19 @@ function describe(err) {
   return err instanceof ApiError ? err.message : "Something went wrong.";
 }
 
-export function mountUpdates(page) {
+// "2026-12-21 14:05", local time, for the history.
+function stamp(t) {
+  const d = new Date(t * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+const RESULTS = {
+  installed: ["Installed", "lg-badge-ok"], installed_with_errors: ["Installed with errors", "lg-badge-warn"], failed: ["Failed", "lg-badge-bad"],
+  stopped: ["Stopped", "lg-badge-warn"], installing: ["Installing", ""],
+};
+
+export function mountUpdates(page, { os } = {}) {
+  const windows = os === "Windows";
   let destroyed = false;
   let timer = null;
   let asked = false;
@@ -52,6 +65,7 @@ export function mountUpdates(page) {
     h("header", { class: "sa-page-head" }, [h("h1", { class: "sa-page-title", text: "Updates" }), again]),
     summary,
     host,
+    ...(windows ? [historyCard()] : []),
   );
 
   async function check() {
@@ -137,7 +151,7 @@ export function mountUpdates(page) {
       : [found, notChecked, when].filter(Boolean).join(" · ");
 
     if (body.checked_at === null && body.checking && !sources.length) {
-      host.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "loading", title: "Checking for updates…", text: "Each package tool is asked in turn; Apple's Software Update can take a minute." })]));
+      host.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "loading", title: "Checking for updates…", text: windows ? "Windows Update can take a few minutes; winget is asked after it." : "Each package tool is asked in turn; Apple's Software Update can take a minute." })]));
       return;
     }
     const parts = [];
@@ -202,6 +216,8 @@ export function mountUpdates(page) {
     if (!s.can_select) text.push(h("p", { class: "sa-modal-text lg-muted", text: "This upgrades every package on the system at once." }));
     const asks = {
       softwareupdate: "An update that asks for a password or a licence (macOS updates on Apple silicon can) fails here: install it in System Settings → General → Software Update.",
+      windowsupdate: "An update with licence terms to accept is left out: install it in Windows Settings. The computer isn't restarted by itself.",
+      winget: "Installers that need an administrator ask on this computer's own screen, unless SimpleAdmin runs as administrator. Apps that are open may be closed. An app with an agreement to accept fails here.",
       zypper: "An update with a licence to accept fails here: SimpleAdmin doesn't accept licences for you. Install it with zypper in Terminal.",
     }[s.id];
     if (asks) text.push(h("p", { class: "sa-modal-text lg-muted", text: asks }));
@@ -338,6 +354,47 @@ export function mountUpdates(page) {
       }
     }
     return h("section", { class: "lg-card sa-upd-card", attrs: { "data-source": String(s.id) } }, body);
+  }
+
+  // What Windows Update has done: read when it is opened.
+  function historyCard() {
+    const list = h("div", { class: "sa-upd-history" });
+    const box = h("details", { class: "lg-card sa-upd-card" }, [h("summary", { class: "sa-upd-title", text: "Windows Update history" }), list]);
+    let read = false;
+    async function fill() {
+      list.replaceChildren(state({ kind: "loading", title: "Reading the history…" }));
+      let entries;
+      try {
+        ({ entries } = await updatesApi.history());
+      } catch (err) {
+        read = false;
+        if (destroyed) return;
+        const retry = h("button", { class: "lg-btn", text: "Try again", attrs: { type: "button" } });
+        retry.addEventListener("click", () => fill());
+        list.replaceChildren(state({ kind: "error", title: "The history couldn't be read", text: describe(err), actions: [retry] }));
+        return;
+      }
+      if (destroyed) return;
+      if (!entries.length) {
+        list.replaceChildren(state({ kind: "empty", iconName: "clock", title: "No history", text: "Windows Update has nothing on record here." }));
+        return;
+      }
+      list.replaceChildren(h("ul", { class: "sa-upd-list" }, entries.map((e) => {
+        const [word, badge] = RESULTS[e.result] || [String(e.result), ""];
+        const said = e.action === "uninstall" && e.result === "installed" ? "Uninstalled" : word;
+        return h("li", { class: "sa-upd-row" }, [
+          h("span", { class: "sa-upd-version lg-muted", text: stamp(e.time) }),
+          h("span", { class: "sa-upd-name", text: String(e.name) }),
+          h("span", { class: "sa-upd-badges" }, [h("span", { class: `lg-badge ${badge}`, text: e.code && e.result !== "installed" ? `${said} (${e.code})` : said })]),
+        ]);
+      })));
+    }
+    box.addEventListener("toggle", () => {
+      if (!box.open || read) return;
+      read = true;
+      fill();
+    });
+    return box;
   }
 
   function updateRow(s, u) {

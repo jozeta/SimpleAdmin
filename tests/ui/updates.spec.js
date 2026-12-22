@@ -1,6 +1,6 @@
 // Browser tests for the Updates section. Every answer is faked with page.route, so no package
 // tool on this computer runs.
-import { test, expect, login } from "./fixtures.js";
+import { test, expect, login, fetchReal } from "./fixtures.js";
 
 const upd = (over) => ({ current: "1.0", available: "1.1", restart: false, security: false, ...over });
 const CHECKED = {
@@ -298,4 +298,28 @@ test("a long install shows only its newest 5000 lines", async ({ page, server })
   await expect(out.getByRole("heading", { name: "Updates from Homebrew installed" })).toBeVisible();
   expect(await out.getByRole("log").evaluate((el) => el.childNodes.length)).toBe(5000);
   await expect(out).toContainText("1000 earlier lines aren't kept");
+});
+
+test("on Windows the history opens on demand, in 24-hour time", async ({ page, server }) => {
+  await page.route("**/api/system", async (route) => {
+    const res = await fetchReal(route);
+    await route.fulfill({ response: res, json: { ...(await res.json()), os: "Windows" } });
+  });
+  let asked = 0;
+  await page.route("**/api/updates/history", (route) => {
+    asked += 1;
+    return route.fulfill({ json: { entries: [
+      { time: 1700000000, name: "<b>KB1</b>", action: "install", result: "installed", code: null },
+      { time: 1699990000, name: "KB2", action: "install", result: "failed", code: "0x80240017" },
+    ] } });
+  });
+  await fake(page, { first: CHECKED });
+  await openUpdates(page, server);
+  expect(asked).toBe(0);
+  await page.getByText("Windows Update history").click();
+  const rows = page.locator(".sa-upd-history .sa-upd-row");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText("<b>KB1</b>");
+  await expect(rows.first()).toContainText(/2023-11-1\d \d{2}:\d{2}/);
+  await expect(rows.last()).toContainText("Failed (0x80240017)");
 });

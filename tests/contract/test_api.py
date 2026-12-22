@@ -1548,7 +1548,6 @@ class TerminalCommandsTests(ContractCase):
             self.assertEqual((resp.status, resp.json()["error"]), (403, "feature_off"))
 
 
-@unittest.skipIf(KIND == "ps", "Windows updates follow the Windows server (CLAUDE.md)")
 class UpdatesTests(ContractCase):
     """Never starts a check: that would run the real package tools."""
 
@@ -1581,6 +1580,15 @@ class UpdatesTests(ContractCase):
         self.assertEqual(client.get("/api/updates/install").status, 405)
         self.assertEqual(client.post("/api/stop", {}).status, 202)  # nothing installing
 
+    @unittest.skipUnless(KIND == "ps", "a view of Windows' own history")
+    def test_history(self):
+        _, client = self.logged_in()
+        entries = client.get("/api/updates/history").json()["entries"]
+        self.assertLessEqual(len(entries), 100)
+        for e in entries:
+            self.assertEqual(set(e), {"time", "name", "action", "result", "code"})
+        self.assertEqual(client.post("/api/updates/history", {}).status, 405)
+
     def test_the_pages_polling_is_not_activity(self):  # SLOW (about 4 s)
         for path in ("/api/updates?auto=1", "/api/updates/job?auto=1&since=0",
                      "/api/security?auto=1"):
@@ -1594,6 +1602,8 @@ class UpdatesTests(ContractCase):
         self.assertEqual(client.post("/api/updates/check", {}).status, 403)
         self.assertEqual(client.post("/api/updates/install", {"source": "apt"}).status, 403)
         self.assertEqual(client.get("/api/updates/job").status, 403)
+        if KIND == "ps":
+            return  # the Security section follows
         checks = client.get("/api/security").json()
         self.assertNotIn("updates", checks)
         self.assertNotIn("updates", [c["id"] for c in checks["checks"]])
@@ -1775,9 +1785,9 @@ class NotOnWindowsYetTests(ContractCase):
         features = client.get("/api/system").json()["features"]
         self.assertEqual([name for name, on in features.items() if on],
                          ["dashboard", "files", "editor", "processes", "terminal", "services",
-                          "logs", "power"])
+                          "logs", "updates", "power"])
         self.assertEqual({name for name, on in features.items() if not on},
-                         {"users", "updates"})
+                         {"users"})
 
     def test_a_command_can_be_started_before_the_terminal_is_built(self):
         _, client = self.logged_in()

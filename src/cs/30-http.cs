@@ -55,6 +55,7 @@ namespace SimpleAdmin
         public int MaxTerminals = 8;
         public string StateDir = "";
         public string FileRoot = "";
+        public System.Collections.Hashtable UpdateScripts;  // src/ps/55-updates.ps1, by function
         public Network[] Networks = new Network[0];
         public string Version = "";
         public string Hostname = "";
@@ -294,7 +295,7 @@ namespace SimpleAdmin
         const string FeatureOffText = "This feature is turned off in the settings (FEATURES).";
         const string ReadOnlyText = "SimpleAdmin runs in read-only mode (READ_ONLY in its settings).";
         // The sections with a Windows backend: the others are reported off, so the menu hides them.
-        static readonly HashSet<string> Built = new HashSet<string>(StringComparer.Ordinal) { "dashboard", "files", "editor", "processes", "terminal", "services", "logs", "power" };
+        static readonly HashSet<string> Built = new HashSet<string>(StringComparer.Ordinal) { "dashboard", "files", "editor", "processes", "terminal", "services", "logs", "updates", "power" };
         // ?auto=1 on these: a page refreshing itself, not activity
         static readonly HashSet<string> AutoRefreshPaths = new HashSet<string>(StringComparer.Ordinal) {
             "/api/processes", "/api/processes/ports", "/api/updates", "/api/updates/job", "/api/security" };
@@ -345,7 +346,8 @@ namespace SimpleAdmin
             commands = new CommandStore(options.StateDir);
             files = new FileArea(options.FileRoot.Length > 0 ? options.FileRoot : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
             if (SettingOn("files")) processes.FilesPath = files.PathOf;
-            power = new Power(delegate () { return null; });
+            SetUpUpdates();
+            power = new Power(updates.BusyReason);
         }
 
         public string Scheme { get { return scheme; } }
@@ -389,7 +391,10 @@ namespace SimpleAdmin
         // True once a stop was asked for (POST /api/stop, Ctrl+C) or the idle time ran out.
         public bool WaitForStop(int milliseconds)
         {
-            return stopRequested.WaitOne(milliseconds) || Idle.Expired();
+            if (stopRequested.WaitOne(milliseconds)) return true;
+            if (!updates.HoldsIdle()) return Idle.Expired();
+            Idle.Touch();  // the idle timeout waits for an install
+            return false;
         }
 
         // Stops listening, lets open WebSockets send their close (at most 1 s, with terminals open
@@ -398,6 +403,8 @@ namespace SimpleAdmin
         {
             stopping = true;
             stopRequested.Set();
+            string busy = updates.BusyReason();
+            if (busy != null) Log.Say("Warning: " + busy + " They go on without SimpleAdmin; their output isn't shown.");
             if (listener != null) { try { listener.Close(); } catch (Exception) { } }
             CutTerminals(null);
             bool shells;
@@ -780,6 +787,7 @@ namespace SimpleAdmin
             if (path == "/api/files/text") return "editor";
             if (path == "/api/files" || path.StartsWith("/api/files/", StringComparison.Ordinal)) return "files";
             if (path == "/api/power") return "power";
+            if (path == "/api/updates" || path.StartsWith("/api/updates/", StringComparison.Ordinal)) return "updates";
             if (path == "/api/logs" || path.StartsWith("/api/logs/", StringComparison.Ordinal) || path == "/ws/logs") return "logs";
             if (path == "/ws/terminal" || path.StartsWith("/api/terminal/", StringComparison.Ordinal)) return "terminal";
             return null;
@@ -797,8 +805,7 @@ namespace SimpleAdmin
         // Routes the page asks for whatever the features say, without a Windows backend yet.
         static bool NotBuilt(string path)
         {
-            return path == "/api/security" || path == "/api/hardware"
-                || path.StartsWith("/api/updates/", StringComparison.Ordinal);
+            return path == "/api/security" || path == "/api/hardware";
         }
 
         // False, after answering 403 feature_off, if FEATURES turns this path's feature off.
@@ -842,9 +849,10 @@ namespace SimpleAdmin
                 case "/api/files/text": case "/api/power": case "/api/terminal/commands": allowed = "GET POST"; break;
                 case "/api/login": case "/api/logout": case "/api/keepalive": case "/api/stop":
                 case "/api/sessions/end": case "/api/processes/end": case "/api/processes/start":
-                case "/api/services/action": allowed = "POST"; break;
+                case "/api/services/action": case "/api/updates/check": case "/api/updates/install": allowed = "POST"; break;
+                case "/api/updates": case "/api/updates/job": case "/api/updates/history": allowed = "GET"; break;
                 case "/api/users": allowed = "GET POST"; break;
-                default: allowed = UsersAction.IsMatch(path) ? "POST" : path != "/api/security" && NotBuilt(path) ? "GET POST" : null; break;
+                default: allowed = UsersAction.IsMatch(path) ? "POST" : null; break;
             }
             if (allowed == null)
             {
@@ -914,6 +922,8 @@ namespace SimpleAdmin
                 case "/api/sessions": SendJson(c, r, 200, Obj("sessions", Sessions.Listing(token)), null); break;
                 case "/api/sessions/end": EndSessions(c, r, token); break;
                 case "/api/power": ApiPower(c, r); break;
+                case "/api/updates": case "/api/updates/check": case "/api/updates/install": case "/api/updates/job":
+                case "/api/updates/history": ApiUpdates(c, r); break;
                 case "/api/logs": case "/api/logs/summary": case "/api/logs/files": ApiLogs(c, r, token); break;
                 case "/api/terminal/commands": ApiCommands(c, r); break;
                 case "/api/files": case "/api/files/download": case "/api/files/info": case "/api/files/search": case "/api/files/upload":
@@ -922,6 +932,8 @@ namespace SimpleAdmin
                     ApiFiles(c, r, token); break;
                 case "/api/keepalive": Respond(c, r, 204, null, null, null); break;
                 case "/api/stop":
+                    string busy = updates.BusyReason();
+                    if (busy != null) throw new ApiException(409, "busy", busy + " SimpleAdmin can stop when they're done.");
                     r.Close = true;
                     Respond(c, r, 202, null, null, null);
                     RequestStop();

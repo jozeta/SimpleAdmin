@@ -101,6 +101,8 @@ namespace SimpleAdmin
         public static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool DuplicateHandle(IntPtr from, IntPtr handle, IntPtr to, out IntPtr copy, uint access, bool inherit, uint options);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GetExitCodeProcess(IntPtr process, out uint code);
         [DllImport("kernel32.dll")]
         public static extern uint GetFileType(IntPtr handle);
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -758,6 +760,14 @@ namespace SimpleAdmin
 
         long Launch(string program, string command)
         {
+            uint pid;
+            Native.CloseHandle(Spawn(program, command, home, out pid));
+            return pid;
+        }
+
+        // The started process's handle, for the caller to close.
+        internal static IntPtr Spawn(string program, string command, string folder, out uint pid)
+        {
             Native.SecurityAttributes inherit = new Native.SecurityAttributes();
             inherit.Length = Marshal.SizeOf(typeof(Native.SecurityAttributes));
             inherit.Inherit = 1;
@@ -782,10 +792,10 @@ namespace SimpleAdmin
                 Native.NewProcess created;
                 // its own console without a window, so it outlives SimpleAdmin's
                 if (!Native.CreateProcessW(program, new StringBuilder(command), IntPtr.Zero, IntPtr.Zero, true, 0x08000000 | 0x00080000,
-                    IntPtr.Zero, home, ref startup, out created)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                    IntPtr.Zero, folder, ref startup, out created)) throw new Win32Exception(Marshal.GetLastWin32Error());
                 Native.CloseHandle(created.Thread);
-                Native.CloseHandle(created.Process);
-                return (uint)created.ProcessId;
+                pid = (uint)created.ProcessId;
+                return created.Process;
             }
             finally
             {

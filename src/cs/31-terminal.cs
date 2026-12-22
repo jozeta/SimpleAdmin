@@ -89,8 +89,6 @@ namespace SimpleAdmin
         static extern int ResizePseudoConsole(IntPtr console, Coord size);
         [DllImport("kernel32.dll")]
         static extern void ClosePseudoConsole(IntPtr console);
-        [DllImport("kernel32.dll", SetLastError = true)]
-        static extern bool GetExitCodeProcess(IntPtr process, out uint code);
         [DllImport("userenv.dll", SetLastError = true)]
         static extern bool CreateEnvironmentBlock(out IntPtr block, IntPtr token, bool inherit);
         [DllImport("userenv.dll")]
@@ -247,7 +245,7 @@ namespace SimpleAdmin
         {
             Native.WaitForSingleObject(process, 0xFFFFFFFF);
             uint raw;
-            GetExitCodeProcess(process, out raw);
+            Native.GetExitCodeProcess(process, out raw);
             lock (gate) { code = raw; }
             CloseConsole();
         }

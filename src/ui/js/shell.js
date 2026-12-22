@@ -431,7 +431,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     } else if (sec.id === "services") {
       view = mountServices(page, { goToFile: visibleSections().some((x) => x.id === "files") ? goToFile : null });
     } else if (sec.id === "updates") {
-      view = mountUpdates(page);
+      view = mountUpdates(page, { os: system && system.os });
     } else if (sec.id === "power") {
       view = mountPower(page, { system });
     } else if (sec.id === "logs") {

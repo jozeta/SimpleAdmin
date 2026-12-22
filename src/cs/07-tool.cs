@@ -54,13 +54,17 @@ namespace SimpleAdmin
         }
 
         // Runs program with this argument text and no input. Past timeoutMs it is ended.
-        public static ToolResult Run(string program, string arguments, int timeoutMs)
+        public static ToolResult Run(string program, string arguments, int timeoutMs) { return Run(program, arguments, timeoutMs, null); }
+
+        // encoding: of its output, when it isn't the console's.
+        public static ToolResult Run(string program, string arguments, int timeoutMs, Encoding encoding)
         {
             ProcessStartInfo info = new ProcessStartInfo(program, arguments);
             info.UseShellExecute = false;
             info.CreateNoWindow = true;
             info.RedirectStandardInput = info.RedirectStandardOutput = info.RedirectStandardError = true;
             info.WorkingDirectory = Environment.SystemDirectory;
+            if (encoding != null) info.StandardOutputEncoding = info.StandardErrorEncoding = encoding;
             ToolResult result = new ToolResult();
             StringBuilder text = new StringBuilder();
             DataReceivedEventHandler take = delegate (object sender, DataReceivedEventArgs e)

@@ -203,7 +203,7 @@ that names the setting. The Windows server doesn't have `EXTRA_HOSTS` yet.
   the newest back for at most 20 seconds or 200 000 entries; the rest of the range is marked
   **Not counted**.
 - **See which updates are waiting:** open **Updates**. SimpleAdmin asks each package tool it
-  finds (apt, dnf, pacman, zypper, Apple's Software Update and Homebrew) and lists what each
+  finds (apt, dnf, pacman, zypper, Apple's Software Update and Homebrew; Windows Update and winget) and lists what each
   has waiting, with the installed and the new version, security updates and updates that
   restart the computer marked. The first check starts by itself; **Check again** asks again.
   Run as root, apt refreshes its lists first; Homebrew is only checked when SimpleAdmin runs as
@@ -219,6 +219,9 @@ that names the setting. The Windows server doesn't have `EXTRA_HOSTS` yet.
   accepted for you: an update that asks for a licence (zypper) or a password (macOS updates on
   Apple silicon can) fails; install it with the tool itself. Afterwards SimpleAdmin checks again
   by itself.
+  On Windows the tools are Windows Update (run SimpleAdmin as administrator to install) and
+  winget; an app's installer that needs an administrator asks on the computer's own screen unless
+  SimpleAdmin runs as administrator. **Windows Update history** shows what was installed.
 - **Restart or shut down the computer:** open **Power** (SimpleAdmin must run as root, with
   `sudo`). Each action asks first and names the computer, so the right machine goes down. The page
   shows the command it runs (`systemctl reboot` / `poweroff`, or `shutdown -r` / `-h now`). It

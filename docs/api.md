@@ -1136,6 +1136,29 @@ most (a tool that hangs mustn't keep SimpleAdmin on the network for ever); it st
 the job ends. While a restart or shutdown is pending, an install answers `409 busy`. Each side
 claims first and then asks the other, so of two asked for at once at least one is refused.
 
+**On Windows** the sources are two, each check and install in a hidden Windows PowerShell of its
+own:
+
+- `windowsupdate` (Windows Update, `Microsoft.Update.Session`; `needs_root: true` to install):
+  what is waiting and not hidden. Optional updates (drivers, previews) are left out and counted in
+  `note`. `id` is the update's own, `current` and `available` are `null` (the name says it),
+  `security` is true for an update with a severity, a security update or Defender's definitions,
+  `restart` for one that may need a restart. Installing downloads and installs one at a time and
+  goes on past one that fails; one with licence terms to accept is left out, which counts as a
+  failure. Nothing is installed while Windows wants a restart first, and the computer is never
+  restarted by it.
+- `winget` (Apps, `winget upgrade --source winget`; `needs_root: false`), when this account has
+  it: apps with a newer version in winget's own catalogue, those with an unknown version left out.
+  Installing runs `winget upgrade --id <id> --exact --silent`, one app after another, or
+  `winget upgrade --all --silent`; no agreement is accepted. As administrator only the winget in
+  Windows' protected `WindowsApps` folder is used, never the account's own link; without it the
+  source is `skipped`.
+
+`restart_needed` is true when Windows Update or component servicing waits for a restart.
+`GET /api/updates/history` (Windows only) → `{entries: [{time, name, action: "install" |
+"uninstall", result: "installed" | "installed_with_errors" | "failed" | "stopped" | "installing",
+code}]}`: what Windows Update did, the newest 100, `code` an error number as text or `null`.
+
 ## Login back-off
 
 The server calls the limiter before it compares the password, so parallel requests cannot beat it.
