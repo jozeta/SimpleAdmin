@@ -180,11 +180,12 @@ test("the count is a status, and an empty search is announced through it", async
 test("a task's name, schedule and command with control characters are shown written out", async ({ page, server }) => {
   const odd = task({ id: "cron:crontab-eve:1", source: "cron", name: "ev\x1b[1mil", schedule: "* * * * *\r", schedule_text: null, next: null,
     command: "echo hi\x1b[201~id\r", user: "eve" });
-  await fake(page, { tasks: { tasks: [odd], notes: [] } });
+  await fake(page, { tasks: { tasks: [odd], notes: ["a note\x1b[1m"] } });
   await open(page, server, "#/services?view=scheduled");
   const name = page.getByRole("button", { name: "Details of ev\\x1b[1mil", exact: true });
   await expect(name).toHaveText("ev\\x1b[1mil");
   await expect(page.locator(".sa-sched-raw")).toHaveText("* * * * *\\x0d");
+  await expect(page.locator(".sa-sched-notes li")).toHaveText("a note\\x1b[1m");
   await name.click();
   const dialog = page.getByRole("dialog", { name: "ev\\x1b[1mil" });
   await expect(dialog.locator("dd").filter({ hasText: "echo hi" })).toHaveText("echo hi\\x1b[201~id\\x0d");

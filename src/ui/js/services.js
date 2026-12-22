@@ -233,7 +233,7 @@ export function mountServices(page, { goToFile = null } = {}) {
     count.textContent = rows.length === total ? `${total} tasks`
       : !rows.length && q ? `${total} tasks, no task matches “${q}”` : `${total} tasks, ${rows.length} shown`;
     const notes = tasks.notes.length
-      ? h("ul", { class: "sa-sched-notes lg-muted lg-small", attrs: { "aria-label": "Notes" } }, tasks.notes.map((n) => h("li", { text: n })))
+      ? h("ul", { class: "sa-sched-notes lg-muted lg-small", attrs: { "aria-label": "Notes" } }, tasks.notes.map((n) => h("li", { text: plain(n) })))
       : null;
     let body;
     if (!rows.length) {
@@ -345,7 +345,7 @@ export function mountServices(page, { goToFile = null } = {}) {
   function row(s) {
     const name = h("button", { class: "sa-svc-name", text: plain(s.name), attrs: { type: "button", "data-focus-key": `name-${s.id}`, "aria-label": `Details of ${plain(s.name)}` } });
     name.addEventListener("click", () => details(s, name));
-    const sub = [plain(s.description), data.manager === "launchd" ? (s.scope === "system" ? "System" : "Yours") : null, s.boot ? `starts at boot: ${s.boot === "enabled" ? "yes" : s.boot}` : null].filter(Boolean).join(" · ");
+    const sub = [plain(s.description), data.manager === "launchd" ? (s.scope === "system" ? "System" : "Yours") : null, s.boot ? `starts at boot: ${s.boot === "enabled" ? "yes" : plain(s.boot)}` : null].filter(Boolean).join(" · ");
     const running = s.state === "running" || s.state === "starting";
     // A masked systemd unit can't be started again: Stop only, never Restart.
     const masked = s.detail === "masked";

@@ -136,13 +136,13 @@ test("the real listing of this computer loads", async ({ page, server }) => {
 });
 
 test("names, descriptions and details with control characters are shown written out; actions keep the real id", async ({ page, server }) => {
-  const odd = svc({ id: "gui/501/odd\x1b[1m", name: "odd\x1b[1m", description: "says\x1b[201~hi\r" });
+  const odd = svc({ id: "gui/501/odd\x1b[1m", name: "odd\x1b[1m", description: "says\x1b[201~hi\r", boot: "odd\x07" });
   const calls = await fake(page, { ...LISTING, services: [odd] });
   await page.route("**/api/services/info?*", (route) => route.fulfill({ json: { id: odd.id, name: odd.name, path: "/p\x1bq", program: "/bin/x\r", pid: null, last_exit: null, boot: null, keepalive: null } }));
   await openServices(page, server);
   const name = page.getByRole("button", { name: "Details of odd\\x1b[1m", exact: true });
   await expect(name).toHaveText("odd\\x1b[1m");
-  await expect(page.locator(".sa-svc-sub")).toHaveText("says\\x1b[201~hi\\x0d · Yours");
+  await expect(page.locator(".sa-svc-sub")).toHaveText("says\\x1b[201~hi\\x0d · Yours · starts at boot: odd\\x07");
   await name.click();
   const dialog = page.getByRole("dialog", { name: "odd\\x1b[1m" });
   await expect(dialog.locator(".sa-proc-sub")).toHaveText("says\\x1b[201~hi\\x0d");

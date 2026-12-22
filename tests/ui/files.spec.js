@@ -779,3 +779,37 @@ test("a name with control characters is shown written out, and actions still use
   await expect(page.locator(".lg-toast", { hasText: `${shown} deleted` })).toBeVisible();
   expect(fs.existsSync(path.join(ROOT, odd))).toBe(false);
 });
+
+test("names inside a folder with control characters: the editor, Properties, paste and Keep both show them written out", async ({ page, server }) => {
+  const dir = "ev\x1b[1mil\x07";
+  const dirShown = "ev\\x1b[1mil\\x07";
+  const file = "n\x1bte.txt";
+  const fileShown = "n\\x1bte.txt";
+  fs.mkdirSync(path.join(ROOT, dir));
+  fs.writeFileSync(path.join(ROOT, dir, file), "hello\n");
+  await openFiles(page, server);
+  await rowOf(page, dir).locator(".sa-file-name").click();
+  // The editor's title.
+  await rowOf(page, file).locator(".sa-file-name").click();
+  const editor = page.locator("dialog.sa-editor");
+  await expect(editor.locator(".lg-modal-title")).toHaveText(fileShown);
+  await expect(editor.getByLabel(`Contents of ${fileShown}`)).toHaveValue("hello\n");
+  await editor.getByRole("button", { name: `Close ${fileShown}` }).click();
+  await expect(editor).toHaveCount(0);
+  // Properties: Where.
+  await pick(page, file, "Properties");
+  const props = page.getByRole("dialog", { name: fileShown });
+  await expect(props.locator("dd").filter({ hasText: "ev" })).toHaveText(`${path.basename(ROOT)}/${dirShown}`);
+  await props.getByRole("button", { name: "Close" }).click();
+  // Copy, paste in another folder (the toast), and again there (Keep both).
+  await pick(page, file, "Copy");
+  await page.locator(".sa-crumbs").getByRole("button", { name: path.basename(ROOT), exact: true }).click();
+  await page.getByRole("button", { name: `Paste ${fileShown}` }).click();
+  await expect(page.locator(".lg-toast", { hasText: `Copied ${fileShown}` })).toBeVisible();
+  expect(fs.readFileSync(path.join(ROOT, file), "utf8")).toBe("hello\n");
+  await pick(page, null, `Paste ${fileShown}`);
+  const ask = page.getByRole("dialog", { name: `${fileShown} is already here` });
+  await expect(ask).toContainText(`Something called ${fileShown} is already in this folder.`);
+  await ask.getByRole("button", { name: "Keep both" }).click();
+  await expect.poll(() => fs.existsSync(path.join(ROOT, "n\x1bte copy.txt"))).toBe(true);
+});

@@ -98,6 +98,16 @@ export function cleanPaste(text) {
   return String(text ?? "").replace(PASTE_CONTROLS, "");
 }
 
+// Text a keyboard commits through the text area (an IME composition, a phone keyboard's commit or
+// clipboard chip), not typed as keys: Backspace, Enter and Tab alone pass as the keys they are;
+// anything else is cleaned like a paste, and with a line break in it is sent as one.
+//   committedText(data) -> {text, paste}
+const COMMITTED_KEYS = new Set(["\x7f", "\b", "\r", "\t"]);
+export function committedText(data) {
+  if (COMMITTED_KEYS.has(data)) return { text: data, paste: false };
+  return { text: cleanPaste(data), paste: data.length > 1 && /[\r\n]/.test(data) };
+}
+
 export function createTerminal() {
   let term = null;
   let fit = null;
@@ -109,13 +119,12 @@ export function createTerminal() {
   // reaches onData without a paste event; while such text may be on its way, onData cleans it.
   // The windows count open stretches of a couple of ticks, past xterm's own timers: compWindow
   // after a composition ends, textWindow after input or a phone keyboard's keydown (229). Keys
-  // (arrows, Esc) come from keydown and pass as they are, and so does one control character from
-  // a phone keyboard (its Backspace is DEL). The terminal's answers to queries come only while
-  // output is being parsed (parsing counts the writes not yet parsed).
+  // (arrows, Esc) come from keydown and pass as they are, and so do Backspace, Enter and Tab from
+  // a phone keyboard (its Backspace is DEL); committedText has the rule. Everything else (keys,
+  // the terminal's answers to queries) is sent as it is.
   let composing = false;
   let compWindow = 0;
   let textWindow = 0;
-  let parsing = 0;
   let pasting = false;
   let state = "connecting";   // connecting | open | ended | lost | failed
   let resizeObserver = null;
@@ -270,8 +279,7 @@ export function createTerminal() {
         }
         return;
       }
-      parsing += 1;
-      term.write(new Uint8Array(e.data), () => { parsing -= 1; });
+      term.write(new Uint8Array(e.data));
     });
     socket.addEventListener("close", (e) => {
       if (ws !== socket) return;      // replaced by a newer connection
@@ -319,12 +327,10 @@ export function createTerminal() {
     fit = new FitAddon();
     term.loadAddon(fit);
     term.onData((data) => {
-      const report = parsing > 0 && isTerminalReport(data);
-      const committed = composing || compWindow > 0 || (textWindow > 0 && data.length > 1);
-      if (pasting || report || !committed) return void send(data);
-      // Committed text with a line break is a paste (bracketed when the shell asks).
-      if (data.length > 1 && /[\r\n]/.test(data)) return void pasteClean(data);
-      send(cleanPaste(data));
+      if (pasting || !(composing || compWindow > 0 || textWindow > 0)) return void send(data);
+      const { text, paste } = committedText(data);
+      if (paste) pasteClean(data);
+      else if (text) send(text);
     });
     term.onBinary((data) => {
       if (ws && ws.readyState === WebSocket.OPEN) {

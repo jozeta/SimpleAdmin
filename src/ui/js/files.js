@@ -73,7 +73,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
   let data = null;
   // The root's own name from the server ("/" for the whole disk, "C:" on Windows), never its path.
   let rootName = "Home";
-  const underRoot = (rel) => (!rel ? rootName : rootName.endsWith("/") ? `${rootName}${rel}` : `${rootName}/${rel}`);
+  const underRoot = (rel) => nameText(!rel ? rootName : rootName.endsWith("/") ? `${rootName}${rel}` : `${rootName}/${rel}`);  // for showing
   let destroyed = false;
   let loadSeq = 0;
   const overlays = new Set();
@@ -472,7 +472,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     const dialog = modal(`${failures.length} of ${items.length} couldn't be ${words[1]}`, [
       done ? h("p", { class: "sa-modal-text", text: `${plural(done, "item was", "items were")} ${words[1]}. These stay selected:` }) : null,
       h("ul", { class: "sa-batch-failures" }, failures.map(([name, why]) => h("li", {}, [
-        h("strong", { text: name }),
+        h("strong", { text: nameText(name) }),
         h("span", { class: "lg-muted", text: ` ${why}` }),
       ]))),
     ], [closeBtn]);
@@ -628,7 +628,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
       ]),
     ]);
     main.addEventListener("click", () => openResult(r, main));
-    if (kind === "dir") main.setAttribute("aria-label", `Open folder ${full}`);
+    if (kind === "dir") main.setAttribute("aria-label", `Open folder ${nameText(full)}`);
     return h("li", { class: "sa-file sa-result", attrs: { "data-path": full, "data-type": kind } }, [main]);
   }
 
@@ -638,7 +638,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
       stopSearch(true);
       load(full);
     } else if (editor && r.kind === "file" && r.size <= MAX_TEXT_BYTES) {
-      editors.add(openEditor({ path: full, name: full.slice(full.lastIndexOf("/") + 1), trigger, onSaved: () => {} }));
+      editors.add(openEditor({ path: full, name: nameText(full.slice(full.lastIndexOf("/") + 1)), trigger, onSaved: () => {} }));
     } else {
       showInFolder(full);
     }
@@ -818,7 +818,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
   }
 
   function edit(e, trigger) {
-    editors.add(openEditor({ path: join(path, e.name), name: e.name, trigger, onSaved: () => load(path, { quiet: true }) }));
+    editors.add(openEditor({ path: join(path, e.name), name: nameText(e.name), trigger, onSaved: () => load(path, { quiet: true }) }));
   }
 
   // ---- the context menu ---------------------------------------------------------------------
@@ -973,7 +973,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
       renderPaste();
     }
     const done = name || it.name;
-    toast(cut ? `Moved ${done}` : `Copied ${done}`, { type: "ok", ...hiddenNote(done) });
+    toast(cut ? `Moved ${nameText(done)}` : `Copied ${nameText(done)}`, { type: "ok", ...hiddenNote(done) });
     await load(path, { quiet: true });
   }
 
@@ -981,7 +981,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     return new Promise((resolve) => {
       const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button" } });
       const both = h("button", { class: "lg-btn lg-btn-primary", text: "Keep both", attrs: { type: "button" } });
-      const dialog = modal(`${name} is already here`, [h("p", { class: "sa-modal-text", text: `Something called ${name} is already in this folder. Keep both gives the new one a name with "copy" in it.` })], [cancel, both]);
+      const dialog = modal(`${nameText(name)} is already here`, [h("p", { class: "sa-modal-text", text: `Something called ${nameText(name)} is already in this folder. Keep both gives the new one a name with "copy" in it.` })], [cancel, both]);
       let answer = false;
       cancel.addEventListener("click", () => close(dialog));
       both.addEventListener("click", () => {
@@ -1018,7 +1018,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     const box = h("div", { class: "sa-pick" });
     const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button", "data-lg-close": true, value: "cancel" } });
     const ok = h("button", { class: "lg-btn lg-btn-primary", text: moving ? "Move here" : "Copy here", attrs: { type: "button" } });
-    const dialog = modal(`${moving ? "Move" : "Copy"} ${many ? plural(list.length, "item", "items") : e.name}`, [pickCrumbs, box], [cancel, ok]);
+    const dialog = modal(`${moving ? "Move" : "Copy"} ${many ? plural(list.length, "item", "items") : nameText(e.name)}`, [pickCrumbs, box], [cancel, ok]);
     dialog.classList.add("sa-pick-modal");
 
     async function show(folder) {
@@ -1173,18 +1173,18 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     // browser still sending a large file may then see only a reset connection, not the answer.
     const there = overwrite ? null : listed(folder, file.name);
     if (there && there.type === "dir") {
-      toast(`Couldn't upload ${file.name}`, { type: "bad", description: "A folder with that name is already there." });
+      toast(`Couldn't upload ${nameText(file.name)}`, { type: "bad", description: "A folder with that name is already there." });
       return "failed";
     }
     if (there) {
       if (!(await confirmReplace(there.name))) return "skipped";
       overwrite = true;
     }
-    const bar = h("progress", { attrs: { max: "100", value: "0", "aria-label": `Uploading ${file.name}` } });
+    const bar = h("progress", { attrs: { max: "100", value: "0", "aria-label": `Uploading ${nameText(file.name)}` } });
     const pct = h("span", { class: "sa-upload-pct lg-small", text: "0 %" });
-    const cancel = h("button", { class: "lg-btn lg-btn-ghost sa-upload-cancel", attrs: { type: "button", "aria-label": `Cancel upload of ${file.name}` } }, [icon("x")]);
+    const cancel = h("button", { class: "lg-btn lg-btn-ghost sa-upload-cancel", attrs: { type: "button", "aria-label": `Cancel upload of ${nameText(file.name)}` } }, [icon("x")]);
     const item = h("div", { class: "lg-card sa-upload" }, [
-      h("span", { class: "sa-upload-name", text: file.name }),
+      h("span", { class: "sa-upload-name", text: nameText(file.name) }),
       h("span", { class: "sa-upload-side" }, [h("span", { class: "lg-muted lg-small", text: bytes(file.size) }), pct, cancel]),
       bar,
     ]);
@@ -1204,7 +1204,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
         if (await confirmReplace(file.name)) return uploadOne(file, folder, true);
         return "skipped";
       }
-      toast(`Couldn't upload ${file.name}`, { type: "bad", description: describe(err) });
+      toast(`Couldn't upload ${nameText(file.name)}`, { type: "bad", description: describe(err) });
       return "failed";
     } finally {
       item.remove();
@@ -1215,7 +1215,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     return new Promise((resolve) => {
       const skip = h("button", { class: "lg-btn", text: "Skip", attrs: { type: "button" } });
       const replace = h("button", { class: "lg-btn lg-btn-danger", text: "Replace", attrs: { type: "button" } });
-      const dialog = modal(`Replace ${name}?`, [h("p", { class: "sa-modal-text", text: `A file called ${name} is already in this folder. Replacing it can't be undone.` })], [skip, replace]);
+      const dialog = modal(`Replace ${nameText(name)}?`, [h("p", { class: "sa-modal-text", text: `A file called ${nameText(name)} is already in this folder. Replacing it can't be undone.` })], [skip, replace]);
       let answer = false;
       skip.addEventListener("click", () => close(dialog));
       replace.addEventListener("click", () => {
@@ -1251,7 +1251,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     if (destroyed) return;
     const li = listHost.querySelector(`.sa-file[data-name="${CSS.escape(name)}"]`);
     if (!li) {
-      if (data) toast(`${name} isn't in this folder any more.`, { type: "bad" });
+      if (data) toast(`${nameText(name)} isn't in this folder any more.`, { type: "bad" });
       return;
     }
     li.classList.add("sa-file-reveal");
