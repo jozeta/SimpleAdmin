@@ -7,7 +7,7 @@
 //     and SMART health, from GET /api/hardware, with a Refresh button that bypasses the cache.
 // Every value from the server goes in as text.
 import { request } from "./api.js";
-import { h, icon, state, bytes } from "./dom.js";
+import { h, icon, state, bytes, isNotSupported, notSupported } from "./dom.js";
 
 // 24-hour clock whatever the locale.
 const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -223,6 +223,11 @@ export function hardwareCard() {
       if (!gone) render(data && typeof data === "object" ? data : {});
     } catch (err) {
       if (gone) return;
+      if (isNotSupported(err)) {
+        refresh.remove();
+        body.replaceChildren(notSupported(err));
+        return;
+      }
       const retry = h("button", { class: "lg-btn", text: "Try again", attrs: { type: "button" } });
       retry.addEventListener("click", () => load(true));
       readAt.textContent = "";

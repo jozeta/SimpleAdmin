@@ -6,7 +6,7 @@
 // When this browser's own session has ended (401), api.js tells the shell, which goes to the
 // login form and closes this dialog.
 import { ApiError, request } from "./api.js";
-import { h, icon, state } from "./dom.js";
+import { h, icon, state, isNotSupported, notSupported } from "./dom.js";
 
 const toast = (title, opts) => LadaGlass.toast(title, opts);
 const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -59,6 +59,11 @@ export function openSessions(trigger) {
       data = await request("GET", "/api/sessions");
     } catch (err) {
       if (closed || signedOut(err)) return;
+      if (isNotSupported(err)) {
+        body.replaceChildren(notSupported(err));
+        if (focusAfter) closeBtn.focus();
+        return;
+      }
       const retry = h("button", { class: "lg-btn", text: "Try again", attrs: { type: "button" } });
       retry.addEventListener("click", () => load(true));
       body.replaceChildren(state({ kind: "error", title: "The sessions couldn't be loaded", text: describe(err), actions: [retry] }));

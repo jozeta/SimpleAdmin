@@ -1647,6 +1647,37 @@ class TerminalSettingsTests(ContractCase):
         self.assertRegex(log.read_text(), r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d Terminal opened")
 
 
+@unittest.skipUnless(KIND == "ps", "what the Windows server doesn't have yet (docs/api.md)")
+class NotOnWindowsYetTests(ContractCase):
+    TEXT = "Not available on Windows yet."
+
+    def test_unbuilt_sections_are_off(self):
+        _, client = self.logged_in()  # every feature on in the settings
+        features = client.get("/api/system").json()["features"]
+        self.assertEqual([name for name, on in features.items() if on], ["dashboard"])
+        self.assertEqual(set(features) - {"dashboard"},
+                         {"files", "editor", "processes", "terminal", "services", "logs", "users",
+                          "updates", "power"})
+
+    def test_routes_without_a_switch_say_so(self):
+        running, client = self.logged_in()
+        for method, path in (("GET", "/api/security"), ("GET", "/api/security?auto=1"),
+                             ("GET", "/api/hardware"), ("GET", "/api/hardware?refresh=1"),
+                             ("GET", "/api/sessions"), ("POST", "/api/sessions/end")):
+            with self.subTest(path=path):
+                resp = client.request(method, path)
+                self.assertEqual((resp.status, resp.json()),
+                                 (501, {"error": "not_supported", "message": self.TEXT}))
+        self.assertEqual(running.client().get("/api/security").status, 401)
+        self.assertEqual(client.post("/api/sessions/end", origin=None).status, 403)
+        self.assertEqual(client.post("/api/security").status, 405)
+
+    def test_hardware_belongs_to_the_dashboard(self):
+        _, client = self.logged_in(FEATURES={"dashboard": False})
+        resp = client.get("/api/hardware")
+        self.assertEqual((resp.status, resp.json()["error"]), (403, "feature_off"))
+
+
 class SessionRemainingContractTests(ContractCase):
     def test_system_and_stats_say_how_long_the_session_has(self):
         running, client = self.logged_in(SESSION_TIMEOUT_MINUTES=10, DASHBOARD_REFRESH_SECONDS=1)

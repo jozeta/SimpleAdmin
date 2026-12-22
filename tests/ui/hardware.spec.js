@@ -98,6 +98,14 @@ test("a failed read shows an error with Try again", async ({ page, server }) => 
   await expect(card.locator(".sa-disk")).toHaveCount(3);
 });
 
+test("where it isn't available the card shows only the server's sentence", async ({ page, server }) => {
+  await page.route("**/api/hardware*", (route) => route.fulfill({ status: 501, json: { error: "not_supported", message: "Not available on Windows yet." } }));
+  await login(page, server);
+  const card = hwCard(page);
+  await expect(card.locator(".sa-hw-body")).toHaveText("Not available on Windows yet.");
+  await expect(card.getByRole("button")).toHaveCount(0);
+});
+
 test("Temperatures shows the most worrying reading with a word, and every reading on expand", async ({ page, server }) => {
   await rewriteStats(page, {
     sensors: {

@@ -202,7 +202,8 @@ one (it is sent as an integer when it is whole). `refresh` is `DASHBOARD_REFRESH
 often `WS /ws/stats` pushes a frame, default 2) and `PROCESSES_REFRESH_SECONDS` (how often the
 Processes page asks `GET /api/processes?auto=1`, default 3), each 1 to 60. `features`
 is the `FEATURES` setting (keys `dashboard`, `files`, `editor`, `processes`, `terminal`,
-`services`, `logs`, `updates`, `power`, `users`, each a boolean). `read_only` is the
+`services`, `logs`, `updates`, `power`, `users`, each a boolean); the Windows server reports every
+section it doesn't have yet as `false`, whatever the setting. `read_only` is the
 `READ_ONLY` setting (see "General").
 
 `GET /api/*` without a session gives `401 not_logged_in`. A WebSocket handshake without a session or
@@ -211,8 +212,9 @@ with a foreign `Origin` is refused before the upgrade: `401` without a session, 
 
 ## Hardware
 
-Python server (macOS and Linux); the Windows server follows when it is merged (contract tests skip
-`ps` for these).
+Python server (macOS and Linux); the Windows server follows (contract tests skip `ps` for these).
+Until then it answers `GET /api/hardware` with `501 not_supported` ("Not available on Windows
+yet."), and the page shows that sentence.
 
 **Temperatures and fans** (`sensors` in every `/api/stats` and `/ws/stats` frame):
 `{"temps": [{"label", "c", "high", "crit"}], "fans": [{"label", "rpm"}]}`, or `null` when this
@@ -970,7 +972,8 @@ a check when there has been none (`checked_at` null) and look again while one ru
 the checks never starts one.
 
 Windows: not built yet; it gets the same endpoint and shape (Defender, firewall profiles,
-BitLocker, Windows Update) with the Windows server.
+BitLocker, Windows Update). Until then it answers `501 not_supported` ("Not available on Windows
+yet."), and the page shows that sentence.
 
 ## Updates
 
@@ -1147,7 +1150,8 @@ form with "Your session ended. Log in again to continue." An ended session never
 
 ## Sessions
 
-Python server; the Windows server follows when merged (contract tests skip `ps`). Every signed-in
+Python server; the Windows server follows (contract tests skip `ps`) and until then answers both
+routes with `501 not_supported` ("Not available on Windows yet."). Every signed-in
 browser has a session. `GET /api/sessions` lists the live ones, the most recently active first:
 `id` is a random 12-character text that names the session (never its cookie token), `ip` the
 address it signed in from, `browser` a short fixed label made from its `User-Agent` (such as

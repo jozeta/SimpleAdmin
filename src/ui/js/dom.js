@@ -54,6 +54,12 @@ export function state({ kind, title, text, actions, iconName }) {
   ]);
 }
 
+// A part this system doesn't have (501 not_supported): the server's sentence and nothing else.
+export const isNotSupported = (err) => Boolean(err) && err.code === "not_supported";
+export function notSupported(err) {
+  return state({ kind: "empty", iconName: "info", title: err.message });
+}
+
 // Formatting shared by the screens.
 const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"];
 export function bytes(n) {

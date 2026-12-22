@@ -2,7 +2,7 @@
 // checks"). Checks that need attention come first; each shows its state as an icon and a word,
 // what was found, and how to change it. Every value from the server is rendered with textContent.
 import { securityApi, updatesApi } from "./api.js";
-import { h, icon, state } from "./dom.js";
+import { h, icon, state, isNotSupported, notSupported } from "./dom.js";
 
 const STATES = {
   attention: { word: "Needs attention", badge: "lg-badge-warn", iconName: "alert", order: 0 },
@@ -33,9 +33,10 @@ export function mountSecurity(page) {
   const summary = h("p", { class: "sa-sec-summary", attrs: { "aria-live": "polite" } });
   const listHost = h("div");
   page.classList.add("sa-security-page");
+  const intro = h("p", { class: "sa-sec-intro", text: "A quick look at this computer's basic protections and at SimpleAdmin's own settings. Nothing is changed from here." });
   page.append(
     h("header", { class: "sa-page-head" }, [h("h1", { class: "sa-page-title", text: "Security" }), again]),
-    h("p", { class: "sa-sec-intro", text: "A quick look at this computer's basic protections and at SimpleAdmin's own settings. Nothing is changed from here." }),
+    intro,
     summary,
     listHost,
   );
@@ -55,6 +56,12 @@ export function mountSecurity(page) {
       body = await securityApi.checks(quiet);
     } catch (err) {
       if (destroyed) return;
+      if (isNotSupported(err)) {
+        again.remove();
+        intro.remove();
+        listHost.replaceChildren(notSupported(err));
+        return;
+      }
       const retry = h("button", { class: "lg-btn", text: "Try again", attrs: { type: "button" } });
       retry.addEventListener("click", () => load());
       listHost.replaceChildren(state({ kind: "error", title: "Couldn't run the checks", text: describe(err), actions: [retry] }));

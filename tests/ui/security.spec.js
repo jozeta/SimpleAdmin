@@ -59,6 +59,13 @@ test("an error offers Try again, which recovers", async ({ page, server }) => {
   await expect(page.locator(".sa-sec-item")).toHaveCount(4);
 });
 
+test("where it isn't available the section shows only the server's sentence", async ({ page, server }) => {
+  await page.route("**/api/security", (route) => route.fulfill({ status: 501, json: { error: "not_supported", message: "Not available on Windows yet." } }));
+  await open(page, server);
+  await expect(page.locator(".sa-security-page")).toHaveText("SecurityNot available on Windows yet.");
+  await expect(page.locator(".sa-security-page").getByRole("button")).toHaveCount(0);
+});
+
 test("Check again asks the server again", async ({ page, server }) => {
   let calls = 0;
   await page.route("**/api/security", (route) => { calls += 1; return route.fulfill({ json: SAMPLE }); });

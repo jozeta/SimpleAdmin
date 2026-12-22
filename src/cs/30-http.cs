@@ -288,6 +288,7 @@ namespace SimpleAdmin
             + "frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'";
         const string FeatureOffText = "This feature is turned off in the settings (FEATURES).";
         const string BadHostText = "This address isn't allowed. Open one of the addresses SimpleAdmin printed when it started.";
+        const string NotYetText = "Not available on Windows yet.";
         const string UsersNotSupportedText = "Managing users is not supported on this system.";
         static readonly Regex UsersAction = new Regex("^/api/users/([a-z_][a-z0-9_-]{0,31})/(groups|password|lock|delete)$");
         static readonly Encoding Utf8Strict = new UTF8Encoding(false, true);
@@ -727,8 +728,14 @@ namespace SimpleAdmin
         static string FeatureFor(string path)
         {
             if (path == "/api/users" || path.StartsWith("/api/users/", StringComparison.Ordinal)) return "users";
-            if (path == "/api/stats" || path == "/ws/stats") return "dashboard";
+            if (path == "/api/stats" || path == "/ws/stats" || path == "/api/hardware") return "dashboard";
             return null;
+        }
+
+        // Routes the page asks for whatever the features say, without a Windows backend yet.
+        static bool NotBuilt(string path)
+        {
+            return path == "/api/security" || path == "/api/hardware" || path == "/api/sessions" || path == "/api/sessions/end";
         }
 
         // False, after answering 403 feature_off, if FEATURES turns this path's feature off.
@@ -757,8 +764,10 @@ namespace SimpleAdmin
             string allowed;  // the methods this path answers
             switch (path)
             {
-                case "/api/session": case "/api/system": case "/api/stats": case "/ws/stats": allowed = "GET"; break;
-                case "/api/login": case "/api/logout": case "/api/keepalive": case "/api/stop": allowed = "POST"; break;
+                case "/api/session": case "/api/system": case "/api/stats": case "/ws/stats":
+                case "/api/security": case "/api/hardware": case "/api/sessions": allowed = "GET"; break;
+                case "/api/login": case "/api/logout": case "/api/keepalive": case "/api/stop":
+                case "/api/sessions/end": allowed = "POST"; break;
                 case "/api/users": allowed = "GET POST"; break;
                 default: allowed = UsersAction.IsMatch(path) ? "POST" : null; break;
             }
@@ -788,6 +797,11 @@ namespace SimpleAdmin
             {
                 // No users backend on Windows yet: every users route stops here.
                 SendJsonError(c, r, 501, "not_supported", UsersNotSupportedText);
+                return;
+            }
+            if (NotBuilt(path))
+            {
+                SendJsonError(c, r, 501, "not_supported", NotYetText);
                 return;
             }
             Idle.Touch();  // only requests that pass every check count as activity
@@ -877,8 +891,9 @@ namespace SimpleAdmin
             OrderedDictionary features = new OrderedDictionary();
             foreach (string name in ServerOptions.FeatureNames)
             {
+                // The other sections have no Windows backend yet: reported off, so the menu hides them.
                 bool on;
-                features[name] = !o.Features.TryGetValue(name, out on) || on;
+                features[name] = name == "dashboard" && (!o.Features.TryGetValue(name, out on) || on);
             }
             return Obj("hostname", o.Hostname, "os", Get(info, "os"), "os_version", Get(info, "os_version"),
                 "uptime_s", Get(info, "uptime_s"), "ips", o.Ips,
