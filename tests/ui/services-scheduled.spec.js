@@ -4,7 +4,7 @@ import { test, expect, login } from "./fixtures.js";
 
 const task = (o) => ({
   source: "launchd", schedule: "Hour 3, Minute 15", schedule_text: "every day at 03:15", next: 1797906900, last: null,
-  last_result: null, command: "/usr/local/bin/sync --all", user: "me", file: null, files_path: null, enabled: true, ...o,
+  last_result: null, command: "/usr/local/bin/sync --all", user: "me", file: null, files_path: null, enabled: true, off_reason: null, ...o,
 });
 const TASKS = {
   tasks: [
@@ -13,7 +13,7 @@ const TASKS = {
     task({ id: "systemd-timer:logrotate.timer", source: "systemd-timer", name: "logrotate", schedule: "*-*-* 06,18:00:00", schedule_text: null,
       last: 1797840000, last_result: { ok: false, text: "Exit status 1" }, user: "root", file: "/lib/systemd/system/logrotate.timer" }),
     task({ id: "cron:crontab-me:3", source: "cron", name: "<img src=x onerror=alert(1)>", schedule: "1,31 4-6 * * *", schedule_text: null, next: null }),
-    task({ id: "launchd:/Library/LaunchDaemons/com.example.off.plist", name: "com.example.off", enabled: false, next: null, user: null }),
+    task({ id: "launchd:/Library/LaunchDaemons/com.example.off.plist", name: "com.example.off", enabled: false, off_reason: "launchd hasn't loaded it.", next: null, user: null }),
     task({ id: "launchd:/System/Library/LaunchAgents/com.apple.cleanup.plist", name: "com.apple.cleanup" }),
   ],
   notes: ["Other accounts' crontabs need SimpleAdmin to run as root; only yours is listed."],
@@ -107,7 +107,7 @@ test.describe("details and Go to file", () => {
     await expect(page.getByRole("button", { name: "Details of logrotate", exact: true })).toBeFocused();
     await page.getByRole("button", { name: "Details of com.example.off", exact: true }).click();
     dialog = page.getByRole("dialog", { name: "com.example.off" });
-    await expect(dialog.getByText("Off: launchd hasn't loaded it")).toBeVisible();
+    await expect(dialog.getByText("Off: launchd hasn't loaded it.")).toBeVisible();
     await expect(dialog.getByText("Each signed-in user")).toBeVisible();
     await dialog.getByRole("button", { name: "Close" }).click();
     await page.getByRole("button", { name: "Details of com.example.nightly", exact: true }).click();

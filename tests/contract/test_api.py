@@ -1384,7 +1384,7 @@ class ServicesTests(ContractCase):
         for task in body["tasks"]:
             self.assertEqual(set(task), {"id", "source", "name", "schedule", "schedule_text",
                                          "next", "last", "last_result", "command", "user",
-                                         "file", "files_path", "enabled"})
+                                         "file", "files_path", "enabled", "off_reason"})
             self.assertIn(task["source"], ("systemd-timer", "cron", "launchd"))
             if task["last_result"] is not None:
                 self.assertEqual(set(task["last_result"]), {"ok", "text"})

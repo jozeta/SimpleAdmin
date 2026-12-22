@@ -249,9 +249,15 @@ class LinuxListingTests(unittest.TestCase):
             f.write(SYSTEM_CRONTAB)
         with open(self.root + "/etc/cron.d/certbot", "w") as f:
             f.write("0 */12 * * * root certbot -q renew\n")
-        for name in ("logrotate", ".placeholder"):
+        for name in ("logrotate", ".placeholder", "notexec", "apt.dpkg-dist"):
             with open(self.root + "/etc/cron.daily/" + name, "w") as f:
                 f.write("#!/bin/sh\n")
+            if name != "notexec":
+                os.chmod(self.root + "/etc/cron.daily/" + name, 0o755)
+        # cron (Debian) and run-parts skip these names
+        for name in ("certbot.dpkg-old", "my.job"):
+            with open(self.root + "/etc/cron.d/" + name, "w") as f:
+                f.write("0 1 * * * root /bin/true\n")
         with open(self.root + "/var/spool/cron/crontabs/alice", "w") as f:
             f.write(USER_CRONTAB)
 
@@ -275,7 +281,7 @@ class LinuxListingTests(unittest.TestCase):
         self.assertEqual(set(body), {"tasks", "notes"})
         tasks = body["tasks"]
         keys = {"id", "source", "name", "schedule", "schedule_text", "next", "last",
-                "last_result", "command", "user", "file", "enabled"}
+                "last_result", "command", "user", "file", "enabled", "off_reason"}
         for t in tasks:
             self.assertEqual(set(t), keys, t)
         by = {t["id"]: t for t in tasks}
@@ -294,9 +300,24 @@ class LinuxListingTests(unittest.TestCase):
         self.assertEqual(cert["file"], "/etc/cron.d/certbot")  # as the computer names it
         self.assertEqual(cert["user"], "root")
         self.assertEqual(cert["schedule_text"], "every 12 hours, on the hour")
-        daily = [t for t in tasks if t["schedule"] == "cron.daily"]
-        self.assertEqual([t["name"] for t in daily], ["logrotate"])
-        self.assertEqual(daily[0]["schedule_text"], "every day")
+        daily = {t["name"]: t for t in tasks if t["schedule"] == "cron.daily"}
+        self.assertEqual(set(daily), {"logrotate", "notexec", "apt.dpkg-dist"})
+        self.assertEqual(daily["logrotate"]["schedule_text"], "every day")
+        self.assertTrue(daily["logrotate"]["enabled"])
+        self.assertIsNone(daily["logrotate"]["off_reason"])
+        self.assertFalse(daily["notexec"]["enabled"])
+        self.assertIn("executable", daily["notexec"]["off_reason"])
+        self.assertFalse(daily["apt.dpkg-dist"]["enabled"])
+        self.assertIn("name", daily["apt.dpkg-dist"]["off_reason"])
+        skipped = [t for t in tasks if (t["file"] or "").startswith("/etc/cron.d/")
+                   and t["file"] != "/etc/cron.d/certbot"]
+        self.assertEqual(sorted(t["file"] for t in skipped),
+                         ["/etc/cron.d/certbot.dpkg-old", "/etc/cron.d/my.job"])
+        for t in skipped:
+            self.assertFalse(t["enabled"])
+            self.assertIsNone(t["next"])
+            self.assertIn("name", t["off_reason"])
+        self.assertTrue(cert["enabled"])
         alice = [t for t in tasks if t["user"] == "alice"]
         self.assertEqual(len(alice), 5)
         backup = next(t for t in alice if t["schedule"] == "15 3 * * *")
@@ -435,6 +456,35 @@ class MacListingTests(unittest.TestCase):
         self.assertIsNone(by["com.apple.cleanup"]["last_result"])  # loaded, never ran
         self.assertEqual(by["com.apple.cleanup"]["schedule_text"], "every day")
         self.assertTrue(any("broken.plist" in note for note in body["notes"]))
+
+    def test_an_account_without_a_passwd_entry(self):
+        def missing(uid):
+            raise KeyError(f"getpwuid(): uid not found: {uid}")
+        real = sa.pwd.getpwuid
+        sa.pwd.getpwuid = missing
+        try:
+            run = _fake_run({("launchctl", "print"): (0, LAUNCHD_GUI, ""),
+                             ("crontab", "-l"): (0, "15 3 * * * /bin/x\n", "")})
+            s = sa.Scheduled(elevated=lambda: False, run=run, platform="darwin", uid=lambda: 1234,
+                             fs_root=self.root, now=lambda: NOW)
+            body = s.listing()
+        finally:
+            sa.pwd.getpwuid = real
+        mine = [t for t in body["tasks"] if t["source"] == "cron"]
+        self.assertEqual(mine[0]["user"], str(os.getuid()))
+        self.assertTrue(any(t["source"] == "launchd" for t in body["tasks"]))
+
+    def test_a_source_that_breaks_is_a_note(self):
+        def run(args, **kw):
+            if args[0] == "launchctl":
+                raise ValueError("odd output")
+            return subprocess.CompletedProcess(args, 0, "15 3 * * * /bin/x\n", "")
+        s = sa.Scheduled(elevated=lambda: False, run=run, platform="darwin", uid=lambda: 501,
+                         fs_root=self.root, now=lambda: NOW, user_name=lambda: "me",
+                         home=lambda: "/Users/me")
+        body = s.listing()
+        self.assertTrue(any("launchd" in n for n in body["notes"]))
+        self.assertEqual([t["source"] for t in body["tasks"]], ["cron"])
 
     def test_unsupported_platform_lists_nothing(self):
         s = sa.Scheduled(elevated=lambda: False, run=_fake_run({}), platform="sunos5",

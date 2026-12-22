@@ -277,7 +277,7 @@ export function mountServices(page, { goToFile = null } = {}) {
       ["Source", SOURCES[t.source] || t.source],
       ["Schedule", t.schedule_text],
       [t.schedule_text ? "As written" : "Schedule", t.schedule],
-      ["State", t.enabled === false ? (t.source === "launchd" ? "Off: launchd hasn't loaded it" : "Off: the timer isn't active") : null],
+      ["State", t.enabled === false ? `Off: ${t.off_reason || "it isn't scheduled."}` : null],
       ["Next run", when(t.next)],
       ["Last run", when(t.last)],
       ["Last result", t.last_result ? t.last_result.text : null],

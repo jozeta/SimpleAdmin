@@ -124,7 +124,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/processes/start` `{command}` | session + origin + header; `processes` and `terminal` on | `201 {pid}`; `400 bad_command`; `404 not_found`; `403 permission_denied` |
 | `GET /api/services` | session; `services` on | `{supported, manager, elevated, services:[{id, name, description, state, detail, pid, boot, scope, needs_admin}]}` (see "Services") |
 | `GET /api/services/info?id=` | as above | `{id, name, path, program, pid, last_exit, boot, keepalive}`; `404 not_found` |
-| `GET /api/services/scheduled` | as above | `{tasks:[{id, source, name, schedule, schedule_text, next, last, last_result, command, user, file, files_path, enabled}], notes:[]}` (see "Scheduled tasks"); read-only |
+| `GET /api/services/scheduled` | as above | `{tasks:[{id, source, name, schedule, schedule_text, next, last, last_result, command, user, file, files_path, enabled, off_reason}], notes:[]}` (see "Scheduled tasks"); read-only |
 | `GET /api/power` | session; `power` on | `{elevated, actions, how, busy}` (see "Power") |
 | `POST /api/power` `{action}` | session + origin + header; `power` on; elevated | `202 {action}`; `400 bad_request`; `403 not_elevated`; `409 busy`; `501 not_supported` |
 | `POST /api/services/action` `{id, action}` | session + origin + header; `services` on | `200 {service}`; `400 bad_request`; `404 not_found`; `403 not_elevated`; `409 masked` (start or restart of a masked unit); `502 failed {message}`; `501 not_supported` |
@@ -497,7 +497,10 @@ Read-only: nothing here starts, changes or removes a task. `GET /api/services/sc
   in `/etc/cron.{hourly,daily,weekly,monthly}/` (names only: `schedule` is the folder's name,
   `schedule_text` "every day" and the like), and the user crontabs in `/var/spool/cron/crontabs/*`
   (or `/var/spool/cron/*`) as root; without root only `crontab -l` for SimpleAdmin's own account,
-  and a note says so. `name` is the command's first word; `last` and `last_result` are `null`.
+  and a note says so. Files cron or run-parts never run are listed with `enabled` `false` and
+  `off_reason` saying why: a name in `/etc/cron.d` or `cron.*` with anything but letters, digits,
+  `-` and `_` (Debian's rule: `*.dpkg-old`, `*.rpmsave`, backups), and a `cron.*` script that
+  isn't an executable regular file. `name` is the command's first word; `last` and `last_result` are `null`.
 - macOS, `source` `launchd`: the property lists with `StartCalendarInterval` or `StartInterval` in
   `/Library/LaunchDaemons`, `/Library/LaunchAgents`, the user's `~/Library/LaunchAgents`, and
   Apple's in `/System/Library/LaunchDaemons` and `/System/Library/LaunchAgents` (labels starting
@@ -515,8 +518,13 @@ Read-only: nothing here starts, changes or removes a task. `GET /api/services/sc
 - `last_result` is `null` or `{ok, text}` (`"Succeeded"`, `"Exit status 1"`, …). `files_path` is
   `file` relative to `FILE_ROOT` (for Files), or `null` when it is outside it or there is no file.
   `id` is unique within the answer and only used by the page to keep its place.
+- `enabled` `false` comes with `off_reason`, a sentence for the page ("launchd hasn't loaded
+  it.", "The timer isn't active.", the cron reasons above); otherwise `off_reason` is `null`.
 - `notes` say what couldn't be read (a crontab, a timer listing, a malformed plist outside
-  `/System`) or what needs root. Files over 1 MiB are skipped.
+  `/System`) or what needs root. Each source (systemd timers, cron files, launchd jobs, your own
+  crontab) that fails, whatever the reason, becomes a note and the others are still listed; an
+  account without a passwd entry (a container run with `--user`) goes by its user ID. Files over
+  1 MiB are skipped.
 
 ## Logs
 

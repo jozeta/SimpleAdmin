@@ -31,6 +31,29 @@ _CRON_ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\s*=")
 _CRON_DIRS = (("cron.hourly", "every hour"), ("cron.daily", "every day"),
               ("cron.weekly", "every week"), ("cron.monthly", "every month"))
 _OK = {"ok": True, "text": "Succeeded"}
+# The names cron reads in /etc/cron.d and run-parts runs in /etc/cron.{hourly,...}, as Debian's
+# cron and run-parts have it (other distributions are looser): no dots, so packaging leftovers
+# such as *.dpkg-old, *.rpmsave and backups are never run.
+_RUN_PARTS_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
+_SKIPPED_NAME = ("cron skips files whose name has anything but letters, digits, \"-\" and "
+                 "\"_\" (a dot, for one), so this never runs.")
+_NOT_EXECUTABLE = "run-parts skips files that aren't executable, so this never runs."
+
+
+def _own_name():
+    """This account's name, or its user ID as text when it has no passwd entry (a container
+    run with --user 1234)."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return str(os.getuid())
+
+
+def _own_home():
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return os.environ.get("HOME", "")
 
 
 def _plural(n, word):
@@ -448,8 +471,8 @@ class Scheduled:
         self._has_systemd = has_systemd or (lambda: os.path.isdir("/run/systemd/system"))
         self._root = fs_root
         self._now = now
-        self._user_name = user_name or (lambda: pwd.getpwuid(os.getuid()).pw_name)
-        self._home = home or (lambda: pwd.getpwuid(os.getuid()).pw_dir)
+        self._user_name = user_name or _own_name
+        self._home = home or _own_home
 
     def _tool(self, args):
         """(stdout, None) or (None, the first line of what went wrong); (None, None) when the
@@ -495,20 +518,20 @@ class Scheduled:
 
     # ---- cron
 
-    def _cron_task(self, row, file, key, user):
+    def _cron_task(self, row, file, key, user, off=None):
         command = row["command"]
         first = command.split(None, 1)[0] if command.split() else command
         return {"id": "cron:%s:%d" % (key, row["line"]), "source": "cron", "name": first,
                 "schedule": row["schedule"], "schedule_text": cron_text(row["schedule"]),
-                "next": cron_next(row["schedule"], self._now()), "last": None,
-                "last_result": None, "command": command, "user": user, "file": file,
-                "enabled": True}
+                "next": None if off else cron_next(row["schedule"], self._now()),
+                "last": None, "last_result": None, "command": command, "user": user,
+                "file": file, "enabled": not off, "off_reason": off}
 
-    def _cron_file(self, path, system, user, notes):
+    def _cron_file(self, path, system, user, notes, off=None):
         text = self._read(path, notes)
         if text is None:
             return []
-        return [self._cron_task(r, path, path, r["user"] if system else user)
+        return [self._cron_task(r, path, path, r["user"] if system else user, off)
                 for r in parse_crontab(text, system)]
 
     def _own_crontab(self, notes):
@@ -523,14 +546,23 @@ class Scheduled:
     def _linux_cron(self, notes):
         tasks = self._cron_file("/etc/crontab", True, None, notes)
         for name in self._names("/etc/cron.d"):
-            tasks += self._cron_file("/etc/cron.d/" + name, True, None, notes)
+            off = None if _RUN_PARTS_NAME_RE.fullmatch(name) else _SKIPPED_NAME
+            tasks += self._cron_file("/etc/cron.d/" + name, True, None, notes, off)
         for folder, words in _CRON_DIRS:
             for name in self._names("/etc/" + folder):
                 path = "/etc/%s/%s" % (folder, name)
+                full = self._root + path
+                if not _RUN_PARTS_NAME_RE.fullmatch(name):
+                    off = _SKIPPED_NAME
+                elif not (os.path.isfile(full) and os.access(full, os.X_OK)):
+                    off = _NOT_EXECUTABLE
+                else:
+                    off = None
                 tasks.append({"id": "cron:" + path, "source": "cron", "name": name,
                               "schedule": folder, "schedule_text": words, "next": None,
                               "last": None, "last_result": None, "command": path,
-                              "user": "root", "file": path, "enabled": True})
+                              "user": "root", "file": path, "enabled": not off,
+                              "off_reason": off})
         spools = [d for d in ("/var/spool/cron/crontabs", "/var/spool/cron")
                   if os.path.isdir(self._root + d)]
         if self._elevated():
@@ -538,11 +570,9 @@ class Scheduled:
                 for name in self._names(spool):
                     if os.path.isfile(self._root + spool + "/" + name):
                         tasks += self._cron_file(spool + "/" + name, False, name, notes)
-        else:
-            tasks += self._own_crontab(notes)
-            if spools:
-                notes.append("Other accounts' crontabs need SimpleAdmin to run as root; "
-                             "only yours is listed.")
+        elif spools:  # without root, listing() adds your own crontab
+            notes.append("Other accounts' crontabs need SimpleAdmin to run as root; "
+                         "only yours is listed.")
         return tasks
 
     # ---- systemd
@@ -573,6 +603,7 @@ class Scheduled:
             tp = timer_props.get(r["unit"], {})
             sp = service_props.get(r["activates"], {}) if r["activates"] else {}
             schedule, text = timer_schedule(tp)
+            active = (tp.get("ActiveState") or [""])[0] == "active" if tp else None
             fragment = (tp.get("FragmentPath") or [""])[0] or None
             tasks.append({
                 "id": "systemd-timer:" + r["unit"], "source": "systemd-timer",
@@ -582,7 +613,8 @@ class Scheduled:
                 "command": _exec_command(sp.get("ExecStart", [])),
                 "user": ((sp.get("User") or [""])[0] or "root") if sp else None,
                 "file": fragment,
-                "enabled": (tp.get("ActiveState") or [""])[0] == "active" if tp else None,
+                "enabled": active,
+                "off_reason": "The timer isn't active." if active is False else None,
             })
         return tasks
 
@@ -645,17 +677,31 @@ class Scheduled:
         return {"id": "launchd:" + path, "source": "launchd", "name": label,
                 "schedule": sched[0], "schedule_text": sched[1], "next": sched[2],
                 "last": None, "last_result": result, "command": _launchd_command(job),
-                "user": user, "file": path, "enabled": enabled}
+                "user": user, "file": path, "enabled": enabled,
+                "off_reason": "launchd hasn't loaded it." if enabled is False else None}
 
     # ---- the listing
+
+    @staticmethod
+    def _source(what, read, notes):
+        """One source's tasks; one that breaks becomes a note, not a failed listing."""
+        try:
+            return read(notes)
+        except Exception as exc:  # noqa: BLE001  (any surprise from a tool or a file)
+            why = str(exc)[:200] or type(exc).__name__
+            notes.append("The %s couldn't be read: %s" % (what, why))
+            return []
 
     def listing(self):
         notes, tasks = [], []
         if self._platform == "darwin":
-            tasks = self._launchd(notes) + self._own_crontab(notes)
+            tasks = (self._source("launchd jobs", self._launchd, notes)
+                     + self._source("crontab", self._own_crontab, notes))
         elif self._platform.startswith("linux"):
             if self._has_systemd():
-                tasks += self._timers(notes)
-            tasks += self._linux_cron(notes)
+                tasks += self._source("systemd timers", self._timers, notes)
+            tasks += self._source("cron tasks", self._linux_cron, notes)
+            if not self._elevated():
+                tasks += self._source("crontab", self._own_crontab, notes)
         tasks.sort(key=_sort_key)
         return {"tasks": tasks, "notes": notes}
