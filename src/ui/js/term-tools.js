@@ -83,8 +83,8 @@ export function createTermTools({ prefs, onPrefs, paste, canPaste }) {
     attrs: { type: "button", "data-lg-menu": menuId, "aria-haspopup": "menu", "aria-expanded": "false", "aria-controls": menuId },
   }, [icon("list"), h("span", { text: "Commands" })]);
 
-  function item(value, label, { detail, disabled } = {}) {
-    const b = h("button", { class: "sa-term-cmd-item", attrs: { type: "button", role: "menuitem", "data-value": value } }, [
+  function item(value, label, { detail, disabled, key } = {}) {
+    const b = h("button", { class: "sa-term-cmd-item", attrs: { type: "button", role: "menuitem", "data-value": value, "data-key": key || value } }, [
       h("span", { class: "lg-menu-label", text: label }),
       detail ? h("span", { class: "sa-term-cmd-text", text: detail }) : null,
     ]);
@@ -92,20 +92,21 @@ export function createTermTools({ prefs, onPrefs, paste, canPaste }) {
     return b;
   }
 
-  // Never while the menu is open: replacing its items would drop the keyboard focus. The change
-  // shows the next time it opens.
-  let stale = false;
-  new MutationObserver(() => {
-    if (stale && !menu.hasAttribute("data-lg-open")) render();
-  }).observe(menu, { attributes: true, attributeFilter: ["data-lg-open"] });
+  // The commands as the menu shows them, by item value: a pick pastes what was shown, never what
+  // the live list holds at that index now. Values are new on every render.
+  let shown = new Map();
+  let renders = 0;
 
+  // Also while the menu is open: the items are replaced in place and the focus goes back to the
+  // same command (by name and text), else the first item that can be picked.
   function render() {
-    if (menu.hasAttribute("data-lg-open")) {
-      stale = true;
-      return;
-    }
-    stale = false;
+    const open = menu.hasAttribute("data-lg-open");
+    const focused = open && menu.contains(document.activeElement)
+      ? document.activeElement.closest('[role="menuitem"]') : null;
+    const focusKey = focused ? focused.getAttribute("data-key") : null;
     const els = [];
+    const next = new Map();
+    const round = ++renders;
     if (model.status === "loading") {
       els.push(item("none", "Loading the saved commands…", { disabled: true }));
     } else if (model.status === "error") {
@@ -116,20 +117,30 @@ export function createTermTools({ prefs, onPrefs, paste, canPaste }) {
     } else {
       const off = !canPaste();
       if (off) els.push(item("none", "Start a shell to paste a command.", { disabled: true }));
-      model.commands.forEach((c, i) => els.push(item(`c${i}`, c.name, { detail: c.command, disabled: off })));
+      model.commands.forEach((c, i) => {
+        const value = `c${round}-${i}`;
+        next.set(value, c.command);
+        els.push(item(value, c.name, { detail: c.command, disabled: off, key: JSON.stringify([c.name, c.command]) }));
+      });
     }
     els.push(h("div", { class: "lg-menu-sep", attrs: { role: "separator" } }), item("edit", "Edit commands…"));
+    shown = next;
     menu.replaceChildren(...els);
+    if (!open) return;
+    const items = [...menu.querySelectorAll('[role="menuitem"]')];
+    for (const i of items) i.setAttribute("tabindex", "-1");
+    if (LadaGlass._float && LadaGlass._float.update) LadaGlass._float.update(menu);
+    if (!focused) return;
+    const usable = items.filter((i) => i.getAttribute("aria-disabled") !== "true");
+    const target = usable.find((i) => i.getAttribute("data-key") === focusKey) || usable[0];
+    if (target) target.focus({ preventScroll: true });
   }
 
   menu.addEventListener("lg-select", (event) => {
     const value = event.detail && event.detail.value;
     if (value === "retry") refresh();
     else if (value === "edit") openEditor(cmdBtn);
-    else if (/^c\d+$/.test(value || "")) {
-      const c = model.commands[Number(value.slice(1))];
-      if (c && canPaste()) paste(c.command);
-    }
+    else if (shown.has(value) && canPaste()) paste(shown.get(value));
   });
 
   function refresh() {
@@ -324,7 +335,7 @@ export function createTermTools({ prefs, onPrefs, paste, canPaste }) {
         const c = { name: r.name.value.trim(), command: r.command.value };
         const problem = checkCommand(c.name, c.command);
         r.setError(problem);
-        if (problem && !first) first = r.name.value.trim() ? r.command : r.name;
+        if (problem && !first) first = checkCommand(c.name, "x") ? r.name : r.command;
         return c;
       });
       if (first) {

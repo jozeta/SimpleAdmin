@@ -210,21 +210,90 @@ test("an over-long command is reported, not cut short, and lengths count charact
   expect(data.commands).toEqual([{ name: "😀".repeat(60), command: "ls" }]);
 });
 
-test("the open menu keeps the keyboard focus when the shell ends, and shows the change next time", async ({ page, server }) => {
+test("the open menu updates in place and keeps the keyboard focus", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  // The first load is held back: the menu opens on "Loading…".
+  let release;
+  const released = new Promise((done) => { release = done; });
+  let first = true;
+  await page.route("**/api/terminal/commands", async (route) => {
+    if (!first || route.request().method() !== "GET") return route.fallback();
+    first = false;
+    await released;
+    await route.fallback();
+  });
+  await login(page, server);
+  await page.evaluate(async () => {
+    await fetch("/api/terminal/commands", { method: "POST", headers: { "X-SimpleAdmin": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ version: 0, commands: [{ name: "Who", command: "whoami" }, { name: "Up", command: "uptime" }] }) });
+  });
+  await page.getByRole("link", { name: "Terminal" }).first().click();
+  await expect(page.locator(".sa-term-status")).toHaveText(/^Connected/, { timeout: 10000 });
+  await page.getByRole("button", { name: "Commands" }).click();
+  await expect(commandsMenu(page)).toContainText("Loading the saved commands…");
+  await expect(commandsMenu(page).getByRole("menuitem", { name: "Edit commands…" })).toBeFocused();
+  release();
+  // Still open, now with the commands; the focus stays on the item it was on.
+  const up = commandsMenu(page).getByRole("menuitem", { name: /Up/ });
+  await expect(up).toBeVisible();
+  await expect(commandsMenu(page).getByRole("menuitem", { name: "Edit commands…" })).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(up).toBeFocused();
+  // A command that is no longer usable hands the focus to the first item that is.
+  // The shell ends while it is open: greyed in place, the focus moves to what can still be used.
+  shell.socket.send(JSON.stringify({ type: "exit", code: 0 }));
+  await expect(commandsMenu(page)).toContainText("Start a shell to paste a command.");
+  await expect(commandsMenu(page).getByRole("menuitem", { name: "Edit commands…" })).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(commandsMenu(page).getByRole("menuitem", { name: "Edit commands…" })).toBeFocused();  // the only one
+});
+
+test("a click pastes the command it shows, even when the list changed under the open menu", async ({ page, server }) => {
   const shell = await fakeShell(page);
   await openTerminal(page, server);
-  await saveCommands(page, [["Who", "whoami"], ["Up", "uptime"]]);
-  await page.getByRole("button", { name: "Commands" }).focus();
-  await page.keyboard.press("Enter");
-  await page.keyboard.press("ArrowDown");
-  const up = commandsMenu(page).getByRole("menuitem", { name: /Up/ });
-  await expect(up).toBeFocused();
-  shell.socket.send(JSON.stringify({ type: "exit", code: 0 }));
-  await expect(page.locator(".sa-term-status")).toHaveText(/ended/);
-  await expect(up).toBeFocused();
-  await page.keyboard.press("Escape");
+  await saveCommands(page, [["A", "echo a"], ["B", "echo b"], ["C", "echo c"]]);
+  let release;
+  const released = new Promise((done) => { release = done; });
+  let held;
+  const heldDone = new Promise((done) => { held = done; });
+  let hold = true;
+  await page.route("**/api/terminal/commands", async (route) => {
+    if (!hold || route.request().method() !== "GET") return route.fallback();
+    hold = false;
+    held();
+    await released;
+    await route.fallback();
+  });
+  await page.getByRole("link", { name: "Files" }).first().click();
+  await page.getByRole("link", { name: "Terminal" }).first().click();
+  await heldDone;
+  // Another page inserts X before B; this menu opens on the old list, then the new one arrives.
+  await page.evaluate(async () => {
+    await fetch("/api/terminal/commands", { method: "POST", headers: { "X-SimpleAdmin": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ version: 1, commands: [{ name: "A", command: "echo a" }, { name: "X", command: "echo x" }, { name: "B", command: "echo b" }, { name: "C", command: "echo c" }] }) });
+  });
   await page.getByRole("button", { name: "Commands" }).click();
-  await expect(commandsMenu(page)).toContainText("Start a shell to paste a command.");
+  const b = commandsMenu(page).getByRole("menuitem", { name: /^B/ });
+  await expect(b).toBeVisible();
+  release();
+  await expect(commandsMenu(page).getByRole("menuitem", { name: /^X/ })).toBeVisible();
+  shell.sent.length = 0;
+  await b.click();
+  await expect.poll(() => shell.typed()).toBe("echo b");
+});
+
+test("a save with a too-long name puts the focus on the name", async ({ page, server }) => {
+  await fakeShell(page);
+  await openTerminal(page, server);
+  await page.getByRole("button", { name: "Commands" }).click();
+  await commandsMenu(page).getByRole("menuitem", { name: "Edit commands…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Saved commands" });
+  await dialog.getByRole("button", { name: "Add a command" }).click();
+  await dialog.getByLabel("Name", { exact: true }).fill("n".repeat(61));
+  await dialog.getByLabel("Command", { exact: true }).fill("ls");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog.getByText("The name is at most 60 characters.")).toBeVisible();
+  await expect(dialog.getByLabel("Name", { exact: true })).toBeFocused();
 });
 
 test("moving a row to the end keeps the focus on its other move button", async ({ page, server }) => {
