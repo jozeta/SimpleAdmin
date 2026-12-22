@@ -1037,7 +1037,8 @@ The server calls the limiter before it compares the password, so parallel reques
 - An address that signed in within the hour skips both global rules (not its own back-off) until its
   second failure since: one typo is forgiven. A sign-in resets the address's own count but its
   earlier failures stay in the 15 minutes the limits count, so it makes no room under them; the
-  sign-in itself is not counted.
+  sign-in itself is not counted and uses no shared try (its token goes back), and a neighbour's
+  failure on the same address in the meantime stays counted.
 - During a sustained flood past the hard limit, an owner without a recent sign-in, with no or one
   failure, competes for the shared tries only with the attacker's addresses without 2 failures in
   the last 15 minutes, and may get none for as long as those keep coming. The back-off state is in

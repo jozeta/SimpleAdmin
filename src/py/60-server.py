@@ -901,7 +901,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(password, str):
             raise _BadRequest(400, "bad_request", "Send the password as {\"password\": ...}.")
         ip = self.client_address[0]
-        wait = self.server.limiter.attempt(ip)
+        wait, ticket = self.server.limiter.attempt_ticket(ip)
         if wait > 0:
             retry = max(1, int(math.ceil(wait)))
             self._say_once("Login refused: too many attempts (from %s)")
@@ -913,7 +913,7 @@ class Handler(BaseHTTPRequestHandler):
             self._say_once("Login failed: wrong password (from %s)")
             self._error(401, "wrong_password", "Wrong password.")
             return
-        self.server.limiter.succeeded(ip)
+        self.server.limiter.succeeded(ip, ticket)
         self.server.idle.touch()
         token = self.server.sessions.create(self._client_ip(),
                                             browser_label(self.headers.get("User-Agent")))

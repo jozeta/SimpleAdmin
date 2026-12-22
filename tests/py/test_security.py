@@ -321,13 +321,50 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(len(lim._recent), before)  # the failures stay, the sign-in doesn't
         self.assertEqual(lim.count("10.1.1.1"), 0)  # its own count starts again
 
+    def test_a_neighbours_failure_between_attempt_and_sign_in_stays_counted(self):
+        lim = sa.LoginLimiter()
+        wait, ticket = lim.attempt_ticket("192.168.1.20")  # the owner's right password
+        self.assertEqual(wait, 0)
+        lim.attempt("192.168.1.20")  # meanwhile a neighbour behind the same address fails
+        lim.succeeded("192.168.1.20", ticket)
+        self.assertEqual(len(lim._recent), 1)
+        self.assertIsNot(lim._recent[0], ticket[0])  # the neighbour's entry is the one left
+
+    def test_a_sign_in_during_a_flood_gives_its_shared_try_back(self):
+        clock = Clock()
+        lim = sa.LoginLimiter(now=clock)
+        hard_flood(lim)
+        before = tokens(lim)
+        wait, ticket = lim.attempt_ticket("192.168.1.20")
+        self.assertEqual(wait, 0)
+        self.assertEqual(ticket[1], "fresh")
+        self.assertEqual(tokens(lim)["fresh"], before["fresh"] - 1)
+        lim.succeeded("192.168.1.20", ticket)
+        self.assertEqual(tokens(lim), before)
+        # never above the cap
+        lim.attempt_ticket("192.168.1.21")
+        lim._buckets["fresh"][0] = float(lim.BUCKET_SIZE)
+        _, ticket = lim.attempt_ticket("192.168.1.22")
+        lim._buckets["fresh"][0] = float(lim.BUCKET_SIZE)
+        lim.succeeded("192.168.1.22", ticket)
+        self.assertEqual(tokens(lim)["fresh"], lim.BUCKET_SIZE)
+
+    def test_a_refused_attempt_has_no_ticket(self):
+        lim = sa.LoginLimiter()
+        for _ in range(5):
+            lim.attempt("1.2.3.4")
+        wait, ticket = lim.attempt_ticket("1.2.3.4")
+        self.assertGreater(wait, 0)
+        self.assertIsNone(ticket)
+
     def test_correct_sign_ins_leave_the_limits_untouched(self):
         clock = Clock()
         lim = sa.LoginLimiter(now=clock)
         for i in range(200):  # 200 sign-ins in 15 minutes, from a few browsers
             ip = f"192.168.1.{i % 5 + 1}"
-            self.assertEqual(lim.attempt(ip), 0)
-            lim.succeeded(ip)
+            wait, ticket = lim.attempt_ticket(ip)
+            self.assertEqual(wait, 0)
+            lim.succeeded(ip, ticket)
             clock.t += 4
         self.assertEqual(lim._recent, [])
         self.assertEqual([lim.attempt("10.9.9.9") for _ in range(4)], [0, 0, 0, 0])
@@ -343,10 +380,12 @@ class SecurityTests(unittest.TestCase):
         due = clock.t
         for _ in range(2400):
             # the owner goes first; while the shared address waits, they try again each second
-            if clock.t >= due and lim.attempt("192.168.1.20") == 0:
-                lim.succeeded("192.168.1.20")  # the right password, counted up front
-                signins.append(clock.t)
-                due = clock.t + 60
+            if clock.t >= due:
+                wait, ticket = lim.attempt_ticket("192.168.1.20")
+                if wait == 0:
+                    lim.succeeded("192.168.1.20", ticket)  # the right password
+                    signins.append(clock.t)
+                    due = clock.t + 60
             for ip in attackers:
                 if lim.attempt(ip) == 0:
                     times.append(clock.t)

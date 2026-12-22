@@ -261,3 +261,15 @@ class OutsideErrorTests(ServerCase):
         rec.add(outside[0])
         self.assertEqual([e["message"] for e in rec.after(0)],
                          ["Logged in (from 10.0.0.1)", outside[0]])
+
+
+class LoginLimiterUseTests(ServerCase):
+    def test_login_hands_its_ticket_back(self):
+        server = self.start()
+        calls = []
+        real = server.limiter.succeeded
+        server.limiter.succeeded = lambda ip, ticket=None: (calls.append(ticket), real(ip, ticket))
+        self.browser()
+        self.assertEqual(len(calls), 1)
+        self.assertIsNotNone(calls[0])
+        self.assertEqual(server.limiter._recent, [])
