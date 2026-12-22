@@ -432,13 +432,13 @@ class ChangeTests(unittest.TestCase):
 class RunnerStdinTests(unittest.TestCase):
     def test_stdin_is_devnull_without_input(self):
         import unittest.mock as mock
-        done = subprocess.CompletedProcess([], 0, "", "")
+        done = subprocess.CompletedProcess([], 0, b"", b"")
         with mock.patch.object(subprocess, "run", return_value=done) as run:
             sa.Runner()(["/bin/true"])
             self.assertIs(run.call_args.kwargs.get("stdin"), subprocess.DEVNULL)
             self.assertNotIn("input", run.call_args.kwargs)
             sa.Runner()(["/bin/cat"], input="x")
-            self.assertEqual(run.call_args.kwargs.get("input"), "x")
+            self.assertEqual(run.call_args.kwargs.get("input"), b"x")
             self.assertNotIn("stdin", run.call_args.kwargs)
 
 

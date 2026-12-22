@@ -22236,10 +22236,13 @@ class Runner:
     def __call__(self, argv: List[str], input: Optional[str] = None,
                  timeout: float = 30) -> Tuple[int, str, str]:
         env = {"LC_ALL": "C", "PATH": ":".join(_TOOL_DIRS)}
-        kw = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
-        p = subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace",
-                           timeout=timeout, env=env, shell=False, **kw)
-        return p.returncode, p.stdout, p.stderr
+        kw = {"input": input.encode("utf-8")} if input is not None \
+            else {"stdin": subprocess.DEVNULL}
+        # bytes, decoded here: text mode's universal newlines would turn a \r in a field
+        # (a user's own GECOS) into a line break
+        p = subprocess.run(argv, capture_output=True, timeout=timeout, env=env, shell=False, **kw)
+        return (p.returncode, p.stdout.decode("utf-8", "replace"),
+                p.stderr.decode("utf-8", "replace"))
 
 
 def find_tool(name: str) -> Optional[str]:
