@@ -1253,10 +1253,13 @@ class Handler(BaseHTTPRequestHandler):
     def _api_files_copy(self, token):
         src, to, name = self._move_or_copy_fields()
         # each file copied counts as activity, so a long copy isn't cut off by the idle timeout
-        if self._files_call(self.server.files.copy, src, to, name,
-                            self._activity) is not _FAILED:
-            self._file_said("Copied %s to %s", src, _joined(to, name) if name else to)
-            self._respond(201)
+        result = self._files_call(self.server.files.copy, src, to, name, self._activity)
+        if result is not _FAILED:
+            left_out = result.get("hard_links", 0)
+            self._file_said("Copied %s to %s" + (" (%d hard-linked file%s left out)" % (
+                left_out, "" if left_out == 1 else "s") if left_out else ""),
+                src, _joined(to, name) if name else to)
+            self._json(201, {"hard_links": left_out})
 
     def _api_files_info(self, token):
         result = self._files_call(self.server.files.info, self._query().get("path", ""))

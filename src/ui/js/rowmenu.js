@@ -3,7 +3,8 @@
 // contextmenu event for a long press itself; iOS doesn't, so one is sent after HOLD_MS. The click
 // that ends a press and hold is swallowed, so lifting the finger doesn't also open the row.
 //   rowMenu(zone, {row: ".selector", items(rowEl|null) -> [item | "sep"], label, className})
-//     item: {label, icon, run(), danger}         -> {openAt(el), destroy()}
+//     item: {label, icon, run(), danger, disabled}  -> {openAt(el), destroy()}
+//     (disabled: greyed with aria-disabled; choosing it still runs run(), which explains why)
 // Labels go in as text.
 import { h, icon } from "./dom.js";
 
@@ -32,6 +33,7 @@ export function rowMenu(zone, { row, items, label, className = "" }) {
         h("span", { class: "lg-menu-label", text: item.label }),
       ]);
       if (item.danger) b.setAttribute("data-danger", "");
+      if (item.disabled) b.setAttribute("aria-disabled", "true");
       els.push(b);
     }
     while (els.length && els[els.length - 1].classList.contains("lg-menu-sep")) els.pop();

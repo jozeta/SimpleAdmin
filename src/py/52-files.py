@@ -1,8 +1,12 @@
 # Files section: everything the file browser and the editor do, confined to FILE_ROOT.
 # Paths cross the network relative to the root ("" is the root, "/"-separated); an absolute path
-# is never accepted or returned. Through-paths (list, read, download, write into) are resolved
-# with symlinks followed and must stay inside the root; an entry acted on itself (rename, delete,
-# a new name) has only its parent resolved, so a link is handled as a link, never its target.
+# is never accepted or returned. Through-paths (list, read, download) are resolved with symlinks
+# followed and must stay inside the root. A change (save, upload, new, rename, move, copy, delete,
+# permissions, owner) takes the folder's real path, which the listing gives: a path that goes
+# through a link is refused (409 through_link), and the folder is opened from the root one part at
+# a time without following a link, so a folder a local user swaps for a link can't move the change
+# somewhere else. The entry itself is acted on as itself: a link is handled as a link, never its
+# target, and never saved through.
 import errno
 import grp
 import io
@@ -171,13 +175,23 @@ class FileArea:
             raise self._outside()
         return real
 
+    def unlinked(self, rel):
+        """The real path of the folder rel for a change: rel must name it with no link on the
+        way (FilesError through_link otherwise), so the change acts where the admin looked."""
+        parts = _parts(rel)
+        real = self.inside(rel)
+        if not _same_place(real, os.path.join(self.root, *parts) if parts else self.root):
+            raise _through_link()
+        return real
+
     def entry(self, rel):
-        """(real parent folder, name) for acting on the entry itself, not where it points."""
+        """(real parent folder, name) for acting on the entry itself, not where it points. The
+        parent is named with no link on the way (unlinked); open it with _exact_folder_fd."""
         parts = _parts(rel)
         if not parts:
             raise FilesError(400, "bad_path", "That can't be done to the top folder.")
         name = check_name(parts[-1])
-        return self.inside("/".join(parts[:-1])), name
+        return self.unlinked("/".join(parts[:-1])), name
 
     def rel(self, real):
         return "" if real == self.root else os.path.relpath(real, self.root).replace(os.sep, "/")
@@ -222,20 +236,84 @@ class FileArea:
             raise FilesError(400, "not_a_folder", "That is a file, not a folder.")
         return fd
 
-    def _file_fd(self, real, doing):
-        """A descriptor of the regular file at real. Anything else (a device, a FIFO) is
-        refused before it is opened, because opening some devices already does something."""
+    def _exact_folder_fd(self, real, doing="open this folder", reading=False):
+        """A descriptor of the folder at real (a path inside the root with no links), opened
+        from the root's descriptor one folder at a time, never following a link: a folder on
+        the way swapped for a link since the path was resolved gives FilesError through_link
+        (or outside_root), and nothing is done. No path is compared by its spelling, so another
+        name the system has for a folder (macOS firmlinks) makes no difference. The folders on
+        the way are opened for search only where the system can (Linux O_PATH, macOS O_SEARCH),
+        so they needn't be listable; so is the last one with reading (it is then only used to
+        open a file in it), else it is opened for reading, as a change needs."""
+        parts = _parts(self.rel(real))
+        search = _search_flag()
+        fd = self._folder_fd(self.root, doing)  # checked to be the root (fd_path)
         try:
-            before = os.lstat(real)
-        except FileNotFoundError:
-            raise _not_found() from None
-        except PermissionError:
-            raise _denied(doing) from None
-        if stat.S_ISLNK(before.st_mode):
-            raise self._outside()  # real has every link resolved: this one appeared since
-        if not stat.S_ISREG(before.st_mode):
+            for i, part in enumerate(parts):
+                last = i == len(parts) - 1
+                access = os.O_RDONLY if last and not reading else (search or os.O_RDONLY)
+                try:
+                    nxt = os.open(part, access | _O_DIRECTORY | _O_NOFOLLOW | os.O_NONBLOCK,
+                                  dir_fd=fd)
+                except FileNotFoundError:
+                    raise _not_found() from None
+                except PermissionError:
+                    if not search and (reading or not last):
+                        raise _not_listable() from None
+                    raise _denied(doing) from None
+                except OSError as exc:
+                    if exc.errno not in (errno.ELOOP, errno.ENOTDIR):
+                        raise
+                    try:
+                        is_link = stat.S_ISLNK(os.stat(part, dir_fd=fd,
+                                                       follow_symlinks=False).st_mode)
+                    except OSError:
+                        is_link = False
+                    if is_link:
+                        target = os.path.realpath(os.path.join(self.root, *parts[:i + 1]))
+                        raise (_through_link() if self._within(target) else self._outside()) \
+                            from None
+                    raise FilesError(400, "not_a_folder", "That is a file, not a folder.") \
+                        from None
+                os.close(fd)
+                fd = nxt
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def _file_fd(self, real, doing):
+        """A descriptor of the regular file at real (every link resolved). Opened relative to a
+        checked descriptor of its folder, never by its full path: anything but a regular file
+        (a device, a FIFO) is refused before it is opened, because opening some devices already
+        does something."""
+        folder, name = os.path.split(real)
+        if real == self.root or not name:
             raise FilesError(400, "not_a_file", "Only files can be opened.")
-        fd = self._open_real(real, os.O_RDONLY, doing)
+        dfd = self._exact_folder_fd(folder, doing, reading=True)
+        try:
+            try:
+                before = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+            except FileNotFoundError:
+                raise _not_found() from None
+            except PermissionError:
+                raise _denied(doing) from None
+            if stat.S_ISLNK(before.st_mode):
+                raise self._outside()  # real has every link resolved: this one appeared since
+            if not stat.S_ISREG(before.st_mode):
+                raise FilesError(400, "not_a_file", "Only files can be opened.")
+            try:
+                fd = _open_regular_at(dfd, name)
+            except FileNotFoundError:
+                raise _not_found() from None
+            except PermissionError:
+                raise _denied(doing) from None
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise self._outside() from None
+                raise
+        finally:
+            os.close(dfd)
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (before.st_dev,
                                                                        before.st_ino):
@@ -246,19 +324,24 @@ class FileArea:
     # ---- reading
 
     def _kind(self, folder, name, st):
+        """(type, stat, link_to) of the entry name in folder (lstat st). A link inside the root
+        takes its target's type and stat, so a folder link opens; link_to is the target's path
+        relative to the root, None for anything else (or a link that points outside)."""
+        link_to = None
         if stat.S_ISLNK(st.st_mode):
             real = os.path.realpath(os.path.join(folder, name))
             if not self._within(real):
-                return "link", st
+                return "link", st, None
             try:
                 st = os.stat(real)
             except OSError:
-                return "link", st
+                return "link", st, None
+            link_to = self.rel(real)
         if stat.S_ISDIR(st.st_mode):
-            return "dir", st
+            return "dir", st, link_to
         if stat.S_ISREG(st.st_mode):
-            return "file", st
-        return "other", st
+            return "file", st, link_to
+        return "other", st, link_to
 
     def listing(self, rel):
         real = self.inside(rel)
@@ -272,13 +355,14 @@ class FileArea:
             entries = []
             for name in names:
                 try:
-                    st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
-                    kind, st = self._kind(folder, name, st)
+                    lst = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                    kind, st, link_to = self._kind(folder, name, lst)
                 except OSError:
                     continue  # gone since listdir
                 entries.append({"name": name, "type": kind,
                                 "size": st.st_size if kind == "file" else 0,
-                                "mtime": st.st_mtime})
+                                "mtime": st.st_mtime, "link": stat.S_ISLNK(lst.st_mode),
+                                "link_to": link_to})
         finally:
             os.close(dfd)
         entries.sort(key=lambda e: (e["type"] != "dir", e["name"].lower(), e["name"]))
@@ -320,7 +404,7 @@ class FileArea:
     # ---- changing
 
     def _parent_fd(self, rel_folder, doing):
-        return self._folder_fd(self.inside(rel_folder), doing)
+        return self._exact_folder_fd(self.unlinked(rel_folder), doing)
 
     def mkdir(self, rel, name):
         check_name(name)
@@ -338,7 +422,7 @@ class FileArea:
     def rename(self, rel, new_name):
         folder, name = self.entry(rel)
         check_name(new_name)
-        dfd = self._folder_fd(folder, "rename this")
+        dfd = self._exact_folder_fd(folder, "rename this")
         try:
             if not _lexists_at(dfd, name):
                 raise _not_found()
@@ -354,7 +438,7 @@ class FileArea:
 
     def delete(self, rel):
         folder, name = self.entry(rel)
-        dfd = self._folder_fd(folder, "delete this")
+        dfd = self._exact_folder_fd(folder, "delete this")
         try:
             try:
                 _check_depth(dfd, name)  # all of it first, so a refusal deletes nothing
@@ -366,12 +450,13 @@ class FileArea:
         finally:
             os.close(dfd)
 
-    def _temp_at(self, dfd):
-        """(fd, name) of a new private temp file in the folder dfd, never through a link."""
+    def _temp_at(self, dfd, mode=0o600):
+        """(fd, name) of a new temp file in the folder dfd, never through a link, created with
+        mode (less the umask): private unless it is a new file that gets the usual mode anyway."""
         for _ in range(16):
             name = ".sa-%s.tmp" % secrets.token_hex(8)
             try:
-                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o666,
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, mode,
                              dir_fd=dfd)
                 return fd, name
             except FileExistsError:
@@ -402,16 +487,19 @@ class FileArea:
     def _write_into(self, dfd, target, old, write, overwrite):
         """Writes a temp file with write(file), then places it at target. old is the stat of
         the regular file being replaced (or None): its permission bits are kept, never
-        setuid, setgid or sticky, and when running as root its owner and group too."""
-        fd, tmp = self._temp_at(dfd)
+        setuid, setgid or sticky, and when running as root its owner and group too. The temp
+        file replacing one is created private (0600) and gets the old file's owner and mode
+        before anything is written, so its content is never readable by more than the old
+        file's was; a new file is created with the usual mode (0666 less the umask)."""
+        fd, tmp = self._temp_at(dfd, 0o666 if old is None else 0o600)
         try:
             with os.fdopen(fd, "wb") as f:
-                write(f)
-                f.flush()
                 if old is not None:
                     if os.geteuid() == 0:  # before fchmod: a chown clears setuid anyway
                         os.fchown(f.fileno(), old.st_uid, old.st_gid)
                     os.fchmod(f.fileno(), stat.S_IMODE(old.st_mode) & 0o777)
+                write(f)
+                f.flush()
                 os.fsync(f.fileno())
             self._place(dfd, tmp, target, overwrite)
         except BaseException:
@@ -473,7 +561,7 @@ class FileArea:
     def _source(self, rel, doing):
         """(folder fd, name, lstat) of the entry rel itself (a link is not followed)."""
         folder, name = self.entry(rel)
-        sfd = self._folder_fd(folder, doing)
+        sfd = self._exact_folder_fd(folder, doing)
         try:
             st = os.stat(name, dir_fd=sfd, follow_symlinks=False)
         except FileNotFoundError:
@@ -547,13 +635,16 @@ class FileArea:
     def copy(self, rel, to, name, activity=None):
         """Copies the entry rel (a file, a folder with everything in it, or a link as a link)
         into the folder to, as name. Never replaces. Built under a temporary name and put in
-        place at the end, so a failed copy leaves nothing behind."""
+        place at the end, so a failed copy leaves nothing behind. Running as root, a file with
+        other names (hard links) is refused at the top (409 hard_link) and left out inside: it
+        could be a system file linked into a user's folder, which a copy would turn into an
+        ordinary file with one name. -> {hard_links}: how many were left out"""
         activity = activity or (lambda: None)
         if not _COPYING.acquire(blocking=False):
             raise FilesError(409, "busy", "Another copy is still running. Try again when it "
                                           "has finished.")
         try:
-            self._copy(rel, to, name, activity)
+            return self._copy(rel, to, name, activity)
         finally:
             _COPYING.release()
 
@@ -580,7 +671,7 @@ class FileArea:
                         raise _exists() from None
                     except PermissionError:
                         raise _denied("copy into this folder") from None
-                    return
+                    return {"hard_links": 0}
                 if kind == stat.S_IFDIR:
                     try:
                         _check_depth(sfd, sname)
@@ -598,7 +689,7 @@ class FileArea:
                 if vfs.f_bavail * vfs.f_frsize < need:
                     raise FilesError(507, "no_space", "There isn't enough free space for the "
                                                       "copy.")
-                self._copy_in(sfd, sname, kind, dfd, name, activity)
+                return self._copy_in(sfd, sname, kind, dfd, name, activity)
             finally:
                 os.close(dfd)
         finally:
@@ -606,20 +697,25 @@ class FileArea:
 
     def _copy_in(self, sfd, sname, kind, dfd, name, activity):
         tmp = ".sa-%s.tmp" % secrets.token_hex(8)
+        counts = {"hard_links": 0}
         try:
             if kind == stat.S_IFREG:
-                _copy_file_at(sfd, sname, dfd, tmp)
+                try:
+                    _copy_file_at(sfd, sname, dfd, tmp)
+                except _HardLink:
+                    raise _hard_link_refused() from None
                 activity()
                 self._place(dfd, tmp, name, False)
-                return
+                return counts
             os.mkdir(tmp, 0o700, dir_fd=dfd)
             modes = []  # (names from tmp, mode): set only once everything is copied
-            _copy_tree(sfd, sname, dfd, tmp, activity, 0, modes, ())
+            _copy_tree(sfd, sname, dfd, tmp, activity, 0, modes, (), counts)
             for parts, mode in modes:  # deepest first: each folder is added after its contents
                 _chmod_at(dfd, (tmp,) + parts, mode)
             if _lexists_at(dfd, name):  # a check, then the act: rename would replace an
                 raise _exists()         # empty folder that appeared in between
             os.rename(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+            return counts
         except PermissionError:
             _remove_own(dfd, tmp)
             raise _denied("copy into this folder") from None
@@ -780,11 +876,12 @@ class FileArea:
                         if found is not None:
                             hit, (line, snippet) = True, found
                     if hit:
-                        kind, st = self._kind(here, name, lst)
+                        kind, st, link_to = self._kind(here, name, lst)
                         results.append({"path": self.rel(os.path.join(here, name)), "kind": kind,
                                         "size": st.st_size if kind == "file" else 0,
                                         "mtime": st.st_mtime, "line": line,
-                                        "snippet": snippet})
+                                        "snippet": snippet, "link": stat.S_ISLNK(lst.st_mode),
+                                        "link_to": link_to})
                     if stat.S_ISDIR(lst.st_mode):
                         rule = entry_rule(os.path.join(here, name), lst.st_dev, here_dev, reads)
                         if rule is None:
@@ -892,7 +989,8 @@ class FileArea:
 
     def write_text(self, rel, text, expect):
         """Saves text at rel. expect {mtime_ns, size} must match the file on disk (else 409
-        changed); None saves anyway (a new file, or "Overwrite"). Keeps the file's mode.
+        changed); None saves anyway (a new file, or "Overwrite"). Keeps the file's mode. Never
+        saves through a link (400 is_link).
         mtime_ns travels as a string of digits: as a JSON number it would lose its last digits
         in a browser (above 2**53)."""
         if not isinstance(text, str):
@@ -901,15 +999,16 @@ class FileArea:
         if len(data) > MAX_TEXT_BYTES:
             raise FilesError(413, "too_large", "Files over 1 MB can't be saved here.")
         folder, name = self.entry(rel)
-        if os.path.islink(os.path.join(folder, name)):
-            real = self.inside(rel)  # an inside link: write its target, keep the link
-            folder, name = os.path.dirname(real), os.path.basename(real)
-        dfd = self._folder_fd(folder, "write in this folder")
+        dfd = self._exact_folder_fd(folder, "write in this folder")
         try:
             try:
                 st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
             except FileNotFoundError:
                 st = None
+            if st is not None and stat.S_ISLNK(st.st_mode):
+                # never saved through: a local user's link could point at a system file
+                raise FilesError(400, "is_link", "This is a link. Open the file it points to "
+                                                 "and save that instead.")
             if st is not None and not stat.S_ISREG(st.st_mode):
                 raise FilesError(400, "not_a_file", "Only files can be saved.")
             if st is not None:
@@ -1316,6 +1415,53 @@ def _change_child(dfd, name, on_fd, on_entry, depth, counts, dev):
     except (OSError, FilesError):
         counts["skipped"] += 1
 
+
+def _same_place(where, real):
+    """Whether the path a descriptor reports (where) is real. macOS names it as the disk stores
+    it, so there case and Unicode form may differ from what was asked for: on a disk that
+    ignores them both spellings name the same entries, so no link can hide in the difference."""
+    if where == real:
+        return True
+    return sys.platform == "darwin" and bool(where) and _fold(where) == _fold(real)
+
+
+def _search_flag():
+    """The open flag for a folder that is only passed through (needs no list permission):
+    Linux O_PATH, macOS O_SEARCH; 0 where this Python has neither (a build made with a macOS
+    SDK older than 13), and then such folders are opened for reading."""
+    return getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0)
+
+
+def _not_listable():
+    return FilesError(403, "permission_denied", "This folder can be entered but not listed, and "
+                                                "this Python can't open it any other way; "
+                                                "SimpleAdmin needs to list it to reach the files "
+                                                "below it. Start SimpleAdmin with sudo, or with a "
+                                                "Python built for macOS 13 or later.")
+
+
+def _through_link():
+    return FilesError(409, "through_link", "That path goes through a link, or a folder on it "
+                                           "was replaced by one. Open the folder again and "
+                                           "retry.")
+
+
+def _open_regular_at(dfd, name):
+    """A read descriptor of the regular file name in dfd, never through a link. On Linux it is
+    first opened with O_PATH (which opens nothing for real) and reopened only once it is
+    confirmed a regular file, so a device swapped in meanwhile is never opened."""
+    o_path = getattr(os, "O_PATH", 0)
+    if not o_path:
+        return os.open(name, os.O_RDONLY | os.O_NONBLOCK | _O_NOFOLLOW, dir_fd=dfd)
+    pfd = os.open(name, o_path | _O_NOFOLLOW, dir_fd=dfd)
+    try:
+        if not stat.S_ISREG(os.fstat(pfd).st_mode):
+            raise FilesError(409, "changed", "The file changed while it was opened.")
+        return os.open("/proc/self/fd/%d" % pfd, os.O_RDONLY | os.O_NONBLOCK)
+    finally:
+        os.close(pfd)
+
+
 def _same_entry(dfd, a, b):
     sa_, sb = (os.stat(n, dir_fd=dfd, follow_symlinks=False) for n in (a, b))
     return (sa_.st_dev, sa_.st_ino) == (sb.st_dev, sb.st_ino)
@@ -1414,12 +1560,15 @@ def _group(gid):
 def _copy_file_at(sfd, sname, dfd, dname):
     """Copies the regular file sname (in sfd) to a new dname (in dfd): never through a link,
     never over anything. Keeps the permission bits (not setuid, setgid, sticky) and the
-    modified time."""
+    modified time. As root a file with other names (st_nlink > 1) raises _HardLink before
+    anything is made."""
     src = os.open(sname, os.O_RDONLY | os.O_NONBLOCK | _O_NOFOLLOW, dir_fd=sfd)
     try:
         st = os.fstat(src)
         if not stat.S_ISREG(st.st_mode):
             raise FilesError(409, "changed", "It changed while being copied.")
+        if os.geteuid() == 0 and st.st_nlink > 1:
+            raise _HardLink()
         if _fs_type(st.st_dev) in PSEUDO_FS:
             raise _no_system_copy()
         dst = os.open(dname, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o600,
@@ -1440,10 +1589,11 @@ def _copy_file_at(sfd, sname, dfd, dname):
         os.close(src)
 
 
-def _copy_tree(sfd, sname, dfd, dname, activity, depth, modes, parts):
+def _copy_tree(sfd, sname, dfd, dname, activity, depth, modes, parts, counts):
     """Copies what the folder sname (in sfd) holds into the new, empty folder dname (in dfd),
     through descriptors opened without following links. Links are copied as links; devices,
-    FIFOs and sockets are skipped. Folders stay 0700 while copying (so a failure can always be
+    FIFOs and sockets are skipped; as root, files with other names (hard links) too, counted in
+    counts["hard_links"]. Folders stay 0700 while copying (so a failure can always be
     cleaned up); their own permission bits go into modes as (parts, mode), set by the caller
     once everything is copied."""
     if depth >= MAX_DELETE_DEPTH:
@@ -1460,9 +1610,13 @@ def _copy_tree(sfd, sname, dfd, dname, activity, depth, modes, parts):
                 elif stat.S_ISDIR(st.st_mode):
                     os.mkdir(child, 0o700, dir_fd=tfd)
                     _copy_tree(cfd, child, tfd, child, activity, depth + 1, modes,
-                               parts + (child,))
+                               parts + (child,), counts)
                 elif stat.S_ISREG(st.st_mode):
-                    _copy_file_at(cfd, child, tfd, child)
+                    try:
+                        _copy_file_at(cfd, child, tfd, child)
+                    except _HardLink:
+                        counts["hard_links"] += 1
+                        continue
                     activity()
             modes.append((parts, stat.S_IMODE(mode) & 0o777))
         finally:

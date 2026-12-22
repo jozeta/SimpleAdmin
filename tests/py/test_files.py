@@ -80,7 +80,7 @@ class ListingTests(Tree):
         self.assertEqual(by["out-link"]["type"], "link")  # one that leaves it can't be opened
         self.assertIsInstance(by["b.bin"]["mtime"], (int, float))
         for e in body["entries"]:
-            self.assertEqual(set(e), {"name", "type", "size", "mtime"})
+            self.assertEqual(set(e), {"name", "type", "size", "mtime", "link", "link_to"})
 
     def test_listing_a_subfolder_and_refusals(self):
         self.assertEqual([e["name"] for e in self.area.listing("docs")["entries"]],
@@ -322,12 +322,12 @@ class TextTests(Tree):
         self.refused(self.area.write_text, "docs/x.txt", "a",
                      {"mtime_ns": 1, "size": 1}, codes=("changed",))
 
-    def test_save_through_an_inside_link_keeps_the_link(self):
+    def test_never_saves_through_an_inside_link(self):
         os.symlink(os.path.join(self.root, "docs", "a.txt"), os.path.join(self.root, "a-link"))
-        self.area.write_text("a-link", "via link\n", None)
+        self.refused(self.area.write_text, "a-link", "via link\n", None, codes=("is_link",))
         self.assertTrue(os.path.islink(os.path.join(self.root, "a-link")))
         with open(os.path.join(self.root, "docs", "a.txt")) as f:
-            self.assertEqual(f.read(), "via link\n")
+            self.assertEqual(f.read(), "hello\n")
 
 
 class RaceTests(Tree):

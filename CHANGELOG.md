@@ -4,6 +4,13 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+- Fixed (security): a change in Files (delete, permissions, owner, save, upload, rename, move, copy) is refused when its path goes through a link, also when a local user swaps one of their folders for a link after the admin opened it, so running as root it can no longer be redirected onto a system folder.
+- Fixed (security): saving or replacing a file no longer writes the new content into a temp file others can read: it is created private and gets the old file's owner and permissions first.
+- Fixed (security): running as root, a copy leaves out files with other names (hard links), as permission and owner changes already did, and says how many; copying one such file is refused.
+- Fixed (security): Files shows a link as a link, with where it points; a link to a file opens the file it points to in its folder and is never edited or saved through.
+- Fixed (security): a download or the editor opens a file relative to its checked folder, so a folder swapped for a link can't make SimpleAdmin open a device.
+- Fixed: a file whose modification time lies beyond what the browser can show no longer stops its folder from listing in Files; its time shows as unknown.
+
 ## 0.7.3 (2026-12-22)
 
 - Fixed: below 1024 px (a tablet in portrait), Processes lists programs as cards, so names and the tree stay readable (the table's Name column was too narrow there).

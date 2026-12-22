@@ -111,7 +111,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/users/<name>/password` `{password}` | as above | `204` |
 | `POST /api/users/<name>/lock` `{locked, end_sessions}` | as above | `204`, or `200 {warning}` when the change worked only in part (see "Lock and unlock") |
 | `POST /api/users/<name>/delete` `{keep_home}` | as above | `204` |
-| `GET /api/files?path=` | session; `files` on | `{path, root_name, fold_case, entries:[{name, type, size, mtime}]}` (see "Files") |
+| `GET /api/files?path=` | session; `files` on | `{path, root_name, fold_case, entries:[{name, type, size, mtime, link, link_to}]}` (see "Files") |
 | `GET /api/files/download?path=` | as above | `200` the file's bytes, `application/octet-stream`, `Content-Disposition: attachment` |
 | `POST /api/files/upload?path=&name=&overwrite=1` raw body | session + origin + header; `files` on | `201`; `409 exists` without `overwrite=1`; `409 is_folder`; `507 no_space`; `411 length_required` |
 | `POST /api/files/mkdir` `{path, name}` | as above | `201`; `409 exists` |
@@ -119,14 +119,14 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/files/delete` `{path}` | as above | `204` (a folder with everything in it; a link, never its target) |
 | `POST /api/files/new` `{path, name}` | as above | `201` an empty file; `409 exists` |
 | `POST /api/files/move` `{from, to, name?}` | as above | `204`; `409 exists`; `400 into_itself`; `400 other_disk` |
-| `POST /api/files/copy` `{from, to, name?}` | as above | `201`; `409 exists`; `400 into_itself`; `400 too_deep`; `400 too_many`; `409 busy`; `507 no_space` |
+| `POST /api/files/copy` `{from, to, name?}` | as above | `201 {hard_links}`; `409 hard_link`; `409 exists`; `400 into_itself`; `400 too_deep`; `400 too_many`; `409 busy`; `507 no_space` |
 | `GET /api/files/info?path=` | session; `files` on | `{name, path, type, size, items, partial, mtime, ctime, created, mode, mode_octal, owner, group, link_inside, system}` |
-| `GET /api/files/search?path=&q=&content=0\|1&id=` | session; `files` on | `{results:[{path, kind, size, mtime, line, snippet}], truncated, reason, skipped}`; `429 busy` (see "Search") |
+| `GET /api/files/search?path=&q=&content=0\|1&id=` | session; `files` on | `{results:[{path, kind, size, mtime, line, snippet, link, link_to}], truncated, reason, skipped}`; `429 busy` (see "Search") |
 | `POST /api/files/search/cancel` `{id}` | session + origin + header; `files` on; allowed in read-only mode | `204`: this session's running search with that `id` stops |
 | `POST /api/files/chmod` `{path, mode, recursive}` | session + origin + header; `files` on | `200 {changed, skipped, hard_links}`; `400 bad_mode`; `400 special_bits`; `400 is_link`; `409 hard_link`; `400 too_many` |
 | `POST /api/files/chown` `{path, owner, group, recursive}` | as above; root only | `200 {changed, skipped, hard_links}`; `403 not_elevated`; `400 unknown_user`; `400 unknown_group`; `400 is_link`; `409 hard_link` |
 | `GET /api/files/text?path=` | session; `files` and `editor` on | `{text, mtime_ns, size}`; `413 too_large` over 1 MiB; `415 not_text` |
-| `POST /api/files/text` `{path, text, expect}` | session + origin + header; `files` and `editor` on | `200 {mtime_ns, size}`; `409 changed`; `413 too_large` |
+| `POST /api/files/text` `{path, text, expect}` | session + origin + header; `files` and `editor` on | `200 {mtime_ns, size}`; `409 changed`; `409 through_link`; `400 is_link`; `413 too_large` |
 | `GET /api/processes[?auto=1]` | session; `processes` on | `{me, elevated, total_mem, processes:[{pid, ppid, name, user, cpu_pct, mem, command, start, path, files_path}]}` (see "Processes"); `auto=1` is not activity |
 | `POST /api/processes/end` `{pid, start, force}` | session + origin + header; `processes` on | `204`; `400 protected`; `404 not_found`; `409 changed`; `403 not_elevated` / `permission_denied` |
 | `GET /api/processes/ports[?auto=1]` | session; `processes` on | `{ports:[{proto, family, local, local_port, remote, remote_port, state, pid, name, user}], complete}` (see "Ports and connections"); `auto=1` is not activity |
@@ -372,22 +372,41 @@ Implemented by the Python server (macOS and Linux); the Windows server gets the 
 is built. Every `path` is relative to `FILE_ROOT`, with `/` between parts; `""` is `FILE_ROOT`
 itself. A leading `/`, an empty, `.` or `..` part, or a NUL gives `400 bad_path`; a query name given
 twice gives `400 bad_request`. A path that leads outside `FILE_ROOT`, also through a link, gives
-`403 outside_root`. A link inside the root works as its target; a link that points outside (or
-nowhere) is listed with `type` `link` and can only be renamed or deleted (deleting it never touches
-its target). Names (`name`) are one part: not `.` or `..`, no `/` or NUL, at most 255 bytes,
+`403 outside_root`. For reading (list, download, the editor's read, search's start) a link inside
+the root works as its target; a link that points outside (or nowhere) is listed with `type` `link`
+and can only be renamed or deleted (deleting it never touches its target). A change (save, upload,
+new, mkdir, rename, move, copy, delete, chmod, chown, info) needs its folder's real path, as the
+listing's `path` gives it: a path that goes through a link (one sent as such, or a folder a local
+user swapped for a link since it was listed) is refused with `409 through_link` before anything is done,
+so the change can't be moved from that user's folder onto a system one. Names (`name`) are one part: not `.` or `..`, no `/` or NUL, at most 255 bytes,
 otherwise `400 bad_name`. A missing entry gives `404 not_found`; no permission gives
 `403 permission_denied` with what couldn't be done.
 
 `root_name` is the root's own name for display: `/` for the whole disk on macOS and Linux, the
 drive (`C:`) on Windows, otherwise the root folder's last part; never its full path. `fold_case` is `true` when the disk treats names that differ only in case as one (macOS by
 default), so a client can spot a clash before uploading. `entries` lists folders first, then by name (case-insensitive); `type` is `dir`, `file`, `link` or
-`other`, `size` is bytes (0 except for files), `mtime` Unix seconds. `path` in the answer is the
-folder's real path relative to the root (a link inside the root is resolved).
+`other`, `size` is bytes (0 except for files), `mtime` Unix seconds (it can be outside what a
+browser date holds: the web app then shows the time as unknown). `link` is `true` when the entry
+itself is a symlink, whatever its `type` (a link inside the root has its target's `type`, so a
+folder link opens); `link_to` is then the target's path relative to the root, or `null` when it
+points outside or nowhere (and for anything that isn't a link). Search results carry the same
+`link` and `link_to`. `path` in the answer is the folder's real path relative to the root (a link
+inside the root is resolved).
 
 Every change is made through a descriptor of the folder it touches, opened without following a
-link and checked to be inside the root (macOS `F_GETPATH`, Linux `/proc/self/fd`), so a folder
-swapped for a link after the path check can't send a write or delete outside. Where a descriptor's
-path can't be read the request fails with `500 cannot_verify` rather than going ahead.
+link: from the root's descriptor (checked with macOS `F_GETPATH`, Linux `/proc/self/fd`) one folder
+at a time, each opened relative to the last without following a link, so a folder swapped for a
+link after the path check can't send a write or delete anywhere else (`409 through_link`, or
+`403 outside_root` when the link leads out of the root). No path is compared by its spelling, so a
+folder's other names (macOS firmlinks such as `/System/Volumes/Data/private/etc`) work. Folders on
+the way are opened for search only (Linux `O_PATH`, macOS `O_SEARCH`), so they needn't be
+listable. A download or the editor's read opens the file relative to its folder's descriptor
+reached that way, never by its full path (on Linux first with `O_PATH`, reopened only once it is
+known to be a regular file), never by path. A Python without `O_PATH` or `O_SEARCH` (a macOS
+build made with an SDK older than macOS 13) opens the folders on the way for reading instead, so a
+folder that can be entered but not listed (such as a `0711` home folder) is refused with
+`403 permission_denied` and a message saying so; root is not affected. Where the root's descriptor path can't be read the request fails with
+`500 cannot_verify` rather than going ahead.
 
 System files: on Linux a file on a pseudo filesystem (`proc`, `sysfs` and the like, told by its
 device in `/proc/self/mountinfo`) makes up its size, so download and the editor read it (and any file that reports size 0) to its end
@@ -428,8 +447,11 @@ digits, so a browser keeps every digit (as a JSON number it would round above 2^
 `expect` `{mtime_ns, size}` from the last read or save; if the file on disk differs the answer is
 `409 changed` and nothing is written. The web app shows a file with CRLF line endings with LF and
 saves it with CRLF again. `expect: null` saves anyway (a new file, or "Overwrite").
-Saving keeps the file's permissions, writes the target of a link inside the root (the link stays),
-and replaces the file atomically. The save body may be up to `6 × 1 MiB + 64 KiB` (worst-case JSON
+Saving keeps the file's permissions and replaces the file atomically. It never writes through a
+link (`400 is_link`): a link a local user planted could point at a system file. Open the file it
+points to (the listing's `link_to`) and save that. A save or upload that replaces a file writes a
+temp file created private (`0600`) that gets the old file's owner and permissions before any
+content is written, so the content is never readable by more accounts than the old file's was. The save body may be up to `6 × 1 MiB + 64 KiB` (worst-case JSON
 escaping) and has 60 s to arrive; other JSON bodies stay at 64 KiB and 15 s.
 
 New file, move, copy and properties: `new` creates an empty file (never through a link, never
@@ -441,7 +463,9 @@ another disk is refused (`400 other_disk`) rather than copied and deleted. A cop
 temporary `.sa-<hex>.tmp` name in the destination and renamed into place at the end, so a failed copy
 leaves nothing behind; links inside are copied as links (never followed), devices, FIFOs and sockets
 are skipped, permission bits are kept without setuid, setgid or sticky, and the modified time is
-kept. Folders are 0700 while the copy is built and get their own permissions at the end, so a failed
+kept. Running as root, a file with other names (hard links, `st_nlink > 1`) may be a system file
+linked into a user's folder: copying it is refused at the top (`409 hard_link`) and, inside a
+folder, it is left out and counted. The answer is `201 {hard_links}`: how many were left out. Folders are 0700 while the copy is built and get their own permissions at the end, so a failed
 copy of read-only folders can still be removed. Free space, depth (64 levels) and size (at most
 100 000 items, counted in at most 30 s; else `400 too_many`) are checked first. Only one copy runs
 at a time (`409 busy`), so two can't both pass the free-space check. Each file copied counts as

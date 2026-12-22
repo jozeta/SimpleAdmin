@@ -86,7 +86,15 @@ The design limits who can reach the login, protects the session, and keeps each 
    regular file with other names (hard links, `st_nlink > 1`, checked on the descriptor that is
    changed) is refused (`409 hard_link`) or, inside a folder, skipped and counted: a user could
    have linked a system file such as `/etc/shadow` into their own folder. Without root there is no
-   such rule, since the kernel only lets an account change its own files.
+   such rule, since the kernel only lets an account change its own files. A copy made as root
+   leaves such files out the same way (`409 hard_link` at the top). Every change needs its
+   folder's real path: a path through a link, or a folder a local user swaps for a link meanwhile,
+   is refused (`409 through_link`): the folder is opened from the root one part at a time without
+   following a link. The editor never saves
+   through a link (`400 is_link`), and a link is shown as one, with where it points. A file being
+   replaced is rewritten through a temp file created `0600` that gets the old file's owner and mode
+   before any content, and a download or editor read opens the file relative to its checked
+   folder (Linux: `O_PATH` first), so a device swapped in is never opened.
    Services: start, stop and restart take a unit or job id that must be in the current listing
    before any tool runs.
    Logs: searches are read-only; a regular expression that could run for ever (a repeat inside a
