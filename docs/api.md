@@ -1055,9 +1055,20 @@ With `updates` on, the answer also has `updates: {checking, checked_at}` so the 
 a check when there has been none (`checked_at` null) and look again while one runs. A look at
 the checks never starts one.
 
-Windows: not built yet; it gets the same endpoint and shape (Defender, firewall profiles,
-BitLocker, Windows Update). Until then it answers `501 not_supported` ("Not available on Windows
-yet."), and the page shows that sentence.
+**On Windows**, after `https`, `password` and `network`, all read without administrator rights:
+
+| id | reads |
+| --- | --- |
+| `firewall` | whether Windows Firewall is on for domain, private and public networks (`HNetCfg.FwPolicy2`) |
+| `antivirus` | another program Windows' security center lists as on, else Microsoft Defender's status: real-time protection off, or definitions over 7 days old, need attention |
+| `disk_encryption` | how Explorer sees the system drive (BitLocker, device encryption); `unknown` when Windows doesn't say, as on Windows Home without device encryption |
+| `auto_updates` | turned off by a policy, the service disabled, or paused |
+| `uac` | User Account Control off, or never asking |
+| `smb1` | the SMB 1 client or server on |
+| `secure_boot` | left out on a computer without it |
+| `auto_login`, `guest` | Winlogon's `AutoAdminLogon`; the guest account, by its number |
+| `sharing` | Remote Desktop, OpenSSH Server and Windows Remote Management |
+| `updates` | as above |
 
 ## Updates
 

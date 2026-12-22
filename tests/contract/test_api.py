@@ -895,7 +895,6 @@ class ProcessDetailsTests(ContractCase):
                         "an automatic refresh kept the server up")
 
 
-@unittest.skipIf(KIND == "ps", "Windows security checks follow the Windows server (CLAUDE.md)")
 class SecurityTests(ContractCase):
     STATES = {"ok", "attention", "unknown"}
 
@@ -913,11 +912,10 @@ class SecurityTests(ContractCase):
             self.assertIn(check["state"], self.STATES, check)
             self.assertIsInstance(check["how"], str)
         self.assertIs(client.get("/api/system").json()["features"]["security"], True)
-        if KIND == "py":  # the Windows server gets updates with the Windows backend
-            # never checked here (nothing starts a check but POST /api/updates/check)
-            self.assertEqual(body["updates"], {"checking": False, "checked_at": None})
-            item = next(c for c in body["checks"] if c["id"] == "updates")
-            self.assertEqual(item["state"], "unknown")
+        # never checked here (nothing starts a check but POST /api/updates/check)
+        self.assertEqual(body["updates"], {"checking": False, "checked_at": None})
+        item = next(c for c in body["checks"] if c["id"] == "updates")
+        self.assertEqual(item["state"], "unknown")
 
     def test_security_reflects_the_settings(self):
         _, client = self.logged_in(PASSWORD="", ALLOW_EMPTY_PASSWORD=True)
@@ -1602,8 +1600,6 @@ class UpdatesTests(ContractCase):
         self.assertEqual(client.post("/api/updates/check", {}).status, 403)
         self.assertEqual(client.post("/api/updates/install", {"source": "apt"}).status, 403)
         self.assertEqual(client.get("/api/updates/job").status, 403)
-        if KIND == "ps":
-            return  # the Security section follows
         checks = client.get("/api/security").json()
         self.assertNotIn("updates", checks)
         self.assertNotIn("updates", [c["id"] for c in checks["checks"]])
@@ -1785,7 +1781,7 @@ class NotOnWindowsYetTests(ContractCase):
         features = client.get("/api/system").json()["features"]
         self.assertEqual([name for name, on in features.items() if on],
                          ["dashboard", "files", "editor", "processes", "terminal", "services",
-                          "logs", "updates", "power"])
+                          "logs", "updates", "power", "security"])
         self.assertEqual({name for name, on in features.items() if not on},
                          {"users"})
 
@@ -1798,15 +1794,13 @@ class NotOnWindowsYetTests(ContractCase):
 
     def test_routes_without_a_switch_say_so(self):
         running, client = self.logged_in()
-        for method, path in (("GET", "/api/security"), ("GET", "/api/security?auto=1"),
-                             ("GET", "/api/hardware"), ("GET", "/api/hardware?refresh=1")):
+        for method, path in (("GET", "/api/hardware"), ("GET", "/api/hardware?refresh=1")):
             with self.subTest(path=path):
                 resp = client.request(method, path)
                 self.assertEqual((resp.status, resp.json()),
                                  (501, {"error": "not_supported", "message": self.TEXT}))
-        self.assertEqual(running.client().get("/api/security").status, 401)
+        self.assertEqual(running.client().get("/api/hardware").status, 401)
         self.assertEqual(client.post("/api/sessions/end", origin=None).status, 403)
-        self.assertEqual(client.post("/api/security").status, 405)
 
     def test_hardware_belongs_to_the_dashboard(self):
         _, client = self.logged_in(FEATURES={"dashboard": False})

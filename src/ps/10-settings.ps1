@@ -1,5 +1,5 @@
 # Settings: validates the config block values (same rules and messages as the Python server).
-$SaFeatureNames = @('dashboard', 'files', 'editor', 'processes', 'terminal', 'services', 'logs', 'updates', 'power', 'users')
+$SaFeatureNames = @('dashboard', 'files', 'editor', 'processes', 'terminal', 'services', 'logs', 'updates', 'power', 'users', 'security')
 $SaSettingNames = @('PASSWORD', 'ALLOW_EMPTY_PASSWORD', 'PORT', 'BIND', 'HTTPS', 'FILE_ROOT', 'IDLE_TIMEOUT_MINUTES', 'ALLOWED_NETWORKS', 'SHELL', 'FEATURES', 'STATE_DIR',
     'SESSION_TIMEOUT_MINUTES', 'DASHBOARD_REFRESH_SECONDS', 'PROCESSES_REFRESH_SECONDS', 'MAX_TERMINALS', 'LOG_FILE', 'READ_ONLY')
 

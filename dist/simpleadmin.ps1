@@ -46,6 +46,7 @@ $FEATURES = @{
     services  = $true   # Services: start, stop and restart Windows services
     logs      = $true   # Logs: read the Windows event logs
     users     = $true   # Users: accounts and groups
+    security  = $true   # Security: read-only checks of this computer's protections
     updates   = $true   # Updates: see and install Windows updates
     power     = $true   # Power: restart and shut down this computer
 }
@@ -23824,7 +23825,7 @@ namespace SimpleAdmin
     public sealed class ServerOptions
     {
         public static readonly string[] FeatureNames = {
-            "dashboard", "files", "editor", "processes", "terminal", "services", "logs", "updates", "power", "users",
+            "dashboard", "files", "editor", "processes", "terminal", "services", "logs", "updates", "power", "users", "security",
         };
 
         public string Password = "";
@@ -24081,7 +24082,8 @@ namespace SimpleAdmin
         const string FeatureOffText = "This feature is turned off in the settings (FEATURES).";
         const string ReadOnlyText = "SimpleAdmin runs in read-only mode (READ_ONLY in its settings).";
         // The sections with a Windows backend: the others are reported off, so the menu hides them.
-        static readonly HashSet<string> Built = new HashSet<string>(StringComparer.Ordinal) { "dashboard", "files", "editor", "processes", "terminal", "services", "logs", "updates", "power" };
+        static readonly HashSet<string> Built = new HashSet<string>(StringComparer.Ordinal) {
+            "dashboard", "files", "editor", "processes", "terminal", "services", "logs", "updates", "power", "security" };
         // ?auto=1 on these: a page refreshing itself, not activity
         static readonly HashSet<string> AutoRefreshPaths = new HashSet<string>(StringComparer.Ordinal) {
             "/api/processes", "/api/processes/ports", "/api/updates", "/api/updates/job", "/api/security" };
@@ -24573,6 +24575,7 @@ namespace SimpleAdmin
             if (path == "/api/files/text") return "editor";
             if (path == "/api/files" || path.StartsWith("/api/files/", StringComparison.Ordinal)) return "files";
             if (path == "/api/power") return "power";
+            if (path == "/api/security") return "security";
             if (path == "/api/updates" || path.StartsWith("/api/updates/", StringComparison.Ordinal)) return "updates";
             if (path == "/api/logs" || path.StartsWith("/api/logs/", StringComparison.Ordinal) || path == "/ws/logs") return "logs";
             if (path == "/ws/terminal" || path.StartsWith("/api/terminal/", StringComparison.Ordinal)) return "terminal";
@@ -24591,7 +24594,7 @@ namespace SimpleAdmin
         // Routes the page asks for whatever the features say, without a Windows backend yet.
         static bool NotBuilt(string path)
         {
-            return path == "/api/security" || path == "/api/hardware";
+            return path == "/api/hardware";
         }
 
         // False, after answering 403 feature_off, if FEATURES turns this path's feature off.
@@ -24708,6 +24711,7 @@ namespace SimpleAdmin
                 case "/api/sessions": SendJson(c, r, 200, Obj("sessions", Sessions.Listing(token)), null); break;
                 case "/api/sessions/end": EndSessions(c, r, token); break;
                 case "/api/power": ApiPower(c, r); break;
+                case "/api/security": ApiSecurity(c, r); break;
                 case "/api/updates": case "/api/updates/check": case "/api/updates/install": case "/api/updates/job":
                 case "/api/updates/history": ApiUpdates(c, r); break;
                 case "/api/logs": case "/api/logs/summary": case "/api/logs/files": ApiLogs(c, r, token); break;
@@ -28837,7 +28841,7 @@ namespace SimpleAdmin
         }
     }
 
-    public sealed class Updates
+    public sealed partial class Updates
     {
         const int KeepLines = 5000, LineMax = 2000;
         const double IdleHoldSeconds = 4 * 3600;  // an install holds off the idle timeout this long at most
@@ -29422,6 +29426,112 @@ namespace SimpleAdmin
         }
     }
 }
+
+// GET /api/security: SimpleAdmin's own settings, the checks of Windows (src/ps/60-security.ps1)
+// and the last updates check.
+namespace SimpleAdmin
+{
+    using System;
+    using System.Collections.Generic;
+    using System.Collections.Specialized;
+
+    public sealed partial class Updates
+    {
+        // The Security section's "Updates" item, from the last check.
+        public OrderedDictionary SummaryCheck()
+        {
+            OrderedDictionary body = State();
+            if (body["checked_at"] == null)
+                return Server.Check("updates", "Updates", "unknown", (bool)body["checking"] ? "Checking for updates... this can take a minute." : "Updates haven't been checked yet.", "");
+            int waiting = 0, security = 0, restarts = 0, answered = 0;
+            List<string> failed = new List<string>(), skipped = new List<string>();
+            string error = null;
+            foreach (OrderedDictionary s in (OrderedDictionary[])body["sources"])
+            {
+                if ((bool)s["skipped"]) { skipped.Add(s["name"] + " wasn't checked: " + s["note"]); continue; }
+                if (!string.IsNullOrEmpty((string)s["error"])) { failed.Add((string)s["name"]); error = error ?? (string)s["error"]; continue; }
+                answered++;
+                foreach (OrderedDictionary u in (OrderedDictionary[])s["updates"])
+                {
+                    waiting++;
+                    if ((bool)u["security"]) security++;
+                    if ((bool)u["restart"]) restarts++;
+                }
+            }
+            if (answered == 0) return Server.Check("updates", "Updates", "unknown", "The update tools couldn't be asked: " + (error ?? string.Join(" ", skipped.ToArray())), "");
+            bool restart = (bool)body["restart_needed"];
+            List<string> parts = new List<string>();
+            if (waiting == 0) parts.Add(skipped.Count > 0 ? "No updates are waiting in what was checked." : "No updates are waiting.");
+            else parts.Add(waiting + (waiting == 1 ? " update is waiting" : " updates are waiting") + (security > 0 ? " (" + security + " for security)." : "."));
+            if (restarts > 0) parts.Add(restarts + (restarts == 1 ? " of them restarts the computer." : " of them restart the computer."));
+            if (restart) parts.Add("A restart is needed to finish installing updates.");
+            if (failed.Count > 0) parts.Add(string.Join(", ", failed.ToArray()) + " couldn't be checked.");
+            parts.AddRange(skipped);
+            return Server.Check("updates", "Updates", waiting > 0 || restart ? "attention" : failed.Count > 0 ? "unknown" : "ok", string.Join(" ", parts.ToArray()),
+                waiting > 0 ? "See them, and install them, on the Updates page." : restart ? "Restart this computer (Power) when it suits." : "");
+        }
+    }
+
+    public sealed partial class Server
+    {
+        const double ChecksReuseSeconds = 10;
+        readonly object checksGate = new object();  // one run at a time
+        List<object> checksFound;
+        double checksRead, checksTime;
+
+        internal static OrderedDictionary Check(string id, string title, string state, string detail, string how)
+        {
+            return Obj("id", id, "title", title, "state", state, "detail", Log.Printable(detail, 300), "how", how);
+        }
+
+        List<object> RunChecks()
+        {
+            List<object> all = new List<object>();
+            const string settings = " in the settings at the top of the SimpleAdmin file and start it again.";
+            if (o.Certificate != null) all.Add(Check("https", "HTTPS", "ok", "Traffic to SimpleAdmin is encrypted.", ""));
+            else all.Add(Check("https", "HTTPS", "attention", "HTTPS is off: the password and everything on these pages cross the network unencrypted.", "Set $HTTPS = $true" + settings));
+            if (o.Password.Length > 0) all.Add(Check("password", "Password", "ok", "Signing in needs a password.", ""));
+            else all.Add(Check("password", "Password", "attention", "The password is empty: anyone who can open this page can sign in.", "Set $PASSWORD" + settings));
+            string internet = Reachability.Of(o.Networks, interfaceAddresses, listening, o.Ips, scheme, o.Port)["internet"] as string;
+            const string network = "Who can connect", setNetworks = "Set $ALLOWED_NETWORKS = @('private')";
+            if (internet == "blocked") all.Add(Check("network", network, "ok", "Only devices on private networks can reach SimpleAdmin.", ""));
+            else if (internet == "exposed")
+                all.Add(Check("network", network, "attention", "SimpleAdmin can be reached from the internet: this computer has a public address and ALLOWED_NETWORKS admits it.",
+                    setNetworks + settings));
+            else
+                all.Add(Check("network", network, "attention", "ALLOWED_NETWORKS admits public addresses, so a port forward on your router would make SimpleAdmin reachable from the internet.",
+                    setNetworks + " unless you need this."));
+            all.AddRange((IEnumerable<object>)Get(RunAction("security", "{}"), "checks"));
+            return all;
+        }
+
+        void ApiSecurity(Connection c, Request r)
+        {
+            List<object> checks;
+            double at;
+            lock (checksGate)
+            {
+                if (checksFound == null || Clock.Monotonic() - checksRead >= ChecksReuseSeconds)
+                {
+                    checksFound = RunChecks();
+                    checksRead = Clock.Monotonic();
+                    checksTime = LogPages.Now();
+                }
+                checks = new List<object>(checksFound);
+                at = checksTime;
+            }
+            OrderedDictionary body = Obj("checks", checks, "checked_at", at);
+            if (SettingOn("updates"))
+            {
+                // Fresh on every look: that check runs on its own.
+                OrderedDictionary state = updates.State();
+                checks.Add(updates.SummaryCheck());
+                body["updates"] = Obj("checking", state["checking"], "checked_at", state["checked_at"]);
+            }
+            SendJson(c, r, 200, body, null);
+        }
+    }
+}
 '@
 
 # Compiles the C# network core (src/cs, embedded by build.py as $SaCoreSource) with Add-Type.
@@ -29442,7 +29552,7 @@ function Import-SaCore {
 }
 
 # Settings: validates the config block values (same rules and messages as the Python server).
-$SaFeatureNames = @('dashboard', 'files', 'editor', 'processes', 'terminal', 'services', 'logs', 'updates', 'power', 'users')
+$SaFeatureNames = @('dashboard', 'files', 'editor', 'processes', 'terminal', 'services', 'logs', 'updates', 'power', 'users', 'security')
 $SaSettingNames = @('PASSWORD', 'ALLOW_EMPTY_PASSWORD', 'PORT', 'BIND', 'HTTPS', 'FILE_ROOT', 'IDLE_TIMEOUT_MINUTES', 'ALLOWED_NETWORKS', 'SHELL', 'FEATURES', 'STATE_DIR',
     'SESSION_TIMEOUT_MINUTES', 'DASHBOARD_REFRESH_SECONDS', 'PROCESSES_REFRESH_SECONDS', 'MAX_TERMINALS', 'LOG_FILE', 'READ_ONLY')
 
@@ -29811,7 +29921,7 @@ function New-SaActions {
     $state = [Management.Automation.Runspaces.InitialSessionState]::CreateDefault2()
     $state.ExecutionPolicy = [Microsoft.PowerShell.ExecutionPolicy]::Bypass
     $state.ImportPSModule(@('CimCmdlets'))
-    foreach ($name in 'Get-SaCpuSample', 'Get-SaCpuPercent', 'Get-SaStats', 'Test-SaElevated', 'Get-SaSystemInfo', 'Get-SaGpu', 'Get-SaInnermostMessage' + $SaServiceFunctions) {
+    foreach ($name in 'Get-SaCpuSample', 'Get-SaCpuPercent', 'Get-SaStats', 'Test-SaElevated', 'Get-SaSystemInfo', 'Get-SaGpu', 'Get-SaInnermostMessage' + $SaServiceFunctions + $SaSecurityFunctions) {
         $definition = (Get-Item -LiteralPath "function:$name").ScriptBlock.ToString()
         $state.Commands.Add((New-Object Management.Automation.Runspaces.SessionStateFunctionEntry($name, $definition)))
     }
@@ -29819,7 +29929,7 @@ function New-SaActions {
     $commands = @{
         stats = 'Get-SaStats'; system = 'Get-SaSystemInfo'; gpu = 'Get-SaGpu'
         services = 'Get-SaServices'; 'service-info' = 'Get-SaServiceInfo'; 'service-action' = 'Invoke-SaServiceAction'
-        scheduled = 'Get-SaScheduledTasks'
+        scheduled = 'Get-SaScheduledTasks'; security = 'Get-SaSecurityChecks'
     }
     New-Object SimpleAdmin.RunspaceActions($state, $commands, $MaxRunspaces)
 }
@@ -30286,6 +30396,189 @@ function Get-SaUpdateScript {
         $text[$name] = "function $name {`n" + (($body -split '\r?\n' | ForEach-Object { $_.Trim() }) -join "`n") + "`n}`n"
     }
     $text
+}
+
+# The Security section's checks of Windows itself, read-only and without administrator rights
+# (docs/api.md, "Security checks"). They run in the pooled runspaces: name every function in
+# $SaSecurityFunctions. The first ones read one source each; tests replace them.
+$SaSecurityFunctions = 'Get-SaRegistryValue', 'Get-SaDefenderStatus', 'Get-SaAntivirusProducts', 'Get-SaFirewallProfile', 'Get-SaDriveProtection',
+'Get-SaGuestAccount', 'Test-SaServiceRunning', 'New-SaCheck', 'Get-SaFirewallCheck', 'Get-SaAntivirusCheck', 'Get-SaDiskCheck', 'Get-SaAutoUpdatesCheck',
+'Get-SaUacCheck', 'Get-SaSmb1Check', 'Get-SaSecureBootCheck', 'Get-SaAutoLoginCheck', 'Get-SaGuestCheck', 'Get-SaSharingCheck', 'Get-SaSecurityChecks'
+
+# A value under HKEY_LOCAL_MACHINE; $null when it isn't there, an error when it can't be read.
+function Get-SaRegistryValue {
+    param([string]$Path, [string]$Name)
+    $view = if ([Environment]::Is64BitOperatingSystem) { [Microsoft.Win32.RegistryView]::Registry64 } else { [Microsoft.Win32.RegistryView]::Default }
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $view)
+    try {
+        $key = $machine.OpenSubKey($Path)
+        if ($null -eq $key) { return $null }
+        try { return $key.GetValue($Name) } finally { $key.Close() }
+    } finally { $machine.Close() }
+}
+
+function Get-SaDefenderStatus {
+    # not there on a computer without Defender
+    Get-CimInstance -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpComputerStatus -OperationTimeoutSec 5 -ErrorAction SilentlyContinue
+}
+
+function Get-SaAntivirusProducts {
+    # Windows' own list; Windows Server has none
+    @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -OperationTimeoutSec 5 -ErrorAction SilentlyContinue)
+}
+
+# Whether the firewall is on for a kind of network: 1 domain, 2 private, 4 public.
+function Get-SaFirewallProfile {
+    param([int]$Number)
+    [bool](New-Object -ComObject HNetCfg.FwPolicy2).FirewallEnabled($Number)
+}
+
+# How Windows' own disk is protected, as Explorer knows it: 1 on, 2 off, 3 being encrypted,
+# 4 being decrypted, 5 suspended, 6 locked; 0 or nothing when Windows doesn't say.
+function Get-SaDriveProtection {
+    (New-Object -ComObject Shell.Application).NameSpace("$env:SystemDrive\").Self.ExtendedProperty('System.Volume.BitLockerProtection')
+}
+
+function Get-SaGuestAccount {
+    # by its number: its name is in Windows' language
+    Get-CimInstance -ClassName Win32_UserAccount -Filter "LocalAccount=TRUE AND SID LIKE 'S-1-5-21-%-501'" -OperationTimeoutSec 5 -ErrorAction Stop
+}
+
+function Test-SaServiceRunning {
+    param([string]$Name)
+    $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='$Name'" -OperationTimeoutSec 5 -ErrorAction Stop
+    [bool]($service -and $service.State -eq 'Running')
+}
+
+function New-SaCheck {
+    param([string]$State, [string]$Detail, [string]$How = '')
+    @{ state = $State; detail = $Detail; how = $How }
+}
+
+function Get-SaFirewallCheck {
+    $names = [ordered]@{ 1 = 'domain'; 2 = 'private'; 4 = 'public' }
+    $off = @(foreach ($n in 1, 2, 4) { if (-not (Get-SaFirewallProfile -Number $n)) { $names[[object]$n] } })
+    if ($off.Count -eq 0) { return New-SaCheck 'ok' 'Windows Firewall is on for every kind of network.' }
+    $detail = 'Windows Firewall is off for ' + ($off -join ' and ') + ' networks. (Another firewall program may do its work.)'
+    New-SaCheck 'attention' $detail 'Windows Security > Firewall & network protection: turn it on for each network.'
+}
+
+function Get-SaAntivirusCheck {
+    $how = 'Windows Security > Virus & threat protection.'
+    $other = @(Get-SaAntivirusProducts | Where-Object { $_.displayName -ne 'Windows Defender' -and $_.displayName -ne 'Microsoft Defender Antivirus' })
+    $on = @($other | Where-Object { ([long]$_.productState -band 0xF000) -eq 0x1000 })
+    if ($on.Count) { return New-SaCheck 'ok' "$($on[0].displayName) is on and protects this computer." }
+    $defender = Get-SaDefenderStatus
+    if ($null -eq $defender) { return New-SaCheck 'unknown' 'Whether a virus protection is on couldn''t be read.' $how }
+    if (-not $defender.AntivirusEnabled -or -not $defender.RealTimeProtectionEnabled) {
+        return New-SaCheck 'attention' 'Microsoft Defender''s real-time protection is off, and no other virus protection is on.' "$how Turn on Real-time protection."
+    }
+    $age = [long]$defender.AntivirusSignatureAge
+    if ($age -gt 7) { return New-SaCheck 'attention' "Microsoft Defender is on, but what it knows about viruses is $age days old." "$how Check for updates of the protection." }
+    New-SaCheck 'ok' 'Microsoft Defender is on, with real-time protection and fresh definitions.'
+}
+
+function Get-SaDiskCheck {
+    $drive = $env:SystemDrive
+    $how = 'Settings > Privacy & security > Device encryption, or BitLocker on Windows Pro.'
+    switch (Get-SaDriveProtection) {
+        1 { return New-SaCheck 'ok' "$drive is encrypted (BitLocker)." }
+        2 { return New-SaCheck 'attention' "$drive isn't encrypted: anyone who takes the disk can read it." $how }
+        3 { return New-SaCheck 'attention' "$drive is being encrypted now; it isn't fully protected until that is done." }
+        4 { return New-SaCheck 'attention' "$drive is being decrypted." $how }
+        5 { return New-SaCheck 'attention' "$drive is encrypted, but the protection is suspended: the key lies open on the disk." 'Resume the protection in BitLocker''s settings.' }
+    }
+    New-SaCheck 'unknown' "Windows doesn't say whether $drive is encrypted. (Windows Home without device encryption never says.)" $how
+}
+
+function Get-SaAutoUpdatesCheck {
+    $windows = 'SOFTWARE\Microsoft\Windows'
+    if ((Get-SaRegistryValue -Path 'SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -Name 'NoAutoUpdate') -eq 1) {
+        return New-SaCheck 'attention' 'Automatic updates are turned off by a policy.' 'Group Policy > Windows Update > Configure Automatic Updates, or ask who manages this computer.'
+    }
+    if ((Get-SaRegistryValue -Path 'SYSTEM\CurrentControlSet\Services\wuauserv' -Name 'Start') -eq 4) {
+        return New-SaCheck 'attention' 'The Windows Update service is disabled, so no updates are installed.' 'Services: set Windows Update to Manual.'
+    }
+    $until = [DateTime]::MinValue
+    $text = [string](Get-SaRegistryValue -Path "${windows}Update\UX\Settings" -Name 'PauseUpdatesExpiryTime')
+    $style = [Globalization.DateTimeStyles]'AdjustToUniversal, AssumeUniversal'
+    if ([DateTime]::TryParse($text, [Globalization.CultureInfo]::InvariantCulture, $style, [ref]$until) -and $until -gt [DateTime]::UtcNow) {
+        return New-SaCheck 'attention' "Windows updates are paused until $($until.ToLocalTime().ToString('yyyy-MM-dd'))." 'Settings > Windows Update > Resume updates.'
+    }
+    New-SaCheck 'ok' 'Windows installs its updates by itself.'
+}
+
+function Get-SaUacCheck {
+    $path = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+    $how = 'Control Panel > User Accounts > Change User Account Control settings.'
+    if ((Get-SaRegistryValue -Path $path -Name 'EnableLUA') -eq 0) {
+        return New-SaCheck 'attention' 'User Account Control is off: every program an administrator starts has full rights.' $how
+    }
+    if ((Get-SaRegistryValue -Path $path -Name 'ConsentPromptBehaviorAdmin') -eq 0) {
+        return New-SaCheck 'attention' 'Windows never asks before a program gets administrator rights.' $how
+    }
+    New-SaCheck 'ok' 'Windows asks before a program gets administrator rights.'
+}
+
+function Get-SaSmb1Check {
+    $services = 'SYSTEM\CurrentControlSet\Services'
+    $client = Get-SaRegistryValue -Path "$services\mrxsmb10" -Name 'Start'
+    $server = Get-SaRegistryValue -Path "$services\srv" -Name 'Start'
+    $allowed = Get-SaRegistryValue -Path "$services\LanmanServer\Parameters" -Name 'SMB1'
+    if (($null -ne $client -and $client -ne 4) -or ($null -ne $server -and $server -ne 4 -and $allowed -ne 0)) {
+        return New-SaCheck 'attention' 'The old file sharing protocol SMB 1 is on. It has known holes that worms have used.' 'Turn Windows features on or off: clear SMB 1.0/CIFS File Sharing Support.'
+    }
+    New-SaCheck 'ok' 'The old file sharing protocol SMB 1 is off.'
+}
+
+function Get-SaSecureBootCheck {
+    $on = Get-SaRegistryValue -Path 'SYSTEM\CurrentControlSet\Control\SecureBoot\State' -Name 'UEFISecureBootEnabled'
+    if ($null -eq $on) { return $null }  # an older or virtual computer that has no Secure Boot
+    if ($on -eq 1) { return New-SaCheck 'ok' 'Secure Boot is on: only a trusted system can start.' }
+    New-SaCheck 'attention' 'Secure Boot is off: a changed system could start before Windows.' 'Turn it on in the computer''s own settings (UEFI), reached while it starts.'
+}
+
+function Get-SaAutoLoginCheck {
+    $path = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+    if ([string](Get-SaRegistryValue -Path $path -Name 'AutoAdminLogon') -ne '1') { return New-SaCheck 'ok' 'Starting this computer asks who signs in.' }
+    $who = [string](Get-SaRegistryValue -Path $path -Name 'DefaultUserName')
+    if (-not $who) { $who = 'an account' }
+    New-SaCheck 'attention' "This computer signs in as $who by itself when it starts: anyone who turns it on gets that account." 'Run netplwiz and tick "Users must enter a user name and password".'
+}
+
+function Get-SaGuestCheck {
+    $guest = Get-SaGuestAccount
+    if ($guest -and -not $guest.Disabled) { return New-SaCheck 'attention' 'The guest account is on: anyone can sign in without a password.' 'As administrator: net user guest /active:no' }
+    New-SaCheck 'ok' 'The guest account is off.'
+}
+
+function Get-SaSharingCheck {
+    $on = @()
+    if ((Get-SaRegistryValue -Path 'SYSTEM\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections') -eq 0) { $on += 'Remote Desktop' }
+    if (Test-SaServiceRunning -Name 'sshd') { $on += 'OpenSSH Server' }
+    if (Test-SaServiceRunning -Name 'WinRM') { $on += 'Windows Remote Management' }
+    if ($on.Count -eq 0) { return New-SaCheck 'ok' 'Remote Desktop, OpenSSH Server and Windows Remote Management are off.' }
+    New-SaCheck 'attention' ('On: ' + ($on -join ', ') + '. Each lets others on the network sign in to this computer.') 'Turn off what you don''t use: Settings > System > Remote Desktop, or Services.'
+}
+
+# One that fails says it can't tell; the rest go on.
+function Get-SaSecurityChecks {
+    $list = New-Object Collections.ArrayList
+    $all = [ordered]@{
+        firewall = 'Firewall', 'Get-SaFirewallCheck'; antivirus = 'Virus protection', 'Get-SaAntivirusCheck'; disk_encryption = 'Disk encryption', 'Get-SaDiskCheck'
+        auto_updates = 'Automatic updates', 'Get-SaAutoUpdatesCheck'; uac = 'User Account Control', 'Get-SaUacCheck'; smb1 = 'SMB 1', 'Get-SaSmb1Check'
+        secure_boot = 'Secure Boot', 'Get-SaSecureBootCheck'; auto_login = 'Automatic sign-in', 'Get-SaAutoLoginCheck'; guest = 'Guest account', 'Get-SaGuestCheck'
+        sharing = 'Remote access', 'Get-SaSharingCheck'
+    }
+    foreach ($id in $all.Keys) {
+        $title, $function = $all[$id]
+        try { $check = & $function } catch { $check = New-SaCheck 'unknown' 'This couldn''t be read.' }
+        if ($null -eq $check) { continue }
+        $detail = ($check.detail -replace '[\p{C}\s]+', ' ').Trim()
+        if ($detail.Length -gt 300) { $detail = $detail.Substring(0, 297) + '...' }
+        [void]$list.Add([ordered]@{ id = $id; title = $title; state = $check.state; detail = $detail; how = $check.how })
+    }
+    @{ checks = $list }
 }
 
 # Start-up: settings, certificate, the core server, the firewall rule, Ctrl+C and clean-up.

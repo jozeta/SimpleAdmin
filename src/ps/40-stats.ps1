@@ -108,7 +108,7 @@ function New-SaActions {
     $state = [Management.Automation.Runspaces.InitialSessionState]::CreateDefault2()
     $state.ExecutionPolicy = [Microsoft.PowerShell.ExecutionPolicy]::Bypass
     $state.ImportPSModule(@('CimCmdlets'))
-    foreach ($name in 'Get-SaCpuSample', 'Get-SaCpuPercent', 'Get-SaStats', 'Test-SaElevated', 'Get-SaSystemInfo', 'Get-SaGpu', 'Get-SaInnermostMessage' + $SaServiceFunctions) {
+    foreach ($name in 'Get-SaCpuSample', 'Get-SaCpuPercent', 'Get-SaStats', 'Test-SaElevated', 'Get-SaSystemInfo', 'Get-SaGpu', 'Get-SaInnermostMessage' + $SaServiceFunctions + $SaSecurityFunctions) {
         $definition = (Get-Item -LiteralPath "function:$name").ScriptBlock.ToString()
         $state.Commands.Add((New-Object Management.Automation.Runspaces.SessionStateFunctionEntry($name, $definition)))
     }
@@ -116,7 +116,7 @@ function New-SaActions {
     $commands = @{
         stats = 'Get-SaStats'; system = 'Get-SaSystemInfo'; gpu = 'Get-SaGpu'
         services = 'Get-SaServices'; 'service-info' = 'Get-SaServiceInfo'; 'service-action' = 'Invoke-SaServiceAction'
-        scheduled = 'Get-SaScheduledTasks'
+        scheduled = 'Get-SaScheduledTasks'; security = 'Get-SaSecurityChecks'
     }
     New-Object SimpleAdmin.RunspaceActions($state, $commands, $MaxRunspaces)
 }

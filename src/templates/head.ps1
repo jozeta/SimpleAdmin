@@ -46,6 +46,7 @@ $FEATURES = @{
     services  = $true   # Services: start, stop and restart Windows services
     logs      = $true   # Logs: read the Windows event logs
     users     = $true   # Users: accounts and groups
+    security  = $true   # Security: read-only checks of this computer's protections
     updates   = $true   # Updates: see and install Windows updates
     power     = $true   # Power: restart and shut down this computer
 }

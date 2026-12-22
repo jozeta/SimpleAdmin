@@ -309,7 +309,7 @@ namespace SimpleAdmin
         }
     }
 
-    public sealed class Updates
+    public sealed partial class Updates
     {
         const int KeepLines = 5000, LineMax = 2000;
         const double IdleHoldSeconds = 4 * 3600;  // an install holds off the idle timeout this long at most

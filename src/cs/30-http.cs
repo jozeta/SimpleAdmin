@@ -38,7 +38,7 @@ namespace SimpleAdmin
     public sealed class ServerOptions
     {
         public static readonly string[] FeatureNames = {
-            "dashboard", "files", "editor", "processes", "terminal", "services", "logs", "updates", "power", "users",
+            "dashboard", "files", "editor", "processes", "terminal", "services", "logs", "updates", "power", "users", "security",
         };
 
         public string Password = "";
@@ -295,7 +295,8 @@ namespace SimpleAdmin
         const string FeatureOffText = "This feature is turned off in the settings (FEATURES).";
         const string ReadOnlyText = "SimpleAdmin runs in read-only mode (READ_ONLY in its settings).";
         // The sections with a Windows backend: the others are reported off, so the menu hides them.
-        static readonly HashSet<string> Built = new HashSet<string>(StringComparer.Ordinal) { "dashboard", "files", "editor", "processes", "terminal", "services", "logs", "updates", "power" };
+        static readonly HashSet<string> Built = new HashSet<string>(StringComparer.Ordinal) {
+            "dashboard", "files", "editor", "processes", "terminal", "services", "logs", "updates", "power", "security" };
         // ?auto=1 on these: a page refreshing itself, not activity
         static readonly HashSet<string> AutoRefreshPaths = new HashSet<string>(StringComparer.Ordinal) {
             "/api/processes", "/api/processes/ports", "/api/updates", "/api/updates/job", "/api/security" };
@@ -787,6 +788,7 @@ namespace SimpleAdmin
             if (path == "/api/files/text") return "editor";
             if (path == "/api/files" || path.StartsWith("/api/files/", StringComparison.Ordinal)) return "files";
             if (path == "/api/power") return "power";
+            if (path == "/api/security") return "security";
             if (path == "/api/updates" || path.StartsWith("/api/updates/", StringComparison.Ordinal)) return "updates";
             if (path == "/api/logs" || path.StartsWith("/api/logs/", StringComparison.Ordinal) || path == "/ws/logs") return "logs";
             if (path == "/ws/terminal" || path.StartsWith("/api/terminal/", StringComparison.Ordinal)) return "terminal";
@@ -805,7 +807,7 @@ namespace SimpleAdmin
         // Routes the page asks for whatever the features say, without a Windows backend yet.
         static bool NotBuilt(string path)
         {
-            return path == "/api/security" || path == "/api/hardware";
+            return path == "/api/hardware";
         }
 
         // False, after answering 403 feature_off, if FEATURES turns this path's feature off.
@@ -922,6 +924,7 @@ namespace SimpleAdmin
                 case "/api/sessions": SendJson(c, r, 200, Obj("sessions", Sessions.Listing(token)), null); break;
                 case "/api/sessions/end": EndSessions(c, r, token); break;
                 case "/api/power": ApiPower(c, r); break;
+                case "/api/security": ApiSecurity(c, r); break;
                 case "/api/updates": case "/api/updates/check": case "/api/updates/install": case "/api/updates/job":
                 case "/api/updates/history": ApiUpdates(c, r); break;
                 case "/api/logs": case "/api/logs/summary": case "/api/logs/files": ApiLogs(c, r, token); break;
