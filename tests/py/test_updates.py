@@ -372,8 +372,18 @@ class BrewTrustTests(unittest.TestCase):
         passwd = "alice:x:1001:1001::/home/alice:/bin/bash\n"
         group = "alice:x:1001\n"  # no members field: no members
 
+        def P(name, uid, gid):
+            return mock.Mock(pw_name=name, pw_uid=uid, pw_gid=gid)
+
+        def G(name, gid, mem=()):
+            return mock.Mock(gr_name=name, gr_gid=gid, gr_mem=list(mem))
+
+        def not_asked():
+            raise AssertionError("enumerated without systemd")
+
         def own(nss=None, passwd=passwd, group=group,
-                nss_group=lambda g: mock.Mock(gr_name="alice", gr_mem=[])):
+                nss_group=lambda g: mock.Mock(gr_name="alice", gr_mem=[]),
+                getpwall=not_asked, getgrall=not_asked):
             files = {"/etc/passwd": passwd, "/etc/group": group}
             if nss is not None:
                 files["/etc/nsswitch.conf"] = nss
@@ -382,7 +392,8 @@ class BrewTrustTests(unittest.TestCase):
                 if path not in files:
                     raise FileNotFoundError(path)
                 return files[path]
-            return sa.brew_own_gids(1001, read=read, platform="linux", getgrgid=nss_group)
+            return sa.brew_own_gids(1001, read=read, platform="linux", getgrgid=nss_group,
+                                    getpwall=getpwall, getgrall=getgrall)
         local = "passwd: files\ngroup: files\n"
         self.assertEqual(own(local), {1001})
         self.assertEqual(own(local + "initgroups: files\n"), {1001})
@@ -391,12 +402,29 @@ class BrewTrustTests(unittest.TestCase):
                     "passwd: files\ngroup: files ldap\n", "passwd: compat\ngroup: compat\n",
                     "passwd: files\n", "passwd: files nis\ngroup: files\n",
                     local + "initgroups: files sss\n",
-                    # systemd's userdb accounts aren't in /etc/passwd
-                    "passwd: files systemd\ngroup: files\n", local + "initgroups: systemd\n",
+                    # systemd alone, or before files
+                    local + "initgroups: systemd\n", "passwd: systemd files\ngroup: files\n",
+                    "passwd: files systemd sss\ngroup: files\n",
                     # a second line: which one counts isn't ours to guess
                     local + "passwd: files\n", local + "group: files\n",
                     local + "initgroups: files\ninitgroups: files\n"):
             self.assertEqual(own(nss), set(), nss)
+        # files systemd (as Debian, Ubuntu and Arch ship): the userdb accounts are enumerated too
+        stock = ("passwd: files systemd\ngroup: files [SUCCESS=merge] systemd\n"
+                 "initgroups: files systemd\n")
+        users = [P("alice", 1001, 1001), P("root", 0, 0)]
+        groups = [G("alice", 1001), G("root", 0)]
+        self.assertEqual(own(stock, getpwall=lambda: users, getgrall=lambda: groups), {1001})
+        self.assertEqual(own(stock, getpwall=lambda: users + [P("svc", 61000, 1001)],
+                             getgrall=lambda: groups), set())  # a userdb account shares it
+        self.assertEqual(own(stock, getpwall=lambda: users,
+                             getgrall=lambda: groups + [G("alice-ext", 1001)]), set())
+        self.assertEqual(own(stock, getpwall=lambda: users,
+                             getgrall=lambda: [G("alice", 1001, ["bob"]), G("root", 0)]), set())
+
+        def broken():
+            raise OSError("userdb unreachable")
+        self.assertEqual(own(stock, getpwall=broken, getgrall=lambda: groups), set())
         # numbers: ASCII digits only, 0 to 4294967294
         for bad in ("１００１", "+1001", " 1001", "1001 ", "-1", "4294967295",
                     str(2 ** 32 + 1000)):

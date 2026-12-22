@@ -7,6 +7,7 @@ import collections
 import grp
 import json
 import os
+import pwd
 import re
 import shutil
 import stat
@@ -262,9 +263,11 @@ def _colon_rows(text, fields, ids):
 
 
 def _nss_local_only(text):
-    """True when nsswitch.conf has one passwd and one group line (and at most one initgroups
-    line), each naming only files (actions in [...] aside): accounts can't come from a
-    directory (sss, ldap, nis, compat) or systemd's userdb, which /etc/passwd doesn't show."""
+    """"files" when nsswitch.conf has one passwd and one group line (and at most one
+    initgroups line), each naming only files (actions in [...] aside); "systemd" when some
+    name files then systemd (stock Debian, Ubuntu and Arch: systemd's userdb, which
+    /etc/passwd doesn't show, must then be enumerated too); None for anything else (sss, ldap,
+    nis, compat: a directory)."""
     found = {}
     for line in text.split("\n"):
         line = line.split("#", 1)[0]
@@ -272,26 +275,33 @@ def _nss_local_only(text):
         key = key.strip()
         if sep and key in ("passwd", "group", "initgroups"):
             if key in found:
-                return False  # which line counts isn't ours to guess
+                return None  # which line counts isn't ours to guess
             found[key] = re.sub(r"\[[^\]]*\]", " ", rest).split()
-    return {"passwd", "group"} <= set(found) and all(
-        names == ["files"] for names in found.values())
+    if not {"passwd", "group"} <= set(found):
+        return None
+    if not all(names in (["files"], ["files", "systemd"]) for names in found.values()):
+        return None
+    return "systemd" if any("systemd" in names for names in found.values()) else "files"
 
 
-def brew_own_gids(uid, read=_read_text, platform=None, getgrgid=grp.getgrgid):
+def brew_own_gids(uid, read=_read_text, platform=None, getgrgid=grp.getgrgid,
+                  getpwall=pwd.getpwall, getgrall=grp.getgrall):
     """{uid's primary group} when it is the user's private group, as Linuxbrew's installer
     gives its folders (ug=rwx), and accounts are local only: /etc/nsswitch.conf names only
-    files for passwd, group and initgroups, once each; every line of /etc/passwd and /etc/group
-    can be read (no NIS +/- lines, numbers ASCII digits up to 4294967294); the user has one
-    line in /etc/passwd, which names the group; /etc/group has exactly one line with that
-    number, named after the user, with no other member; no other /etc/passwd line has it as
-    primary group; and the system's own lookup gives that group the same name and no other
-    member. Otherwise (a directory account, a
-    missing file, any error) and on macOS, empty."""
+    files (or files then systemd) for passwd, group and initgroups, once each; every line of
+    /etc/passwd and /etc/group can be read (no NIS +/- lines, numbers ASCII digits up to
+    4294967294); the user has one line in /etc/passwd, which names the group; /etc/group has
+    exactly one line with that number, named after the user, with no other member; no other
+    /etc/passwd line has it as primary group; and the system's own lookup gives that group the
+    same name and no other member. With systemd listed, the system's full account lists (with
+    userdb) must show no other account with that primary group and one group with that
+    number, the user's, with no other member. Otherwise (a directory account, a missing file,
+    any error) and on macOS, empty."""
     if (platform or sys.platform) == "darwin":
         return set()
     try:
-        if not _nss_local_only(read("/etc/nsswitch.conf")):
+        sources = _nss_local_only(read("/etc/nsswitch.conf"))
+        if sources is None:
             return set()
         users = _colon_rows(read("/etc/passwd"), 4, (2, 3))
         groups = _colon_rows(read("/etc/group"), 3, (2,))
@@ -309,6 +319,12 @@ def brew_own_gids(uid, read=_read_text, platform=None, getgrgid=grp.getgrgid):
         group = getgrgid(gid)
         if group.gr_name != name or set(group.gr_mem) - {name}:
             return set()
+        if sources == "systemd":
+            if any(p.pw_gid == gid and p.pw_uid != uid for p in getpwall()):
+                return set()
+            same = [g for g in getgrall() if g.gr_gid == gid]
+            if len(same) != 1 or same[0].gr_name != name or set(same[0].gr_mem) - {name}:
+                return set()
     except Exception:  # noqa: BLE001 - any surprise: the rule doesn't apply
         return set()
     return {gid}
