@@ -15,6 +15,9 @@ will be in version 1.0. The [milestones](#roadmap) show what exists so far.
 
 ### Unreleased
 
+- **Terminal preferences and saved commands** (macOS and Linux): font size and cursor style per
+  browser, and a **Commands** menu of saved commands that are pasted into the shell, never run.
+  See [How to](#how-to).
 - **Read-only mode** (macOS and Linux): `READ_ONLY = True` lets every section be looked at and
   nothing be changed; the terminal is off. See [How to](#how-to).
 - **Sessions**: see every browser signed in to SimpleAdmin (address, browser, when it signed in
@@ -73,7 +76,7 @@ Linux, and runs only while you need it.
 | Files | Browse, upload (drag and drop), download, new file and folder, rename, cut, copy, paste, move, delete and properties from a right-click menu, inside `FILE_ROOT` (macOS and Linux; Windows follows) |
 | Editor | Open and save text files (UTF-8, up to 1 MB) in the browser, with line numbers, syntax colours, "Line X of N, column C" and a check for changes made elsewhere |
 | Processes | Every process with name, PID, user, CPU and memory, sortable and searchable and refreshed every 3 s, as a list or a tree; the ports in use and the program behind each; a process's details (parent, children, working folder, open files, connections); end or force-end a process after a confirmation; start a command (macOS and Linux; Windows follows) |
-| Terminal | A real terminal (bash/zsh, or PowerShell on Windows) with colours and full-screen programs |
+| Terminal | A real terminal (bash/zsh, or PowerShell on Windows) with colours and full-screen programs, your own font size and cursor, and saved commands to paste |
 | Services | Every service with its state; start, stop or restart one (systemd and launchd built; Windows services follow) |
 | Logs | Search the system log (journald, the macOS unified log or syslog) and SimpleAdmin's own record of who did what: text, whole word or regular expression, levels, a time range, source, PID, user and terms to leave out; matches and up to five highlight terms marked; every field of an entry and the minutes around it; an overview timeline with counts by level and the busiest sources; ready-made searches for logins, sudo, account changes, crashes and the firewall; any file in /var/log, rotated `.gz` files too; export as CSV or JSON (macOS and Linux; Windows follows) |
 | Updates | See pending OS and package updates and apply all or some of them |
@@ -168,7 +171,7 @@ mode, refresh, terminals, log file) once it is merged.
 | `SHELL` | `""` | The terminal's shell; empty means your login shell, or PowerShell on Windows |
 | `FEATURES` | all on | One switch per menu section (`dashboard`, `files`, `editor`, `processes`, `terminal`, `services`, `logs`, `users`, `security`, `updates`, `power`). `False` removes the section from the menu and switches off everything behind it (`logs` also covers reading files in `/var/log`, whatever `files` is set to) |
 | `EXTRA_HOSTS` | `[]` | Extra host names or IP addresses it answers to and puts in its certificate, such as a router DNS name (`server.home.arpa`) or a Tailscale name. Exact names only: no wildcards, ports or `https://`. List only names you control. macOS and Linux for now; Windows follows. |
-| `STATE_DIR` | `~/.simpleadmin` or `%LOCALAPPDATA%\SimpleAdmin` | Where the generated certificate is kept, and on Linux the expiry each locked account had before (`account-locks.json`) |
+| `STATE_DIR` | `~/.simpleadmin` or `%LOCALAPPDATA%\SimpleAdmin` | Where the generated certificate is kept, the Terminal's saved commands (`terminal-commands.json`, readable by its owner only), and on Linux the expiry each locked account had before (`account-locks.json`) |
 
 ## How to
 
@@ -257,6 +260,16 @@ mode, refresh, terminals, log file) once it is merged.
   terminal has Esc, Tab, Ctrl (tap it, then a key: Ctrl, then C stops a program) and the arrows.
   Typing counts as activity for the idle timeout; output doesn't. A link a program prints opens
   in a new tab after a dialog that shows where it really goes (web addresses only).
+- **Change the terminal's font size and cursor:** click the gear button above the terminal. Font
+  size goes from 10 to 24 (default 13), the cursor is a block, a bar or an underline. The choice
+  is kept in this browser only, so a phone and a computer can each have their own.
+- **Save commands you type often:** above the terminal, **Commands** → **Edit commands…**. Give
+  each one a name and the command (up to 50 commands, names up to 60 characters, commands up to
+  2000, on one line), move them up or down, remove them, and **Save**. They are kept on the server
+  (`STATE_DIR/terminal-commands.json`), so every browser sees them. Pick one from the
+  **Commands** menu to paste it into the shell: it is not run, so read it and press Enter
+  yourself. If another browser changed the list while you edited it, SimpleAdmin says so instead
+  of overwriting it; load the current list and make your change again.
 - **See and end processes:** open **Processes**. The busiest processes come first; click a column
   heading to sort by it (again to reverse), and type in the search field to find a process by
   name, command line, user or PID. The list refreshes every 3 seconds; **Pause** holds it still.

@@ -124,6 +124,8 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/processes/start` `{command}` | session + origin + header; `processes` and `terminal` on | `201 {pid}`; `400 bad_command`; `404 not_found`; `403 permission_denied` |
 | `GET /api/services` | session; `services` on | `{supported, manager, elevated, services:[{id, name, description, state, detail, pid, boot, scope, needs_admin}]}` (see "Services") |
 | `GET /api/services/info?id=` | as above | `{id, name, path, program, pid, last_exit, boot, keepalive}`; `404 not_found` |
+| `GET /api/terminal/commands` | session; `terminal` on | `{version, commands:[{name, command}]}` (see "Saved commands") |
+| `POST /api/terminal/commands` `{version, commands}` | session + origin + header; `terminal` on | `200 {version, commands}`; `400 bad_request`; `409 stale`; `500 save_failed` |
 | `GET /api/power` | session; `power` on | `{elevated, actions, how, busy}` (see "Power") |
 | `POST /api/power` `{action}` | session + origin + header; `power` on; elevated | `202 {action}`; `400 bad_request`; `403 not_elevated`; `409 busy`; `501 not_supported` |
 | `POST /api/services/action` `{id, action}` | session + origin + header; `services` on | `200 {service}`; `400 bad_request`; `404 not_found`; `403 not_elevated`; `409 masked` (start or restart of a masked unit); `502 failed {message}`; `501 not_supported` |
@@ -662,6 +664,28 @@ account's login shell (`/bin/sh` if it has none), as a login shell in a new pseu
   stopping waits for that. Programs the user detached (`nohup`, `disown`, a background job) keep
   running, as after closing an SSH session.
 - At most 8 terminals are open at once (`503 busy` before the upgrade).
+
+### Saved commands
+
+Implemented by the Python server (macOS and Linux); the Windows server follows (contract tests skip
+for `ps`). The Terminal's saved commands, one list for everyone who signs in, kept in
+`STATE_DIR/terminal-commands.json` (mode 0600, the folder 0700; written to a temporary file and
+renamed over the old one, never through a link). Feature `terminal`; the `POST` is refused in
+read-only mode like every change.
+
+- `GET /api/terminal/commands` → `{"version": N, "commands": [{"name": "...", "command": "..."}]}`.
+  `version` is 0 and the list empty until the first save; a file that can't be read or isn't
+  valid reads as that too (the next save replaces it).
+- `POST /api/terminal/commands` `{"version": N, "commands": [...]}` replaces the whole list. `N`
+  is the version the page read: any other is `409 stale` and nothing changes. The answer is the
+  saved list with `version` N + 1.
+- Rules (`400 bad_request`, saying which command): at most 50 commands; `name` 1–60 characters and
+  `command` 1–2000 characters (counted as Unicode code points), neither only spaces; no control
+  characters (C0, DEL, C1) except tab, so no line breaks. Each command has exactly the keys
+  `name` and `command`. The body may be up to about 700 KB.
+- `500 save_failed` when `STATE_DIR` can't be written, naming the folder.
+- The page pastes a command into the shell through the terminal's paste (bracketed paste when
+  the shell has turned it on) and never adds Enter.
 
 ## Security checks
 

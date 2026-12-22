@@ -18,6 +18,7 @@ import os
 import shutil
 import signal
 import socket
+import stat
 import sys
 import tempfile
 import threading
@@ -1253,6 +1254,38 @@ class TerminalTests(ContractCase):
         self.assertTrue(self.gone_within(f"sleep {marker}", 1), "the shell outlived SimpleAdmin")
 
 
+@unittest.skipIf(KIND == "ps", "Windows saved commands follow the Windows server (design D)")
+class TerminalCommandsTests(ContractCase):
+    def test_save_read_and_refuse_a_stale_list(self):
+        running, client = self.logged_in()
+        self.assertEqual(client.get("/api/terminal/commands").json(),
+                         {"version": 0, "commands": []})
+        one = [{"name": "Disk use", "command": "df -h\t/"}]
+        resp = client.post("/api/terminal/commands", {"version": 0, "commands": one})
+        self.assertEqual((resp.status, resp.json()), (200, {"version": 1, "commands": one}))
+        self.assertEqual(client.get("/api/terminal/commands").json(),
+                         {"version": 1, "commands": one})
+        resp = client.post("/api/terminal/commands", {"version": 0, "commands": []})
+        self.assertEqual((resp.status, resp.json()["error"]), (409, "stale"))
+        state = running.tmp / "state" / "terminal-commands.json"
+        self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o600)
+
+    def test_refusals(self):
+        _, client = self.logged_in()
+        for body in ({"version": 0}, {"commands": []}, {"version": "0", "commands": []},
+                     {"version": True, "commands": []}, {"version": 0, "commands": {}},
+                     {"version": 0, "commands": [{"name": "x", "command": "ls\n"}]},
+                     {"version": 0, "commands": [{"name": "x", "command": "ls"}] * 51}, []):
+            resp = client.post("/api/terminal/commands", body)
+            self.assertEqual((resp.status, resp.json()["error"]), (400, "bad_request"), body)
+        self.assertEqual(client.post("/api/terminal/commands", {"version": 0, "commands": []},
+                                     xsa=False).status, 403)
+        _, client = self.logged_in(FEATURES={"terminal": False})
+        for resp in (client.get("/api/terminal/commands"),
+                     client.post("/api/terminal/commands", {"version": 0, "commands": []})):
+            self.assertEqual((resp.status, resp.json()["error"]), (403, "feature_off"))
+
+
 @unittest.skipIf(KIND == "ps", "Windows updates follow the Windows server (CLAUDE.md)")
 class UpdatesTests(ContractCase):
     """Never starts a check: that would run the real package tools."""
@@ -1675,7 +1708,8 @@ class ReadOnlyContractTests(ContractCase):
                ("/api/services/action", {"id": "x", "action": "stop"}),
                ("/api/power", {"action": "restart"}),
                ("/api/updates/install", {"source": "brew", "ids": []}),
-               ("/api/users/sa-test-user/lock", {"locked": True}))
+               ("/api/users/sa-test-user/lock", {"locked": True}),
+               ("/api/terminal/commands", {"version": 0, "commands": []}))
 
     def test_changes_are_refused_and_reading_works(self):
         _, client = self.logged_in(READ_ONLY=True)

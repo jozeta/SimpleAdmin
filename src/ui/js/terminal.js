@@ -6,6 +6,7 @@
 // Output only ever reaches the page through xterm, which draws text, never markup.
 import { noteActivity } from "./api.js";
 import { h, icon } from "./dom.js";
+import { createTermTools, readPrefs } from "./term-tools.js";
 
 const MONO = 'ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace';
 const encoder = new TextEncoder();
@@ -97,6 +98,25 @@ export function createTerminal() {
   let state = "connecting";   // connecting | open | ended | lost | failed
   let resizeObserver = null;
   const media = matchMedia("(prefers-color-scheme: light)");
+  let prefs = readPrefs();
+  // Saved commands are pasted the way a paste is (bracketed when the shell asks for it), with no
+  // Enter: the user reads the line and runs it.
+  const tools = createTermTools({
+    prefs,
+    onPrefs: (next) => {
+      prefs = next;
+      if (!term) return;
+      term.options.fontSize = prefs.fontSize;
+      term.options.cursorStyle = prefs.cursorStyle;
+      refit();
+    },
+    paste: (text) => {
+      if (!term) return;
+      term.paste(text);
+      term.focus();
+    },
+    canPaste: () => state === "open",
+  });
 
   const status = h("p", { class: "sa-term-status lg-small", attrs: { role: "status", "aria-live": "polite" } });
   const again = h("button", {
@@ -127,7 +147,10 @@ export function createTerminal() {
     return b;
   }));
   const view = h("div", { class: "sa-term-page" }, [
-    h("header", { class: "sa-page-head" }, [h("h1", { class: "sa-page-title", text: "Terminal" }), again]),
+    h("header", { class: "sa-page-head" }, [
+      h("h1", { class: "sa-page-title", text: "Terminal" }),
+      h("div", { class: "sa-term-tools" }, [again, ...tools.nodes]),
+    ]),
     status,
     h("div", { class: "sa-term-frame lg-card" }, [host]),
     keys,
@@ -149,6 +172,7 @@ export function createTerminal() {
     status.textContent = text;
     status.dataset.state = next;
     again.hidden = !(next === "ended" || next === "lost" || next === "failed");
+    tools.update();
   }
 
   function send(data) {
@@ -244,7 +268,8 @@ export function createTerminal() {
     if (destroyed) return;
     term = new Terminal({
       fontFamily: MONO,
-      fontSize: 13,
+      fontSize: prefs.fontSize,
+      cursorStyle: prefs.cursorStyle,
       lineHeight: 1.15,
       cursorBlink: !matchMedia("(prefers-reduced-motion: reduce)").matches,
       scrollback: 5000,
@@ -298,6 +323,7 @@ export function createTerminal() {
     attach(target) {
       page = target;
       target.append(view);
+      tools.refresh();
       if (term) {
         onScheme();
         requestAnimationFrame(() => {
@@ -313,6 +339,7 @@ export function createTerminal() {
     destroy() {
       destroyed = true;
       media.removeEventListener("change", onScheme);
+      tools.destroy();
       if (resizeObserver) resizeObserver.disconnect();
       if (ws) {
         const socket = ws;

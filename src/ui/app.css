@@ -70,6 +70,8 @@ body { min-height: 100dvh; }
 .sa-i-move { --sa-icon: url("icons/move.svg"); }
 .sa-i-copy { --sa-icon: url("vendor/lada-glass/2.6.0/icons/copy.svg"); }
 .sa-i-external { --sa-icon: url("vendor/lada-glass/2.6.0/icons/external.svg"); }
+.sa-i-settings { --sa-icon: url("vendor/lada-glass/2.6.0/icons/settings.svg"); }
+.sa-i-list { --sa-icon: url("vendor/lada-glass/2.6.0/icons/list.svg"); }
 
 /* ---- per-metric accents: a data-accent on a card re-resolves the accent there ---------------- */
 .sa-metric { --lg-accent: var(--lg-accent-d); --lg-accent-2: var(--lg-accent-2-d); }
@@ -593,6 +595,40 @@ body { min-height: 100dvh; }
 }
 @media (forced-colors: active) {
   .sa-term-frame { border: 1px solid CanvasText; }
+}
+/* Terminal tools: the Commands menu, the settings popover and the saved-commands editor */
+@media (min-width: 481px) { .sa-term-page .sa-page-head { align-items: center; } }
+.sa-term-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lg-space-xs); }
+.sa-term-tool, .sa-term-again { min-height: var(--lg-touch); }
+.sa-term-gear { min-width: var(--lg-touch); padding: 0; justify-content: center; }
+.sa-term-cmd-menu { max-width: min(420px, calc(100vw - 16px)); max-height: min(60dvh, 480px); }
+.sa-term-cmd-menu [role="menuitem"] { min-height: var(--lg-touch); flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; }
+.sa-term-cmd-menu .lg-menu-label { overflow-wrap: anywhere; }
+.sa-term-cmd-text { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+                    font-family: var(--lg-mono); font-size: var(--lg-fs-mono); color: var(--lg-muted); }
+.sa-term-prefs { display: grid; gap: var(--lg-space-m); width: min(240px, calc(100vw - 16px)); padding: var(--lg-space-m); }
+.sa-term-prefs .lg-select { min-height: var(--lg-touch); }
+.sa-term-prefs-note { margin: 0; }
+.sa-term-edit { width: min(640px, calc(100vw - 16px)); }
+.sa-term-edit .lg-btn { min-height: var(--lg-touch); }
+.sa-term-edit-list { display: grid; gap: var(--lg-space-m); margin: 0; padding: 0; list-style: none; }
+.sa-term-edit-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; align-items: end; gap: var(--lg-space-s);
+                    padding-bottom: var(--lg-space-m); border-bottom: 1px solid var(--lg-line); }
+.sa-term-edit-row .lg-field { margin: 0; min-width: 0; }
+.sa-term-edit-row .lg-input { min-height: var(--lg-touch); width: 100%; }
+.sa-term-edit-cmd { font-family: var(--lg-mono); }
+.sa-term-edit-row .sa-field-error { grid-column: 1 / -1; margin: 0; }
+.sa-term-edit-actions { display: flex; gap: var(--lg-space-xs); }
+.sa-term-edit-btn { min-width: var(--lg-touch); padding: 0; justify-content: center; }
+.sa-term-edit-add { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lg-space-s) var(--lg-space-m); }
+.sa-term-edit-note, .sa-term-edit-empty { margin: 0; }
+.sa-term-edit-empty[hidden] { display: none; }
+.sa-term-edit-alert { display: grid; gap: var(--lg-space-s); justify-items: start; padding: 0 var(--lg-space-l); }
+.sa-term-edit-alert:empty { display: none; }
+.sa-term-edit-alert .sa-field-error { margin: 0; }
+@media (max-width: 600px) {
+  .sa-term-edit-row { grid-template-columns: minmax(0, 1fr); }
+  .sa-term-edit-actions { justify-content: flex-end; }
 }
 /* ---- dialog header with a × in the corner (process details) ----------------------------------- */
 .sa-modal-head { display: flex; align-items: flex-start; gap: var(--lg-space-s); padding: var(--lg-space-m) var(--lg-space-s) 0 var(--lg-space-l); }
