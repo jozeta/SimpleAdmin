@@ -30313,21 +30313,98 @@ def open_log_file(root, rel):
     return os.fdopen(file_fd, "rb")
 
 
+class LogCutLine(str):
+    """The start of a line longer than run_lines keeps; size is its whole length in bytes."""
+    size = 0
+
+
+_CUT_FIRST_PART = 2000  # characters of a too-large entry's message shown
+LOG_CUT_NOTE = ("%d %s too large to show whole: shown with the start of the message, and "
+                "what else could be read.")
+_JSON_VALUE = r'"%s"\s*:\s*("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?)'
+
+
+def _cut_json(text, keys, message_key):
+    """What can be read from the start of a JSON object cut short: the values of `keys` that
+    are whole, and message_key's value as far as it goes."""
+    obj = {}
+    for key in keys:
+        m = re.search(_JSON_VALUE % re.escape(key), text)
+        if m:
+            try:
+                obj[key] = json.loads(m.group(1))
+            except ValueError:
+                pass
+    first = ""
+    m = re.search(r'"%s"\s*:\s*"((?:[^"\\]|\\.)*)' % re.escape(message_key), text)
+    if m:
+        part = m.group(1)[:_CUT_FIRST_PART]
+        for end in range(len(part), max(len(part) - 6, -1), -1):  # an escape cut in two
+            try:
+                first = json.loads('"%s"' % part[:end])
+                break
+            except ValueError:
+                continue
+    obj[message_key] = first
+    return obj
+
+
+def _cut_message(line, first):
+    text = "Entry too large to show (%d KB)" % (line.size // 1024)
+    return text + "; first part: " + first if first else text
+
+
+_JOURNAL_CUT_KEYS = ("__CURSOR", "__REALTIME_TIMESTAMP", "PRIORITY", "_PID", "SYSLOG_PID",
+                     "_UID", "SYSLOG_IDENTIFIER", "_COMM", "_SYSTEMD_UNIT")
+_UNIFIED_CUT_KEYS = ("timestamp", "messageType", "processImagePath", "processID", "userID",
+                     "subsystem", "category", "machTimestamp", "eventType")
+
+
+def _most_severe(levels):
+    return next((level for level in LOG_LEVELS if level in levels), "info")
+
+
+def journald_cut_entry(line, users, levels=LOG_LEVELS):
+    """A placeholder entry for a journalctl JSON line cut short (a LogCutLine). journalctl
+    chose it for one of `levels`: with its PRIORITY past the cut, it gets the most severe."""
+    obj = _cut_json(line, _JOURNAL_CUT_KEYS, "MESSAGE")
+    e = journald_entry(obj, users)
+    if "PRIORITY" not in obj:
+        e["level"] = _most_severe(levels)
+    e["message"] = _cut_message(line, obj["MESSAGE"])
+    return e
+
+
+def unified_cut_entry(line, users, levels=LOG_LEVELS):
+    """A placeholder entry for a `log show` JSON line cut short (a LogCutLine), as above."""
+    obj = _cut_json(line, _UNIFIED_CUT_KEYS, "eventMessage")
+    e = unified_entry(obj, users)
+    if "messageType" not in obj:
+        e["level"] = _most_severe(levels)
+    e["message"] = _cut_message(line, obj["eventMessage"])
+    return e
+
+
 def run_lines(argv, deadline, stop=None, line_max=_STREAM_LINE_MAX):
     """The lines a tool prints, read as they come; LogsTimeUp at the deadline, or within about a
     second of the `stop` event being set (even while the tool prints nothing). Closing the
     generator (enough found) ends the tool. A tool that prints nothing and fails is a LogsError
     (502) with what it said, not an empty log. At most line_max bytes of a line are kept (a local
-    user can write a journald entry of hundreds of MB): the rest is skipped and the line ends in
-    " [cut]", which a JSON reader then skips, so the lines after it still come."""
+    user can write a journald entry of hundreds of MB): the rest is skipped, and that line comes
+    as a LogCutLine, so the lines after it still come."""
     errors = tempfile.TemporaryFile()
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=errors, env=_TOOL_ENV, close_fds=True)
     buf = bytearray()
-    cut = False
+    size = 0  # bytes of the current line, kept or not
 
     def line():
-        return buf.decode("utf-8", "replace") + (" [cut]" if cut else "")
+        text = buf.decode("utf-8", "replace")
+        if size <= line_max:
+            return text
+        text = LogCutLine(text)
+        text.size = size
+        return text
     printed = False
     try:
         fd = proc.stdout.fileno()
@@ -30346,15 +30423,13 @@ def run_lines(argv, deadline, stop=None, line_max=_STREAM_LINE_MAX):
             while True:  # newlines are looked for in the new chunk only
                 nl = chunk.find(b"\n", start)
                 piece = chunk[start:] if nl < 0 else chunk[start:nl]
-                room = line_max - len(buf)
-                if len(piece) > room:
-                    piece, cut = piece[:room], True
-                buf += piece
+                size += len(piece)
+                buf += piece[:max(line_max - len(buf), 0)]
                 if nl < 0:
                     break
                 yield line()
-                buf, cut, start = bytearray(), False, nl + 1
-        if buf or cut:
+                buf, size, start = bytearray(), 0, nl + 1
+        if size:
             yield line()
         if proc.wait() != 0 and not printed:
             errors.seek(0)
@@ -30518,9 +30593,14 @@ class Logs:
                 deadline = self._clock() + LOG_READ_LIMIT_S
                 source = {"journald": self._journald_entries, "unified": self._unified_entries,
                           "file": self._file_entries}[kind]
-                page = use(source(q, deadline, path, stop), time.monotonic() + LOG_READ_LIMIT_S)
+                cut = {"n": 0}
+                page = use(source(q, deadline, path, stop, cut),
+                           time.monotonic() + LOG_READ_LIMIT_S)
             finally:
                 slots.release()
+            if cut["n"]:
+                notes.append(LOG_CUT_NOTE % (cut["n"], "entry was" if cut["n"] == 1
+                                             else "entries were"))
         page.update(source="system", kind=kind, elevated=bool(elevated), notes=notes)
         return page
 
@@ -30703,11 +30783,19 @@ class Logs:
                 return True
         return None
 
-    def _journald_entries(self, q, deadline, _path, stop=None):
+    def _journald_entries(self, q, deadline, _path, stop=None, cut=None):
         lines = self._lines(journalctl_argv(q), deadline, stop)
         reached = q["until"]
         try:
             for line in lines:
+                if isinstance(line, LogCutLine):  # shown shortened, never dropped
+                    e = journald_cut_entry(line, self._users, q["levels"])
+                    if not e["time"]:
+                        e["time"] = reached  # its time was past the cut: where it came
+                    if cut is not None:
+                        cut["n"] += 1
+                    yield e
+                    continue
                 try:
                     obj = json.loads(line)
                 except ValueError:
@@ -30723,7 +30811,7 @@ class Logs:
             if close:
                 close()
 
-    def _unified_entries(self, q, deadline, _path, stop=None):
+    def _unified_entries(self, q, deadline, _path, stop=None, cut=None):
         end = math.ceil(q["until"])
         floor = math.floor(q["since"])
         if not unified_types(q):
@@ -30743,6 +30831,16 @@ class Logs:
                 ceiling = span = max(1, span // 2)
                 continue
             for line in window:
+                if isinstance(line, LogCutLine) and line.startswith("{"):
+                    e = unified_cut_entry(line, self._users, q["levels"])
+                    if not e["time"]:
+                        e["time"] = min(end, q["until"])  # its time was past the cut
+                    if upper is not None and e["time"] >= upper:
+                        continue
+                    if cut is not None:
+                        cut["n"] += 1
+                    found.append(e)
+                    continue
                 if not line.startswith("{"):
                     continue
                 try:
@@ -30786,7 +30884,7 @@ class Logs:
                 close()
         return out
 
-    def _file_entries(self, q, deadline, path, stop=None):
+    def _file_entries(self, q, deadline, path, stop=None, cut=None):
         now = time.time()
         reached = q["until"]
         for offset, line in _lines_backwards(path, below=q["before"]):

@@ -551,7 +551,10 @@ class ReviewFixTests(unittest.TestCase):
         lines = list(sa.run_lines(["/bin/sh", "-c", script], time.monotonic() + 20,
                                   line_max=100_000))
         self.assertEqual(lines[0], "first")
-        self.assertEqual(lines[1], "x" * 100_000 + " [cut]")
+        self.assertNotIsInstance(lines[0], sa.LogCutLine)
+        self.assertEqual(lines[1], "x" * 100_000)
+        self.assertIsInstance(lines[1], sa.LogCutLine)  # its start, and how long it was
+        self.assertEqual(lines[1].size, 3_000_000)
         self.assertEqual(lines[2], "after")
         self.assertEqual(lines[3], "y" * 2000)
         self.assertEqual(len(lines), 4)
@@ -807,6 +810,70 @@ class SummaryTests(unittest.TestCase):
         rec.add("Error: disk full")
         s = rec.summary(query(since=NOW - 600, until=NOW))
         self.assertEqual((s["total"], s["levels"]), (1, {"error": 1}))
+
+
+def cut_line(text, size):
+    line = sa.LogCutLine(text)
+    line.size = size
+    return line
+
+
+class TooLargeEntryTests(unittest.TestCase):
+    """An entry over the line cap is shown shortened, never dropped: a local user could hide
+    what they did by making it huge."""
+
+    def test_a_cut_journald_entry_is_shown_with_what_can_be_read(self):
+        stamp = str(int((NOW - 5) * 1e6))
+        big = json.dumps({"__CURSOR": "s=abc;i=1", "__REALTIME_TIMESTAMP": stamp,
+                          "PRIORITY": "2", "_PID": "4242", "_UID": "1001",
+                          "SYSLOG_IDENTIFIER": "evil", "MESSAGE": "rm -rf \"/srv\" " + "A" * 5000})
+        lines = [json.dumps({"__REALTIME_TIMESTAMP": str(int((NOW - 1) * 1e6)),
+                             "PRIORITY": "3", "MESSAGE": "newer"}),
+                 cut_line(big[:3000], 3 * 1024 * 1024),
+                 json.dumps({"__REALTIME_TIMESTAMP": str(int((NOW - 9) * 1e6)),
+                             "PRIORITY": "3", "MESSAGE": "older"})]
+        logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: lines),
+                       has_journald=True)
+        page = logs.search(query(since=NOW - 600, until=NOW))
+        self.assertEqual([e["message"][:20] for e in page["entries"]],
+                         ["newer", "Entry too large to s", "older"])
+        e = page["entries"][1]
+        self.assertEqual((e["time"], e["level"], e["source"], e["pid"], e["uid"], e["id"]),
+                         (NOW - 5, "critical", "evil", 4242, 1001, "s=abc;i=1"))
+        self.assertTrue(e["message"].startswith(
+            'Entry too large to show (3072 KB); first part: rm -rf "/srv" AAA'))
+        self.assertLessEqual(len(e["message"]), 2100)
+        self.assertIn("1 entry was too large to show whole", " ".join(page["notes"]))
+        s = logs.summary(query(since=NOW - 600, until=NOW))
+        self.assertEqual(s["total"], 3)
+        self.assertIn("1 entry was too large to show whole", " ".join(s["notes"]))
+
+    def test_a_cut_entry_without_its_time_keeps_its_place(self):
+        lines = [json.dumps({"__REALTIME_TIMESTAMP": str(int((NOW - 1) * 1e6)),
+                             "PRIORITY": "4", "MESSAGE": "newer"}),
+                 cut_line('{"MESSAGE":"' + "B" * 100, 2_000_000)]
+        logs = sa.Logs(platform="linux", elevated=True, lines=FakeLines(lambda a: lines),
+                       has_journald=True)
+        page = logs.search(query(since=NOW - 600, until=NOW))
+        self.assertEqual(page["entries"][1]["time"], NOW - 1)
+        self.assertIn("first part: BBB", page["entries"][1]["message"])
+        # journalctl chose it for the levels asked: with its priority unread, the most severe
+        self.assertEqual(page["entries"][1]["level"], "critical")
+        page = logs.search(query(since=NOW - 600, until=NOW, levels="warning"))
+        self.assertEqual(page["entries"][1]["level"], "warning")
+
+    def test_a_cut_unified_entry(self):
+        rest = {k: v for k, v in UNIFIED.items() if k != "eventMessage"}
+        big = json.dumps(dict(rest, eventMessage="x\u00e9" * 3000))  # the message last
+        e = sa.unified_cut_entry(cut_line(big[:2000], 5 * 1024 * 1024), {501: "zeta"})
+        self.assertEqual((e["pid"], e["user"], e["level"], e["source"]),
+                         (1297, "zeta", "error", "authd"))
+        self.assertEqual(e["time"], sa.unified_entry(UNIFIED, {})["time"])
+        self.assertTrue(e["message"].startswith("Entry too large to show (5120 KB)"))
+        # cut inside the message: nothing after it can be read
+        e = sa.unified_cut_entry(cut_line('{"timestamp":"' + UNIFIED["timestamp"]
+                                          + '","eventMessage":"ab\\', 9000), {})
+        self.assertTrue(e["message"].endswith("first part: ab"))
 
 
 class PresetTests(unittest.TestCase):
