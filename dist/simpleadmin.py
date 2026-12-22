@@ -28940,6 +28940,12 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._respond(200, asset[1], asset[0])
             return
+        if path.startswith("/api/") and self.server.stopping.is_set():
+            # A kept-alive connection can still bring a request after the sessions are cleared:
+            # "stopping", not "not logged in", so the page says it stopped.
+            self.close_connection = True
+            self._error(503, "stopping", "SimpleAdmin is stopping.")
+            return
         routes = self._routes(path)
         handler = routes.get((method, path))
         if handler is None:

@@ -21,6 +21,9 @@ SA_SERVER=ps python3 -m unittest tests.contract.test_api -v   # needs PowerShell
   request refused with `401`, `403 bad_origin` or `403 feature_off` does not count. `GET /api/session` (the UI's background
   probe), the page and its assets (`/`, `/assets/*`) and all WebSocket traffic, handshakes included,
   never do (terminal input will, in 0.4).
+- While the server stops, a request under `/api/` that still arrives (on a kept-alive connection)
+  gets `503 {"error": "stopping", ...}` and the connection is closed, before any other check; never
+  `401`, so the page shows that SimpleAdmin stopped rather than that the session ended.
 - Other error codes: an unknown path under `/api/` gives `404 not_found`; a known path with the
   wrong method gives `405 method_not_allowed`; other unknown paths give a plain-text 404.
 - **Features:** an endpoint that belongs to a feature turned off in `FEATURES` gives
