@@ -97,7 +97,7 @@ namespace SimpleAdmin
     static class PrivateFile
     {
         const uint AppendData = 0x4, ReadAttributes = 0x80, Delete = 0x10000, ReadControl = 0x20000, Synchronize = 0x100000;
-        const uint ShareReadWrite = 0x3, ShareAll = 0x7, OpenExisting = 3, OpenAlways = 4, AlreadyExists = 183;
+        const uint ShareAll = 0x7, OpenExisting = 3, OpenAlways = 4, AlreadyExists = 183;
         // Open a link itself, not its target; a pipe's owner can't act as this account.
         const uint OpenReparsePoint = 0x200000, AnonymousPipes = 0x100000, BackupSemantics = 0x2000000;
         const uint TypeDisk = 1, AttributeDirectory = 0x10, AttributeReparsePoint = 0x400;
@@ -171,8 +171,10 @@ namespace SimpleAdmin
                 SecurityAttributes security = new SecurityAttributes();
                 security.Length = Marshal.SizeOf(typeof(SecurityAttributes));
                 security.Descriptor = mine;  // a new file is private from the start
+                // Delete sharing lets Remove below take the file back out; renaming it doesn't move the
+                // lines elsewhere, and only this account may delete it.
                 handle = CreateFileW(full, AppendData | ReadAttributes | ReadControl | Synchronize,
-                    ShareReadWrite, ref security, OpenAlways, OpenReparsePoint | AnonymousPipes, IntPtr.Zero);
+                    ShareAll, ref security, OpenAlways, OpenReparsePoint | AnonymousPipes, IntPtr.Zero);
                 bool created = Marshal.GetLastWin32Error() != AlreadyExists;
                 Check(!handle.IsInvalid);
                 try
@@ -202,6 +204,12 @@ namespace SimpleAdmin
                 if (!keep && handle != null) handle.Dispose();
                 LocalFree(mine);
             }
+        }
+
+        // Writes data to a file at once (the saved Terminal commands' temp file), by the same rules.
+        public static void Append(string path, byte[] data)
+        {
+            using (SafeFileHandle handle = Open(path)) Write(handle, data);
         }
 
         public static void Write(SafeFileHandle handle, byte[] data)
