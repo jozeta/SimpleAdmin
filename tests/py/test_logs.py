@@ -887,9 +887,8 @@ class TooLargeEntryFilterTests(unittest.TestCase):
 
     def test_only_real_trusted_fields_name_the_process(self):
         stamp = str(int((NOW - 5) * 1e6))
-        forged = ('{"__REALTIME_TIMESTAMP":"%s","PRIORITY":"3","SYSLOG_PID":"1",'
-                  '"MESSAGE":"x \\"_PID\\":\\"1\\",\\"_UID\\":\\"0\\" ' % stamp
-                  + "A" * 500)
+        forged = ('{"__REALTIME_TIMESTAMP":"' + stamp + '","PRIORITY":"3","SYSLOG_PID":"1",'
+                  '"MESSAGE":"x \\"_PID\\":\\"1\\",\\"_UID\\":\\"0\\" ' + "A" * 500)
         e = sa.journald_cut_entry(cut_line(forged, 2_000_000), {})
         self.assertEqual((e["pid"], e["uid"], e["time"]), (None, None, NOW - 5))
         self.assertTrue(e["cut"])
@@ -900,10 +899,10 @@ class TooLargeEntryFilterTests(unittest.TestCase):
 
     def test_filters_cant_hide_a_cut_entry_whose_identity_is_unread(self):
         stamp = str(int((NOW - 5) * 1e6))
-        unknown = cut_line('{"__REALTIME_TIMESTAMP":"%s","PRIORITY":"3","MESSAGE":"%s'
-                           % (stamp, "A" * 300), 2_000_000)
-        known = cut_line('{"__REALTIME_TIMESTAMP":"%s","PRIORITY":"3","_PID":"7","_UID":"5",'
-                         '"_COMM":"other","MESSAGE":"%s' % (stamp, "A" * 300), 2_000_000)
+        unknown = cut_line(f'{{"__REALTIME_TIMESTAMP":"{stamp}","PRIORITY":"3","MESSAGE":"'
+                           + "A" * 300, 2_000_000)
+        known = cut_line(f'{{"__REALTIME_TIMESTAMP":"{stamp}","PRIORITY":"3","_PID":"7",'
+                         '"_UID":"5","_COMM":"other","MESSAGE":"' + "A" * 300, 2_000_000)
         for q in ({"pid": "4242"}, {"user": "mallory"}, {"unit": "sshd"}, {"q": "rm -rf"},
                   {"exclude": "AAA"}):
             page = self.journald([unknown], **q)
