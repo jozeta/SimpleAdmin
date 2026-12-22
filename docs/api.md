@@ -962,7 +962,7 @@ Homebrew's check runs `brew update`, which updates Homebrew itself (not the pack
 | `brew` (macOS, Linux) | `brew outdated --json=v2` as the user, pinned left out | `brew update`; the first `brew` that only this user, root or an administrator can change (every folder and link on the way to the program, the program, and Homebrew's `Library`, `Library/Homebrew` and `Library/Homebrew/brew.sh` beside its `bin` folder; links followed one at a time by SimpleAdmin; each owned by this user or root, writable by group only for an administrators' group, never by others); `skipped` as root (Homebrew refuses) or when no `brew` passes (it would run another user's code) |
 | `apt` | `apt list --upgradable` (`-security` suite → `security`) | `apt-get update` as root; otherwise `note` says the lists weren't refreshed |
 | `dnf` | `dnf -q check-update` (exit 100: updates) | dnf refreshes by itself |
-| `pacman` | `checkupdates` (pacman-contrib; exit 2: none, 1: failed), else `pacman -Qu` with a `note` | — |
+| `pacman` | `checkupdates` (pacman-contrib; exit 2: none, 1: failed), with `CHECKUPDATES_DB` a new private folder (0700) removed afterwards, else `pacman -Qu` with a `note` | — |
 | `zypper` | `zypper --non-interactive --quiet list-updates` (exit 100–104 and 106 are information; 105, a signal, is a failure) | — |
 
 A refresh that fails, hangs or can't start is a `note` and the listing still runs; a failed

@@ -307,7 +307,7 @@ def update_sources(platform, elevated, which, home, trusted=brew_trusted, uid=No
             out.append({"id": "pacman", "name": "pacman packages", "refresh": None,
                         "list": ["checkupdates"] if checkupdates else ["pacman", "-Qu"],
                         "ok": (0, 2) if checkupdates else (0, 1), "parse": parse_pacman,
-                        "env": env,
+                        "env": env, "private_db": checkupdates,
                         "note": None if checkupdates else "The package database wasn't "
                         "refreshed: install pacman-contrib for checkupdates.",
                         # a selection would be a partial upgrade, which Arch doesn't support
@@ -420,8 +420,14 @@ def check_source(source, run):
                                                   exc.strerror or exc)
         if why:
             notes.append("Refreshing the list failed (%s), so it may be out of date." % why)
+    env, private = source["env"], None
     try:
-        code, out, err = run(source["list"], source["env"], UPDATES_LIST_TIMEOUT_S)
+        if source.get("private_db"):
+            # checkupdates' own default, /tmp/checkup-db-<uid>, is a name another local user
+            # can take first and fill with links: a new folder only this account can open
+            private = tempfile.mkdtemp(prefix="simpleadmin-checkup-")
+            env = dict(env, CHECKUPDATES_DB=private)
+        code, out, err = run(source["list"], env, UPDATES_LIST_TIMEOUT_S)
         if code not in source["ok"]:
             raise UpdatesError(_first_line(err, out) or "%s ended with code %d"
                                % (os.path.basename(source["list"][0]), code))
@@ -434,6 +440,9 @@ def check_source(source, run):
     except OSError as exc:
         result["error"] = "%s couldn't be started: %s" % (
             os.path.basename(source["list"][0]), exc.strerror or exc)
+    finally:
+        if private:
+            shutil.rmtree(private, ignore_errors=True)  # never follows the links in it
     result["note"] = " ".join(notes) or None
     return result
 

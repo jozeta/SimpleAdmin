@@ -4,6 +4,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+- Fixed (security): on Arch, `checkupdates` gets a new private database folder for each check (removed afterwards) instead of its shared `/tmp/checkup-db-<uid>`, which another local user could create first to fake the update list or redirect root's writes.
 - Fixed (security): Homebrew is checked and installed from only when no other account (bar root and administrators) can change its program, any folder or link on the way to it, or the Homebrew code it runs; before, a link in a folder another user owned could lead SimpleAdmin to run that user's code. It is checked again right before an install.
 - Fixed (security): a system-log search reads at most 1 MB of one journald or `log show` entry and shows a longer one shortened ("Entry too large to show", with a note saying how many), so a local user's huge log entry no longer ties up a CPU core and hundreds of MB, nor stops Logs from paging to older entries.
 - Fixed (security): Processes reads at most 4 KB of each program's command line for the list (256 KB in its details) and ends a longer one with " …", so a local user's process with a huge command line can no longer run SimpleAdmin out of memory.

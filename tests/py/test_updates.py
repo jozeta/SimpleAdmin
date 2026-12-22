@@ -326,6 +326,37 @@ class CheckTests(unittest.TestCase):
         self.assertIsNone(z.state()["sources"][0]["error"])
         self.assertEqual(len(z.state()["sources"][0]["updates"]), 2)
 
+    def test_checkupdates_gets_a_private_database_folder(self):
+        # its default, /tmp/checkup-db-<uid>, is a name another local user can take first
+        seen = []
+
+        def run(argv, env, timeout):
+            folder = env.get("CHECKUPDATES_DB")
+            info = os.lstat(folder)
+            seen.append((folder, oct(info.st_mode & 0o777), info.st_uid,
+                         os.path.isdir(folder) and not os.path.islink(folder)))
+            with open(os.path.join(folder, "left"), "w"):
+                pass  # checkupdates fills it: all of it goes afterwards
+            if len(seen) == 2:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            return (2, "", "")
+        source = next(x for x in sa.update_sources(
+            "linux", True, lambda n: n if n in ("pacman", "checkupdates") else None, "/root")
+            if x["id"] == "pacman")
+        self.assertNotIn("CHECKUPDATES_DB", source["env"])
+        for _ in range(2):
+            result = sa.check_source(source, run)
+        self.assertIn("didn't answer", result["error"])
+        self.assertEqual([s[1:] for s in seen], [("0o700", os.geteuid(), True)] * 2)
+        self.assertNotEqual(seen[0][0], seen[1][0])  # a new one each time
+        for folder, *_ in seen:
+            self.assertFalse(os.path.lexists(folder))
+        # pacman -Qu, without checkupdates, needs none
+        qu = sa.update_sources("linux", True, lambda n: n if n == "pacman" else None, "/root")
+        calls = []
+        sa.check_source(qu[0], lambda argv, env, timeout: calls.append(env) or (1, "", ""))
+        self.assertNotIn("CHECKUPDATES_DB", calls[0])
+
     def test_a_refresh_that_hangs_is_a_note_and_the_list_still_runs(self):
         for failure in (subprocess.TimeoutExpired(["apt-get"], 300), OSError(2, "No such file")):
             u = self.updates({"apt-get update": failure, "apt list": (0, APT, "")},
