@@ -88,6 +88,15 @@ export function isTerminalReport(data) {
   return REPORT.test(data);
 }
 
+// Pasted text, before xterm sends it (bracketed when the shell asks): ESC and the one-byte CSI
+// (0x9B) are dropped, so a hidden ESC[201~ can't end bracketed paste and let a line break that
+// follows run a command; so is every other C0 and C1 control character and DEL. Tab and line
+// breaks stay: they are what a paste is for.
+const PASTE_CONTROLS = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
+export function cleanPaste(text) {
+  return String(text ?? "").replace(PASTE_CONTROLS, "");
+}
+
 export function createTerminal() {
   let term = null;
   let fit = null;
@@ -112,7 +121,7 @@ export function createTerminal() {
     },
     paste: (text) => {
       if (!term) return;
-      term.paste(text);
+      term.paste(cleanPaste(text));
       term.focus();
     },
     canPaste: () => state === "open",
@@ -307,6 +316,14 @@ export function createTerminal() {
       }
       return true;
     });
+    // Every paste goes through cleanPaste: caught on the way down (capture), before xterm's own
+    // handler on its text area sees the raw clipboard text.
+    host.addEventListener("paste", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const text = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
+      if (text) term.paste(cleanPaste(text));
+    }, true);
     term.open(host);
     resizeObserver = new ResizeObserver(() => refit());
     resizeObserver.observe(host);

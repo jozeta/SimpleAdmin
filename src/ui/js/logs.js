@@ -7,7 +7,7 @@
 // Log text comes from the computer: it is only ever set as text, and marks are built from text
 // nodes and <mark> elements.
 import { ApiError, logsApi } from "./api.js";
-import { h, icon, state } from "./dom.js";
+import { h, icon, printable, state } from "./dom.js";
 import { mountOverview } from "./logs-overview.js";
 import { PRESET_LEVELS, PRESET_RANGE, presetsFor } from "./logs-presets.js";
 
@@ -772,9 +772,12 @@ export function mountLogs(page, { params } = {}) {
   // ---- one entry
   function asText(e) {
     const lv = LEVEL[e.level] || LEVEL.info;
-    const head = [stamp(e.time, utc, true, true) + (utc ? " UTC" : ""), lv.word, e.source || "", e.pid ? `[${e.pid}]` : ""].filter(Boolean).join(" ");
-    const extra = Object.entries(e.fields || {}).map(([k, v]) => `${k}=${v}`);
-    return [head, e.message, ...(e.unit ? [`unit=${e.unit}`] : []), ...(e.user ? [`user=${e.user}`] : []), ...extra].join("\n");
+    // Anyone on the computer can write to the log: control characters are written out, so a
+    // paste can't press Enter or end bracketed paste. Only the message keeps its line breaks.
+    const one = (v) => printable(v, { oneLine: true });
+    const head = [stamp(e.time, utc, true, true) + (utc ? " UTC" : ""), lv.word, one(e.source || ""), e.pid ? `[${e.pid}]` : ""].filter(Boolean).join(" ");
+    const extra = Object.entries(e.fields || {}).map(([k, v]) => `${one(k)}=${one(v)}`);
+    return [head, printable(e.message), ...(e.unit ? [`unit=${one(e.unit)}`] : []), ...(e.user ? [`user=${one(e.user)}`] : []), ...extra].join("\n");
   }
 
   function details(e, trigger) {

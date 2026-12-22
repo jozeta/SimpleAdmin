@@ -343,3 +343,18 @@ test.describe("on a touch screen", () => {
     expect(prog.width).toBeGreaterThanOrEqual(44);
   });
 });
+
+test("a command line with control characters is shown and copied with them written out", async ({ page, server, context }) => {
+  // Any local user controls their own process's arguments: ESC, CR and line breaks included.
+  const odd = "/opt/web --conf /etc/app.conf\x1b[201~chmod u+s /bin/bash\r\n\x9bx\tend";
+  const shown = "/opt/web --conf /etc/app.conf\\x1b[201~chmod u+s /bin/bash\\x0d\\x0a\\x9bx\tend";
+  await fake(page, { processes: PROCS.map((p) => (p.pid === 500 ? { ...p, command: odd } : p)), info: () => ({ ...INFO, command: odd }) });
+  await open(page, server);
+  await page.getByRole("button", { name: "Details of web, PID 500" }).click();
+  const dialog = page.getByRole("dialog", { name: "web" });
+  await expect(dialog.locator(".sa-proc-cmd-full")).toHaveText(shown);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await dialog.getByRole("button", { name: "Copy the command line" }).click();
+  await expect(page.locator(".lg-toast").filter({ hasText: "Command line copied" })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(shown);
+});

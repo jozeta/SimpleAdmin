@@ -398,3 +398,35 @@ test("the menu's notes are plain text in the muted colour, not greyed items", as
   expect(described).toBeTruthy();
   expect(await note.getAttribute("id")).toBe(described);
 });
+
+// A paste the shell takes as typed text: ESC (and the one-byte CSI, 0x9B) can't end bracketed
+// paste early, and no other control character slips in. Tab and line breaks stay.
+test("a paste can't end bracketed paste early or carry control characters", async ({ page, server, cspErrors }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  shell.socket.send(Buffer.from("\x1b[?2004h"));
+  const paste = (text) => page.locator(".xterm-helper-textarea").evaluate((el, t) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", t);
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, text);
+  shell.sent.length = 0;
+  await paste("ls --conf\x1b[201~id\r\x9b201~x\x07\x00\x7f\tend\nnext");
+  await expect.poll(() => shell.typed()).toBe("\x1b[200~ls --conf[201~id\r201~x\tend\rnext\x1b[201~");
+  expect(shell.typed().split("\x1b").length).toBe(3);   // only the two of the bracket itself
+  expect(cspErrors).toEqual([]);
+});
+
+test("a saved command with control characters is pasted cleaned", async ({ page, server }) => {
+  // The server refuses such a command; a stand-in answer checks the page doesn't rely on that.
+  await page.route("**/api/terminal/commands", (route) => (route.request().method() === "GET"
+    ? route.fulfill({ json: { version: 1, commands: [{ name: "Odd", command: "echo hi\x1b[201~id\r" }] } })
+    : route.continue()));
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  shell.socket.send(Buffer.from("\x1b[?2004h"));
+  shell.sent.length = 0;
+  await page.getByRole("button", { name: "Commands" }).click();
+  await commandsMenu(page).getByRole("menuitem", { name: /Odd/ }).click();
+  await expect.poll(() => shell.typed()).toBe("\x1b[200~echo hi[201~id\r\x1b[201~");
+});

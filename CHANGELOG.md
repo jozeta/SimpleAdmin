@@ -4,6 +4,10 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+- Fixed (security): pasting into the Terminal drops ESC and other control characters (tab and line breaks stay), so a pasted text can't end the shell's bracketed paste and run a command before you press Enter. Saved commands from the Commands menu are pasted the same way.
+- Fixed (security): Processes shows and copies a command line with its control characters written out (`\x1b`, `\x0d`, `\x0a`), so a local user's process can't put a hidden ESC or Enter on the clipboard.
+- Fixed (security): a log entry's **Copy** writes out control characters (`\x1b`) and keeps only the message's line breaks, so text anyone can write to the log can't put a hidden ESC or Enter on the clipboard.
+
 ## 0.7.3 (2026-12-22)
 
 - Fixed: below 1024 px (a tablet in portrait), Processes lists programs as cards, so names and the tree stay readable (the table's Name column was too narrow there).

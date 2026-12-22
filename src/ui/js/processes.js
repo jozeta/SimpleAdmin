@@ -11,7 +11,7 @@
 //   (it needs the terminal feature as well, the server refuses it otherwise)
 // Names and command lines come from the computer: they are only ever set as text.
 import { ApiError, processesApi } from "./api.js";
-import { bytes, h, icon, state } from "./dom.js";
+import { bytes, h, icon, printable, state } from "./dom.js";
 import { NEEDS_ADMIN } from "./rights.js";
 
 export const REFRESH_MS = 3000;  // PROCESSES_REFRESH_SECONDS' default; the server says the real one
@@ -26,6 +26,9 @@ const COLUMNS = [
   { key: "mem", cls: "mem", label: "Memory" },
 ];
 const fold = (v) => String(v).toLocaleLowerCase();
+// A command line as shown and copied: one line, control characters written out (any local user
+// controls their own process's arguments, so a hidden ESC or CR can't ride along into a shell).
+const commandText = (p) => printable(p.command, { oneLine: true });
 const whenFmt = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const MAX_DEPTH = 4;  // the tree indents no deeper than this, so a phone keeps room for the name;
 // deeper levels are told apart by the level in the name's label
@@ -325,7 +328,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     const where = !depth ? "" : `, level ${depth + 1}, under ${parent ? `${parent.name}, ` : ""}PID ${p.ppid}`;
     const name = h("button", { class: "sa-proc-name", text: p.name, attrs: { type: "button", title: p.name, "data-focus-key": `name-${p.pid}`, "aria-label": `Details of ${p.name}, PID ${p.pid}${where}` } });
     name.addEventListener("click", () => details(p, name));
-    const cell = h("td", { class: "sa-proc-name-cell" }, [name, h("span", { class: "sa-proc-cmd lg-muted lg-small", text: p.command })]);
+    const cell = h("td", { class: "sa-proc-name-cell" }, [name, h("span", { class: "sa-proc-cmd lg-muted lg-small", text: commandText(p) })]);
     if (depth) {
       cell.style.setProperty("--sa-depth", String(Math.min(depth, MAX_DEPTH)));
       cell.classList.add("sa-proc-nested");
@@ -428,7 +431,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
       h("h2", { class: "lg-modal-title", text: `End ${p.name}?`, attrs: { id } }),
       h("div", { class: "lg-modal-body sa-modal-body" }, [
         h("p", { class: "sa-modal-text", text: `PID ${p.pid}, run by ${p.user}. End asks it to stop and lets it tidy up; Force end stops it at once, and unsaved work in it is lost.` }),
-        h("p", { class: "sa-proc-cmd-full lg-small", text: p.command }),
+        h("p", { class: "sa-proc-cmd-full lg-small", text: commandText(p) }),
       ]),
       h("div", { class: "lg-modal-actions" }, [cancel, force, end]),
     ]);
@@ -511,7 +514,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
     }, [icon("copy")]);
     copyBtn.addEventListener("click", async () => {
       try {
-        await navigator.clipboard.writeText(p.command);
+        await navigator.clipboard.writeText(commandText(p));
         toast("Command line copied", { type: "ok" });
       } catch {
         toast("The command line couldn't be copied. Select it and copy it instead.", { type: "bad" });
@@ -552,7 +555,7 @@ export function mountProcesses(page, { canStart = true, refreshMs = REFRESH_MS, 
         ...(outside ? [outside] : []),
         h("div", { class: "sa-proc-cmd-block" }, [
           h("div", { class: "sa-proc-cmd-head" }, [h("p", { class: "lg-label", text: "Command line" }), copyBtn]),
-          h("p", { class: "sa-proc-cmd-full lg-small", text: p.command }),
+          h("p", { class: "sa-proc-cmd-full lg-small", text: commandText(p) }),
         ]),
         actions,
         loadedNote,
