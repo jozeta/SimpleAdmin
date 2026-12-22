@@ -1019,22 +1019,23 @@ The server calls the limiter before it compares the password, so parallel reques
   > 0; 30 at first, doubling up to 900) and the same value in a `Retry-After` header. While waiting,
   even the right password gets `429`.
 - A successful login resets the count for that address.
-- Global fallback: while more than 60 failures across all addresses lie within the last 15 minutes,
-  an address with fewer than 2 failures of its own (a new address, or someone after one typo) may
-  try only with a try from one shared allowance: one every 20 s, at most 3 saved up; otherwise
+- Per address, then: 4 free failures, then waits of 30 s doubling to 900 s, so an address that
+  keeps guessing gets about 9 guesses in its first 15 minutes and then about 1 per 15 minutes.
+- Global fallback, past 60 failures across all addresses within the last 15 minutes: an address
+  with fewer than 2 failures of its own (a new address, or someone after one typo) may try only
+  with a try from one shared allowance: one every 20 s, at most 3 saved up; otherwise
   `retry_after` is the time to the next one (at most 20 s). An address with 2 or more failures
-  never uses the shared allowance: it has only its own back-off above, which grows to at most
-  900 s and always ends.
-- What this bounds: each address's guesses (by its own back-off), and how fast new addresses can
-  join (only through the shared tries, at most about 48 per 15 minutes). It is not one fixed total:
-  addresses that have joined keep about one guess per 15 minutes each while they keep failing.
-- What the owner gets: with no or one failure on an address the attacker isn't using, the owner
-  competes for the shared tries only with the attacker's new addresses, not with addresses that
-  have already failed, so an attacker who keeps bringing in new addresses can slow the owner
-  down. With 2 or more failures the owner waits their own back-off, which always ends, and then
-  may try.
-- An address that signed in within the hour is exempt from the global fallback (not from its own
-  back-off) until its second failure: one typo is forgiven.
+  doesn't use the shared allowance and has only its own back-off.
+- Hard limit, past 120 failures within 15 minutes: every address needs one of the shared tries,
+  whatever its own count (its own back-off still comes first). So no 15 minutes ever hold more
+  than 169 failed attempts (121 before the hard limit applies, then at most 3 + 45 shared tries),
+  however many addresses are used, apart from the up to 2 an address may add after each of its
+  own sign-ins (next point; on a shared IPv6 /64 or NAT address a neighbour can use those).
+- An address that signed in within the hour skips both global rules (not its own back-off) until
+  its second failure since: one typo is forgiven.
+- During a sustained flood past the hard limit, an owner without a recent sign-in competes with
+  the attacker for the shared tries and may get none for as long as it lasts. The back-off state
+  is in memory only: restarting SimpleAdmin clears it, which is the way back in.
 
 ## Network allow-list
 

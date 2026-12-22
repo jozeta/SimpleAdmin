@@ -1,3 +1,4 @@
+import bisect
 import threading
 import unittest
 
@@ -28,6 +29,19 @@ def flood(lim):
         for _ in range(4):
             lim.attempt(f"10.2.0.{i + 1}")
     assert len(lim._recent) > lim.GLOBAL_CEILING
+
+
+def hard_flood(lim):
+    """More than GLOBAL_HARD failures: 30 addresses, five each (past the allowance after two)."""
+    for _ in range(5):
+        for i in range(30):
+            lim.attempt(f"10.2.1.{i + 1}")
+    assert len(lim._recent) > lim.GLOBAL_HARD
+
+
+def most_in_a_window(times, window):
+    """The most of these (sorted) times that fall inside any one window."""
+    return max(bisect.bisect_left(times, start + window) - i for i, start in enumerate(times))
 
 
 def empty_bucket(lim):
@@ -226,11 +240,13 @@ class SecurityTests(unittest.TestCase):
                 lim.attempt(ip)
         lim.attempt("10.9.0.1")  # past the ceiling now
         self.assertGreater(len(lim._recent), lim.GLOBAL_CEILING)
+        attackers = attackers[:10]  # 61 + 10 * 5 stays under GLOBAL_HARD
         allowed = dict.fromkeys(attackers, 0)
         for _ in range(int(lim.GLOBAL_WINDOW)):
             for ip in attackers:
                 allowed[ip] += lim.attempt(ip) == 0
             clock.t += 1
+        self.assertLessEqual(len(lim._recent), lim.GLOBAL_HARD)
         # 30, 60, 120, 240, 480 s: five more each in the window, never a shared try
         self.assertEqual(set(allowed.values()), {5})
         self.assertEqual(lim._token(clock.t), 0)  # the bucket filled up meanwhile
@@ -242,15 +258,12 @@ class SecurityTests(unittest.TestCase):
         self.assertLessEqual(allowed, lim.GLOBAL_CEILING + 1 + lim.BUCKET_SIZE * lim.FREE)
 
     def test_owner_with_a_typo_competes_only_with_fresh_addresses(self):
-        # 23 addresses that have failed keep trying every second: they can't take shared tries,
-        # so the owner, after a typo, always gets the next one
+        # between the limits, addresses that have failed keep trying every second: they can't
+        # take shared tries, so the owner, after a typo, always gets the next one
         clock = Clock()
         lim = sa.LoginLimiter(now=clock)
-        attackers = [f"10.8.0.{i + 1}" for i in range(23)]
-        for ip in attackers:
-            for _ in range(4):
-                lim.attempt(ip)
-        self.assertGreater(len(lim._recent), lim.GLOBAL_CEILING)
+        flood(lim)
+        attackers = [f"10.2.0.{i + 1}" for i in range(10)]
         owner = "192.168.1.20"
         for second in range(600):
             for ip in attackers:
@@ -260,7 +273,62 @@ class SecurityTests(unittest.TestCase):
                 self.assertEqual(lim.attempt(owner), 0)  # and the right one
                 lim.succeeded(owner)
             clock.t += 1
+        self.assertLessEqual(len(lim._recent), lim.GLOBAL_HARD)
         self.assertEqual(lim.attempt(owner), 0)  # and stays trusted
+
+    def test_failed_addresses_retrying_are_bounded_too(self):
+        # 200 addresses keep retrying every second for an hour: past GLOBAL_HARD every try
+        # needs a shared one, so each 15 minutes holds at most HARD_BOUND failures
+        clock = Clock()
+        lim = sa.LoginLimiter(now=clock)
+        attackers = [f"10.8.0.{i + 1}" for i in range(100)]
+        times = []
+        for _ in range(2400):
+            for ip in attackers:
+                if lim.attempt(ip) == 0:
+                    times.append(clock.t)
+            clock.t += 1
+        self.assertEqual(lim.HARD_BOUND, lim.GLOBAL_HARD + 1 + lim.BUCKET_SIZE
+                         + int(lim.GLOBAL_WINDOW / lim.BUCKET_EVERY))
+        self.assertLessEqual(most_in_a_window(times, lim.GLOBAL_WINDOW), lim.HARD_BOUND)
+
+    def test_rotating_addresses_are_bounded_past_the_hard_limit(self):
+        clock = Clock()
+        lim = sa.LoginLimiter(now=clock)
+        times = []
+        n = 0
+        for _ in range(3600):
+            for _ in range(5):  # five new addresses a second, four tries each
+                n += 1
+                for _ in range(4):
+                    if lim.attempt(f"10.{n // 60000}.{n // 250 % 240}.{n % 250 + 1}") == 0:
+                        times.append(clock.t)
+            clock.t += 1
+        self.assertLessEqual(most_in_a_window(times, lim.GLOBAL_WINDOW), lim.HARD_BOUND)
+
+    def test_inside_its_own_backoff_a_key_waits_its_own_time(self):
+        clock = Clock()
+        lim = sa.LoginLimiter(now=clock)
+        for _ in range(5):
+            lim.attempt("10.3.3.3")  # the fifth starts its own 30 s
+        hard_flood(lim)
+        tokens = lim._bucket[0]
+        self.assertEqual(lim.attempt("10.3.3.3"), lim.check("10.3.3.3"))
+        self.assertEqual(lim._bucket[0], tokens)  # no token taken while it waits its own time
+
+    def test_past_the_hard_limit_everyone_draws_from_the_bucket(self):
+        clock = Clock()
+        lim = sa.LoginLimiter(now=clock)
+        lim.succeeded("10.1.1.1")
+        hard_flood(lim)
+        clock.t += lim.BASE  # the flood's own waits are over
+        empty_bucket(lim)
+        self.assertEqual(lim.attempt("10.2.1.1"), lim.BUCKET_EVERY)  # past the allowance too
+        self.assertEqual(lim.attempt("10.9.9.9"), lim.BUCKET_EVERY)  # a new address
+        # a recent sign-in survives one typo, not two
+        self.assertEqual(lim.attempt("10.1.1.1"), 0)
+        self.assertEqual(lim.attempt("10.1.1.1"), 0)
+        self.assertEqual(lim.attempt("10.1.1.1"), lim.BUCKET_EVERY)
 
     def test_owner_waits_at_most_a_bucket_step_for_fresh_attackers(self):
         clock = Clock()

@@ -115,17 +115,18 @@ The design limits who can reach the login, protects the session, and keeps each 
 ### Top risks
 
 1. **A weak or empty password** on a reachable machine. Anyone who can reach the login owns the
-   computer. Mitigations: the network allow-list, per-address and global login back-off (each
-   address has its own back-off, which grows to 900 s and always ends; past 60 failures in 15
-   minutes an address with fewer than 2 failures of its own needs one of the shared tries, one every
-   20 s, so new addresses join slowly while addresses that have failed can't take the owner's tries;
-   the total is not one fixed number, since each address that joined keeps about one guess per 15
-   minutes while it keeps failing; the owner with no or one failure competes only with the
-   attacker's new addresses and may be slowed down, and with more failures waits their own back-off,
-   which ends; an address that signed in within the hour is exempt until its second failure, which
-   on a shared IPv6 /64 or NAT address gives a neighbour one extra guess after each of the owner's
-   sign-ins), no start with an empty password unless `ALLOW_EMPTY_PASSWORD` is set (and then a
-   start-up warning and a Security check), and the dashboard's reachability lines.
+   computer. Mitigations: the network allow-list, per-address and global login back-off (an address
+   that keeps guessing gets about 9 guesses in its first 15 minutes, then about 1 per 15 minutes;
+   past 60 failures in 15 minutes addresses with fewer than 2 failures share one try every 20 s, and
+   past 120 every address does, so no 15 minutes hold more than 169 failed attempts however many
+   addresses are used, apart from up to 2 after each sign-in; a recent sign-in, within the hour,
+   survives one typo; during a sustained flood an owner without a recent sign-in competes with the
+   attacker for the shared tries and may be shut out while it lasts, and restarting SimpleAdmin,
+   which keeps this state in memory only, clears it; on a shared IPv6 /64 or NAT address the owner's
+   sign-in also resets the address's own count and lets up to 2 failures from it skip the global
+   rules, which a neighbour behind it can use), no start with an empty password unless
+   `ALLOW_EMPTY_PASSWORD` is set (and then a start-up warning and a Security check), and the
+   dashboard's reachability lines.
 2. **Exposure beyond the LAN.** An allow-list that admits public addresses, a router port forward, a
    tunnel (cloudflared, ngrok) or a reverse proxy. The dashboard warns about direct exposure it can
    see; tunnels, reverse proxies and port forwards that rewrite the client address are invisible to

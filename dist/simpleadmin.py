@@ -20885,10 +20885,11 @@ class LoginLimiter:
     When more than GLOBAL_CEILING failures land inside GLOBAL_WINDOW across all keys, a key with
     fewer than GLOBAL_ALLOWANCE failures of its own (a new address, or the owner after a typo)
     may try only with a token from one shared bucket (one every BUCKET_EVERY seconds, at most
-    BUCKET_SIZE saved). A key past the allowance never takes a token: it has only its own
-    back-off. So addresses that have failed can't use up the owner's tries, only new ones
-    compete for them, and new addresses join at most a token at a time. A key that signed in
-    within GOOD_TTL is exempt from the bucket until its GOOD_MISSES-th failure.
+    BUCKET_SIZE saved); a key past the allowance has only its own back-off. Past GLOBAL_HARD
+    failures every key needs a token, so no window ever holds more than HARD_BOUND failures
+    however many addresses are used. A key inside its own back-off waits that and takes no
+    token. A key that signed in within GOOD_TTL skips both rules until its GOOD_MISSES-th
+    failure. All of it is in memory: restarting SimpleAdmin clears it.
     """
 
     FREE = 4
@@ -20896,9 +20897,12 @@ class LoginLimiter:
     CAP = 900.0
     GLOBAL_WINDOW = 900.0
     GLOBAL_CEILING = 60
+    GLOBAL_HARD = 120
     GLOBAL_ALLOWANCE = 2
     BUCKET_SIZE = 3
     BUCKET_EVERY = 20.0
+    # GLOBAL_HARD + 1 failures before the hard rule applies, then only tokens: 169
+    HARD_BOUND = GLOBAL_HARD + 1 + BUCKET_SIZE + int(GLOBAL_WINDOW / BUCKET_EVERY)
     GOOD_MISSES = 2
     DECAY = 900.0
     GOOD_TTL = 3600.0
@@ -20941,8 +20945,9 @@ class LoginLimiter:
             if wait > 0:
                 return wait
             own = entry[0] if entry else 0
-            if key not in self._good and len(self._recent) > self.GLOBAL_CEILING \
-                    and own < self.GLOBAL_ALLOWANCE:
+            recent = len(self._recent)
+            if key not in self._good and (recent > self.GLOBAL_HARD or (
+                    recent > self.GLOBAL_CEILING and own < self.GLOBAL_ALLOWANCE)):
                 token_wait = self._token(now)  # the shared bucket
                 if token_wait > 0:
                     return token_wait
