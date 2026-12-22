@@ -14,6 +14,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Windows (security): `SESSION_TIMEOUT_MINUTES` works: a browser is logged out after that long without activity (30 minutes unless changed), and its live stats end with it. Before, a login lasted until SimpleAdmin stopped.
 - Windows: `DASHBOARD_REFRESH_SECONDS`, `PROCESSES_REFRESH_SECONDS` and `LOG_FILE` work, and `MAX_TERMINALS` is checked at start. The log file is readable only by the account that runs SimpleAdmin and is never written through a link.
 - Windows: the console (and `LOG_FILE`) says who logged in and out, and which addresses failed to, at most once a minute per address.
+- Windows (security): one device on the network can no longer take every connection: at most 24 from one address (IPv6: one /64), within the overall 64.
 - The repository keeps LF line endings (`.gitattributes`), so a Windows checkout builds the same `dist/` files.
 
 ## 0.8.0 (2026-12-22)

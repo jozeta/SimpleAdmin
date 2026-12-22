@@ -83,6 +83,26 @@ Describe 'Host and Origin rules' {
     }
 }
 
+Describe 'ConnectionSlots' {
+    It 'takes 24 connections from one address, an IPv6 /64 counting as one' {
+        $slots = [SimpleAdmin.ConnectionSlots]::new()
+        foreach ($i in 1..24) { $slots.Take("2001:db8:1:2::$i") | Should -BeTrue }
+        $slots.Take('2001:db8:1:2:ffff::1') | Should -BeFalse
+        $slots.Take('2001:db8:1:3::1') | Should -BeTrue
+        $slots.Release('2001:db8:1:2::7')
+        $slots.Take('2001:db8:1:2:ffff::1') | Should -BeTrue
+        $slots.Take('2001:db8:1:2::1') | Should -BeFalse
+    }
+    It 'takes 64 connections in all, and a refused one uses no place' {
+        $slots = [SimpleAdmin.ConnectionSlots]::new()
+        foreach ($n in 1..4) { foreach ($i in 1..16) { $slots.Take("10.0.0.$n") | Should -BeTrue } }
+        foreach ($i in 1..30) { $slots.Take('10.0.0.9') | Should -BeFalse }
+        $slots.Release('10.0.0.1')
+        $slots.Take('10.0.0.9') | Should -BeTrue
+        $slots.Take('10.0.0.9') | Should -BeFalse
+    }
+}
+
 Describe 'LoginLimiter' {
     BeforeAll {
         $script:now = 1000.0

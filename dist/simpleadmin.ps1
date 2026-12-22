@@ -21772,6 +21772,45 @@ namespace SimpleAdmin
         public void Clear() { lock (gate) { lastActive.Clear(); } }
     }
 
+    // The open connections: at most Max, and at most MaxPerAddress from one address (IPv6: one /64),
+    // so one device on the network can't take every place. A browser with every section and eight
+    // terminals open uses about 16.
+    public sealed class ConnectionSlots
+    {
+        const int Max = 64, MaxPerAddress = 24;
+
+        readonly object gate = new object();
+        readonly Dictionary<string, int> perAddress = new Dictionary<string, int>();
+        int open;
+
+        // False, with nothing taken, when it is full for this address or for everyone.
+        public bool Take(string ip)
+        {
+            string key = Net.LimiterKey(ip);
+            lock (gate)
+            {
+                int mine;
+                perAddress.TryGetValue(key, out mine);
+                if (open >= Max || mine >= MaxPerAddress) return false;
+                open++;
+                perAddress[key] = mine + 1;
+                return true;
+            }
+        }
+
+        // Gives back a place that Take gave this address.
+        public void Release(string ip)
+        {
+            string key = Net.LimiterKey(ip);
+            lock (gate)
+            {
+                open--;
+                int left = perAddress[key] - 1;
+                if (left > 0) perAddress[key] = left; else perAddress.Remove(key);
+            }
+        }
+    }
+
     // At most one line of each wording per address per Window seconds: refused connections, failed
     // and refused logins. Those come from people who aren't logged in, so a burst of them must not
     // flood the console or LOG_FILE. The next line for that address says how many were not printed.
@@ -22286,7 +22325,6 @@ namespace SimpleAdmin
 
     public sealed class Server
     {
-        const int MaxConnections = 64;
         const int MaxHead = 64 * 1024;
         const int MaxHeaders = 100;
         const int MaxJsonBody = 64 * 1024;
@@ -22320,7 +22358,7 @@ namespace SimpleAdmin
         Socket listener;
         volatile bool stopping;
         readonly ManualResetEvent stopRequested = new ManualResetEvent(false);
-        int open;
+        readonly ConnectionSlots slots = new ConnectionSlots();
         int wsCount;
         readonly Dictionary<Connection, bool> connections = new Dictionary<Connection, bool>();
 
@@ -22406,7 +22444,7 @@ namespace SimpleAdmin
             }
         }
 
-        // Runs in the accept loop: the network allow-list first, then the connection cap.
+        // Runs in the accept loop: the network allow-list first, then the connection caps.
         void OnAccept(Socket socket)
         {
             IPAddress remote = Net.Normalize(((IPEndPoint)socket.RemoteEndPoint).Address);
@@ -22417,9 +22455,8 @@ namespace SimpleAdmin
                 socket.Close();
                 return;
             }
-            if (Interlocked.Increment(ref open) > MaxConnections)
+            if (!slots.Take(ip))
             {
-                Interlocked.Decrement(ref open);
                 socket.Close();
                 return;
             }
@@ -22431,7 +22468,7 @@ namespace SimpleAdmin
             }
             catch (Exception)
             {
-                Interlocked.Decrement(ref open);
+                slots.Release(ip);
                 socket.Close();
             }
         }
@@ -22480,7 +22517,7 @@ namespace SimpleAdmin
             {
                 lock (connections) { connections.Remove(c); }
                 c.Dispose();
-                Interlocked.Decrement(ref open);
+                slots.Release(ip);
             }
         }
 

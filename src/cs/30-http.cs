@@ -272,7 +272,6 @@ namespace SimpleAdmin
 
     public sealed class Server
     {
-        const int MaxConnections = 64;
         const int MaxHead = 64 * 1024;
         const int MaxHeaders = 100;
         const int MaxJsonBody = 64 * 1024;
@@ -306,7 +305,7 @@ namespace SimpleAdmin
         Socket listener;
         volatile bool stopping;
         readonly ManualResetEvent stopRequested = new ManualResetEvent(false);
-        int open;
+        readonly ConnectionSlots slots = new ConnectionSlots();
         int wsCount;
         readonly Dictionary<Connection, bool> connections = new Dictionary<Connection, bool>();
 
@@ -392,7 +391,7 @@ namespace SimpleAdmin
             }
         }
 
-        // Runs in the accept loop: the network allow-list first, then the connection cap.
+        // Runs in the accept loop: the network allow-list first, then the connection caps.
         void OnAccept(Socket socket)
         {
             IPAddress remote = Net.Normalize(((IPEndPoint)socket.RemoteEndPoint).Address);
@@ -403,9 +402,8 @@ namespace SimpleAdmin
                 socket.Close();
                 return;
             }
-            if (Interlocked.Increment(ref open) > MaxConnections)
+            if (!slots.Take(ip))
             {
-                Interlocked.Decrement(ref open);
                 socket.Close();
                 return;
             }
@@ -417,7 +415,7 @@ namespace SimpleAdmin
             }
             catch (Exception)
             {
-                Interlocked.Decrement(ref open);
+                slots.Release(ip);
                 socket.Close();
             }
         }
@@ -466,7 +464,7 @@ namespace SimpleAdmin
             {
                 lock (connections) { connections.Remove(c); }
                 c.Dispose();
-                Interlocked.Decrement(ref open);
+                slots.Release(ip);
             }
         }
 
