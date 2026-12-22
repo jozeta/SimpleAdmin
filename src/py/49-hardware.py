@@ -20,6 +20,7 @@ HARDWARE_TTL_S = 60.0      # /api/hardware is read again after this, or on ?refr
 HARDWARE_REFRESH_MIN_S = 10.0  # ?refresh=1 sooner than this after the last collection is ignored
 SENSORS_IDLE_STOP_S = 30.0  # the sensors thread stops when no stats were asked for this long
 SENSORS_FIRST_WAIT_S = 1.0  # the request that starts the sensors thread waits at most this
+SENSORS_KEEP_FAILED = 3     # failed reads in a row (~30 s) that still show the last good value
 SMARTCTL_TIMEOUT_S = 10
 DISKUTIL_TIMEOUT_S = 10
 SYSTEM_PROFILER_TIMEOUT_S = 15
@@ -192,6 +193,7 @@ class SensorsReader:
                  first_wait=SENSORS_FIRST_WAIT_S, sleep=time.sleep):
         self._read = read
         self._sleep = sleep
+        self._failures = 0
         self._interval = interval
         self._idle_stop = idle_stop
         self._first_wait = first_wait
@@ -202,13 +204,19 @@ class SensorsReader:
         self._thread = None
 
     def _read_once(self):
-        """A new reading; on any error the last good one (or None), so an odd driver never
-        ends the thread."""
+        """A new reading. On any error the last good one, for up to SENSORS_KEEP_FAILED reads in
+        a row (a hiccup), then None so a stale value is never shown for long; an odd driver
+        never ends the thread."""
         try:
-            return self._read()
+            value = self._read()
         except Exception:  # noqa: BLE001 - a sensor read must never stop the readings
+            self._failures += 1
+            if self._failures > SENSORS_KEEP_FAILED:
+                return None
             with self._lock:
                 return self._value
+        self._failures = 0
+        return value
 
     def _stopped(self):
         """Called with the lock held: the next latest() starts a new thread."""

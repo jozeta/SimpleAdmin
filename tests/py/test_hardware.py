@@ -228,6 +228,24 @@ class SensorsTests(unittest.TestCase):
         self.assertEqual(seen[-1], "c")
         self.assertNotIn(None, seen)  # the error kept the last good value
 
+    def test_the_last_good_value_is_kept_for_three_failed_reads_only(self):
+        good = {"temps": [{"label": "t", "c": 40.0, "high": None, "crit": None}], "fans": []}
+        r = sa.SensorsReader(lambda: good, interval=1, idle_stop=5, first_wait=1)
+        r._read = lambda: good
+        self.assertEqual(r._read_once(), good)
+        r._value = good
+
+        def broken():
+            raise RuntimeError("driver gone")
+        r._read = broken
+        for _ in range(3):
+            self.assertEqual(r._read_once(), good)   # up to ~30 s: likely a hiccup
+        self.assertIsNone(r._read_once())            # then no stale reading
+        r._read = lambda: good
+        self.assertEqual(r._read_once(), good)
+        r._read = broken
+        self.assertEqual(r._read_once(), good)       # the count starts again after a good read
+
     def test_a_reader_thread_that_dies_is_started_again(self):
         calls = []
         fail = [True]

@@ -23,7 +23,8 @@ SA_SERVER=ps python3 -m unittest tests.contract.test_api -v   # needs PowerShell
   never do (terminal input will, in 0.4).
 - While the server stops, a request under `/api/` that still arrives (on a kept-alive connection)
   gets `503 {"error": "stopping", ...}` and the connection is closed, before any other check; never
-  `401`, so the page shows that SimpleAdmin stopped rather than that the session ended.
+  `401`, so the page shows that SimpleAdmin stopped rather than that the session ended (the page
+  shows its Stopped screen for any request answered this way).
 - Other error codes: an unknown path under `/api/` gives `404 not_found`; a known path with the
   wrong method gives `405 method_not_allowed`; other unknown paths give a plain-text 404.
 - **Features:** an endpoint that belongs to a feature turned off in `FEATURES` gives
@@ -208,7 +209,8 @@ Python server (macOS and Linux); the Windows server follows when it is merged (c
 `{"temps": [{"label", "c", "high", "crit"}], "fans": [{"label", "rpm"}]}`, or `null` when this
 machine has nothing to read. `c`, `high` and `crit` are degrees Celsius with one decimal; `high`
 and `crit` are the sensor's own limits, `null` when it gives none. Read at most every 10 s and
-reused in between, on a thread of their own (never inside the stats sample), which stops after
+reused in between (a failed read keeps the last good value for up to 3 reads in a row, then
+`null`), on a thread of their own (never inside the stats sample), which stops after
 30 s without a stats request; the request that starts it waits at most 1 s for the first reading.
 
 - Linux: every `/sys/class/hwmon/hwmon*` chip: `temp<N>_input` (millidegrees) with `temp<N>_label`,

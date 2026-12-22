@@ -7,7 +7,7 @@
 // the idle countdown, and when the socket closes without a logout it asks /api/session whether the
 // server is gone (stopped) or the session ended (back to login). With the dashboard turned off in
 // FEATURES there is no stream (the server refuses it); the countdown then runs from the last request.
-import { request, openStats, onActivity, onSessionEnded, ApiError } from "./api.js";
+import { request, openStats, onActivity, onSessionEnded, onStopping, ApiError } from "./api.js";
 import { h, icon, state } from "./dom.js";
 import { mark } from "./graphics.js";
 import { startIdleWatch } from "./idle.js";
@@ -102,6 +102,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
         sessionGone();
         return;
       }
+      if (ended) return; // stopping: the Stopped screen is already up
       throw err;
     }
   }
@@ -152,6 +153,11 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   onSessionEnded(() => {
     // Before the shell is built (system not loaded yet), load() itself shows the login form.
     if (!ended && system) sessionGone();
+  });
+
+  // Any request answered 503 "stopping" (it reached SimpleAdmin as it stopped): the Stopped screen.
+  onStopping(() => {
+    if (!ended && !holding && system) end(onStopped);
   });
 
   // ---- the stats stream ---------------------------------------------------------------------
@@ -236,6 +242,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       await request("POST", "/api/logout");
     } catch (err) {
       if (err.code === "network") return end(onStopped);
+      if (ended) return undefined; // stopping: the Stopped screen is already up
       if (err.status !== 401) {
         button.disabled = false;
         LadaGlass.toast("Couldn't log out", { type: "bad", description: err.message });
@@ -258,6 +265,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     try {
       await request("POST", "/api/stop");
     } catch (err) {
+      if (ended) return undefined; // stopping: the Stopped screen is already up
       if (err.code !== "network") {
         button.disabled = false;
         LadaGlass.toast("Couldn't stop SimpleAdmin", { type: "bad", description: err.message });

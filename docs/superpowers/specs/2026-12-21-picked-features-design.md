@@ -245,7 +245,8 @@ F. Scheduled tasks, read-only (10).
   most worrying reading (critical, then high, then the hottest) with Normal / High / Critical as a
   word and an icon; fans show "Spinning" / "Stopped". `sensors` is `null` when nothing is found.
   After review: the sensors are read on their own thread (like the GPU reader; it stops after 30 s
-  without stats; a failing read keeps the last good value, and a thread that ends any other way
+  without stats; a failing read keeps the last good value for at most 3 reads in a row (~30 s),
+  then `null` so a stale "Normal" is never shown for long, and a thread that ends any other way
   is started again by the next stats request), never inside the stats sample, and `drivetemp` chips are skipped (my call: disk
   temperatures come from SMART on the Hardware card, and polling drivetemp sends the disk a
   command that keeps a hard disk from spinning down).
