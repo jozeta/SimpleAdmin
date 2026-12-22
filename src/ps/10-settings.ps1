@@ -1,6 +1,6 @@
 # Settings: validates the config block values (same rules and messages as the Python server).
 $SaFeatureNames = @('dashboard', 'files', 'editor', 'processes', 'terminal', 'services', 'logs', 'updates', 'power', 'users')
-$SaSettingNames = @('PASSWORD', 'PORT', 'BIND', 'HTTPS', 'FILE_ROOT', 'IDLE_TIMEOUT_MINUTES', 'ALLOWED_NETWORKS', 'SHELL', 'FEATURES', 'STATE_DIR')
+$SaSettingNames = @('PASSWORD', 'ALLOW_EMPTY_PASSWORD', 'PORT', 'BIND', 'HTTPS', 'FILE_ROOT', 'IDLE_TIMEOUT_MINUTES', 'ALLOWED_NETWORKS', 'SHELL', 'FEATURES', 'STATE_DIR')
 
 function Test-SaWholeNumber($Value) {
     return $Value -is [int] -or $Value -is [long] -or $Value -is [int16] -or $Value -is [byte]
@@ -18,6 +18,14 @@ function Get-SaSettings {
         param($Name, $Test, $Label)
         $value = $Config[$Name]
         if ($null -eq $value -or -not (& $Test $value)) { throw "$Name must be $Label" }
+        $value
+    }
+    # A setting newer than some settings blocks: the default when the line is missing.
+    $optional = {
+        param($Name, $Default, $Test, $Label)
+        $value = $Config[$Name]
+        if ($null -eq $value) { return $Default }
+        if (-not (& $Test $value)) { throw "$Name must be $Label" }
         $value
     }
     $text = { param($v) $v -is [string] }
@@ -50,6 +58,12 @@ function Get-SaSettings {
         foreach ($key in $featuresIn.Keys) { if ([string]$key -eq $name) { $value = $featuresIn[$key] } }
         if ($value -isnot [bool]) { throw "FEATURES['$name'] must be true or false (`$true or `$false)" }
         $features[$name] = $value
+    }
+
+    $allowEmpty = & $optional 'ALLOW_EMPTY_PASSWORD' $false { param($v) $v -is [bool] } 'True or False ($true or $false)'
+    if ($password -eq '' -and -not $allowEmpty) {
+        $why = 'PASSWORD is empty, so anyone on the allowed networks could log in.'
+        throw "$why Set PASSWORD in the settings at the top of this file, or set ALLOW_EMPTY_PASSWORD = True to start without one."
     }
 
     if ($fileRoot -eq '') { $fileRoot = [Environment]::GetFolderPath('UserProfile') }

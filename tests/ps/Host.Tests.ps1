@@ -47,6 +47,29 @@ Describe 'Get-SaSettings' {
         $c.IDLE_TIMEOUT_MINUTES = 0.1
         (Get-SaSettings -Config $c).IdleTimeoutSeconds | Should -Be 6
     }
+    It 'refuses an empty password, and names the setting that allows it' {
+        $c = New-TestConfig
+        $c.PASSWORD = ''
+        { Get-SaSettings -Config $c } | Should -Throw -ExpectedMessage 'PASSWORD is empty, so anyone on the allowed networks could log in. *set ALLOW_EMPTY_PASSWORD = True to start without one.'
+        $c.ALLOW_EMPTY_PASSWORD = $false
+        { Get-SaSettings -Config $c } | Should -Throw -ExpectedMessage 'PASSWORD is empty*'
+    }
+    It 'ALLOW_EMPTY_PASSWORD lets an empty password through, and must be true or false' {
+        $c = New-TestConfig
+        $c.PASSWORD = ''
+        $c.ALLOW_EMPTY_PASSWORD = $true
+        (Get-SaSettings -Config $c).Password | Should -BeExactly ''
+        foreach ($bad in 'yes', 1) {
+            $c.ALLOW_EMPTY_PASSWORD = $bad
+            { Get-SaSettings -Config $c } | Should -Throw -ExpectedMessage 'ALLOW_EMPTY_PASSWORD must be True or False*' -Because "$bad"
+        }
+    }
+    It 'reads every setting of the shipped settings block' {
+        $head = [IO.File]::ReadAllText((Join-Path $RepoRoot 'src/templates/head.ps1'))
+        $names = [regex]::Matches($head, '(?m)^\$([A-Z_]+) = ') | ForEach-Object { $_.Groups[1].Value }
+        $names.Count | Should -BeGreaterThan 10
+        @($names | Where-Object { $SaSettingNames -notcontains $_ }) -join ', ' | Should -BeExactly 'SESSION_TIMEOUT_MINUTES, DASHBOARD_REFRESH_SECONDS, PROCESSES_REFRESH_SECONDS, MAX_TERMINALS, LOG_FILE'
+    }
 }
 
 Describe 'Passwords in the settings block' {

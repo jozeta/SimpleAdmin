@@ -10,6 +10,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Windows: a password with characters such as `å` works even when Notepad saved the file as UTF-8 without a byte order mark, and Windows PowerShell started from inside PowerShell 7 still finds its certificate store.
 - Windows: Defender with real-time protection doesn't flag the script (checked with a downloaded, unblocked copy on Windows 11).
 - Windows: the page opens at once. The server no longer waits 10 seconds, and then closes the connection, on a second request that is about as long as the one before it on the same connection, or shorter.
+- Windows (security): SimpleAdmin no longer starts with an empty `PASSWORD`; it stops with a message naming `ALLOW_EMPTY_PASSWORD`, which brings back a start without one, with a warning.
 - The repository keeps LF line endings (`.gitattributes`), so a Windows checkout builds the same `dist/` files.
 
 ## 0.8.0 (2026-12-22)
