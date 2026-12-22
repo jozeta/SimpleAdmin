@@ -45,3 +45,11 @@ PowerShell 7). It has never run on GitHub, so its first run may need a correctio
 - The browser tests against the Windows server (`SA_SERVER=ps npx playwright test`; needs a
   `python3` on the path). What fails there needs macOS or Linux: `chmod` permissions, links made
   without administrator rights, names Windows doesn't allow, `/var/log`, `sleep` and `sh`.
+
+## Checked on Ubuntu 26.04 (Python 3.14, not root)
+
+- Unit tests (1089 run, 10 skipped) and the contract suite for the Python server (143 run, 8 skipped): no failures.
+- Browser tests: 357 passed, 7 skipped, 1 failed: "copy, then paste in another folder and again
+  with Keep both" in `files.spec.js`. It then passed 20 times out of 20, as it did on `main`, so it
+  is a rare timing miss. If it comes back, look at Paste clicked before the other folder has opened.
+- Not checked: macOS, and Python 3.9.
