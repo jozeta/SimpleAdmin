@@ -41,7 +41,7 @@ test("lists processes, sorted by CPU, and sorts and searches", async ({ page, se
   await expect(page.locator(`.sa-proc[data-pid="${server.harness_pid}"]`)).toHaveCount(1);
   await expect(page.locator(".sa-proc-count")).toContainText(/\d+ shown/);
   await search(page).fill("no-such-process-anywhere");
-  await expect(page.getByText("No process matches")).toBeVisible();
+  await expect(page.locator(".lg-state-title").getByText("No process matches")).toBeVisible();
   expect(cspErrors).toEqual([]);
 });
 

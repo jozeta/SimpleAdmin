@@ -155,7 +155,7 @@ function diskRow(d) {
       str(d.model) && str(d.name) ? h("span", { class: "lg-muted lg-small lg-mono", text: d.name }) : null,
     ]),
     h("p", { class: "sa-disk-facts lg-small", text: facts.join(" · ") }),
-    h("div", { class: "sa-disk-mounts", attrs: { "aria-label": "Mounted at" } }, mounts.length
+    h("div", { class: "sa-disk-mounts", attrs: { role: "group", "aria-label": "Mounted at" } }, mounts.length
       ? mounts.map((m) => h("span", { class: "lg-tag lg-mono", text: m }))
       : [h("span", { class: "lg-muted lg-small", text: "Not mounted" })]),
     h("div", { class: "sa-disk-health" }, [
@@ -212,7 +212,10 @@ export function hardwareCard() {
   async function load(fresh) {
     if (loading) return;
     loading = true;
-    refresh.disabled = true;
+    // aria-disabled, not disabled: a disabled button would drop the keyboard focus; presses
+    // meanwhile are ignored (loading).
+    refresh.setAttribute("aria-disabled", "true");
+    refresh.setAttribute("aria-busy", "true");
     root.setAttribute("aria-busy", "true");
     body.replaceChildren(state({ kind: "loading", title: fresh ? "Reading the hardware again…" : "Reading the hardware…" }));
     try {
@@ -227,7 +230,8 @@ export function hardwareCard() {
     } finally {
       loading = false;
       if (!gone) {
-        refresh.disabled = false;
+        refresh.removeAttribute("aria-disabled");
+        refresh.removeAttribute("aria-busy");
         root.setAttribute("aria-busy", "false");
       }
     }

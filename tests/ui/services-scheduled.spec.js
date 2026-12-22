@@ -148,3 +148,31 @@ test("the real scheduled tasks of this computer load", async ({ page, server }) 
   await expect(page.locator(".sa-sched-row, .sa-svc-host .lg-state").first()).toBeVisible({ timeout: 15000 });
   await expect(page.getByText("The scheduled tasks couldn't be loaded")).toHaveCount(0);
 });
+
+// ---- accessibility and narrow-screen fixes ---------------------------------------------------------
+for (const width of [375, 768, 1024, 1280]) {
+  test(`Scheduled at ${width} px: the name keeps its room and isn't broken mid-word`, async ({ page, server }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await fake(page);
+    await open(page, server, "#/services?view=scheduled");
+    const row = rowOf(page, "com.example.nightly");
+    await expect(row).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    const name = row.getByRole("button", { name: "Details of com.example.nightly", exact: true });
+    const box = await name.boundingBox();
+    expect(box.width).toBeGreaterThanOrEqual(120);
+    // one line: a 44 px target, no taller
+    expect(await name.evaluate((el) => el.offsetHeight)).toBeLessThanOrEqual(48);
+    await expect(row.locator(".sa-sched-name")).toHaveAttribute("data-label", "Name");
+    await expect(row.locator(".sa-sched-result")).toHaveAttribute("data-label", "Result");
+  });
+}
+
+test("the count is a status, and an empty search is announced through it", async ({ page, server }) => {
+  await fake(page);
+  await open(page, server, "#/services?view=scheduled");
+  const count = page.locator(".sa-svc-count");
+  await expect(count).toHaveAttribute("role", "status");
+  await page.getByRole("searchbox", { name: "Search scheduled tasks" }).fill("nothing-like-it");
+  await expect(count).toHaveText(/no task matches/i);
+});

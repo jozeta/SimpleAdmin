@@ -58,7 +58,7 @@ test("Ports: listening only by default, a filter, the note, and the view kept in
   await page.getByRole("searchbox", { name: "Filter ports" }).fill("[::1]");
   await expect(rows).toHaveCount(1);
   await page.getByRole("searchbox", { name: "Filter ports" }).fill("nothing-like-it");
-  await expect(page.getByText("No port matches")).toBeVisible();
+  await expect(page.locator(".lg-state-title").getByText("No port matches")).toBeVisible();
   // the refresh asks with auto=1
   await expect.poll(() => asked.filter((u) => u === "/api/processes/ports?auto=1").length, { timeout: 8000 }).toBeGreaterThan(0);
   await page.reload();
@@ -239,4 +239,107 @@ test("a refresh queued behind a running load still goes out as a refresh (auto=1
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await expect.poll(() => asked.length, { timeout: 2500 }).toBe(2);
   expect(asked[1]).toBe("?auto=1");
+});
+
+// ---- accessibility and narrow-screen fixes ---------------------------------------------------------
+// A chain eight levels deep: init > a > b > c > d > e > f > deepest
+const CHAIN = [proc(1, "init", 0, { user: "root" }), proc(700, "a", 1), proc(701, "b", 700), proc(702, "c", 701), proc(703, "d", 702),
+  proc(704, "e", 703), proc(705, "f", 704), proc(706, "deepest-process", 705)];
+const LONG = "a-program-with-a-very-long-name-that-goes-on-and-on-without-spaces";
+const rectsOverlap = (a, b) => a.x < b.x + b.width - 0.5 && b.x < a.x + a.width - 0.5 && a.y < b.y + b.height - 0.5 && b.y < a.y + a.height - 0.5;
+const noSideways = (page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+const announcer = (page) => page.locator(".sa-proc-announce");
+
+test("Tree: a nested name says its level and parent; the indent stops growing after four levels", async ({ page, server }) => {
+  await page.setViewportSize({ width: 768, height: 900 });
+  await fake(page, { processes: CHAIN });
+  await open(page, server);
+  await page.getByLabel("Tree").check();
+  await expect(page.getByRole("button", { name: "Details of a, PID 700, level 2, under init, PID 1", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Details of deepest-process, PID 706, level 8, under f, PID 705", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Details of init, PID 1", exact: true })).toBeVisible();  // a top-level one as before
+  const pad = (pid) => page.locator(`.sa-proc[data-pid="${pid}"] .sa-proc-name-cell`).evaluate((el) => parseFloat(getComputedStyle(el).paddingLeft));
+  expect(await pad(703)).toBeGreaterThan(await pad(702));    // levels 1 to 4 step in
+  expect(await pad(706)).toBe(await pad(703));               // deeper ones don't
+  expect(await pad(706) - await pad(1)).toBeLessThanOrEqual(24);
+  // the deepest name loses no more than the 24 px indent to the tree (it used to lose 128 px,
+  // more than the whole column)
+  const cellWidth = (pid) => page.locator(`.sa-proc[data-pid="${pid}"] .sa-proc-name-cell`).evaluate((el) => el.clientWidth - parseFloat(getComputedStyle(el).paddingLeft) - parseFloat(getComputedStyle(el).paddingRight));
+  expect(await cellWidth(706)).toBeGreaterThanOrEqual(await cellWidth(1) - 24);
+  expect(await cellWidth(706)).toBeGreaterThanOrEqual(40);
+  expect(await noSideways(page)).toBe(true);
+});
+
+test("Details: no live region over the long lists, the actions come first, and Children shows 20 until asked", async ({ page, server }) => {
+  const kids = Array.from({ length: 25 }, (_, i) => ({ pid: 1000 + i, name: `kid${i}` }));
+  await fake(page, { info: () => ({ ...INFO, children: kids }) });
+  await open(page, server);
+  await page.getByRole("button", { name: "Details of web, PID 500" }).click();
+  const dialog = page.getByRole("dialog", { name: "web" });
+  await expect(dialog.locator(".sa-pinfo-kids li")).toHaveCount(20);
+  await expect(dialog.locator(".sa-pinfo")).not.toHaveAttribute("aria-live", /.*/);
+  await expect(dialog.getByRole("status").filter({ hasText: "Details loaded" })).toHaveCount(1);
+  const endFirst = await dialog.evaluate((d) => {
+    const end = d.querySelector(".sa-proc-end");
+    const list = d.querySelector(".sa-pinfo-list");
+    return Boolean(end.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+  expect(endFirst).toBe(true);
+  await dialog.getByRole("button", { name: "Show all 25" }).click();
+  await expect(dialog.locator(".sa-pinfo-kids li")).toHaveCount(25);
+  await expect(dialog.getByRole("button", { name: /^Show all/ })).toHaveCount(0);
+  await expect(dialog.locator(".sa-pinfo-kids li").nth(20)).toContainText("kid20");
+  expect(await page.evaluate(() => document.activeElement && document.activeElement.closest(".sa-pinfo-kids li") ? document.activeElement.closest("li").textContent : null)).toContain("kid20");
+});
+
+test("an empty search or filter is announced through a status", async ({ page, server }) => {
+  await fake(page);
+  await open(page, server);
+  await expect(announcer(page)).toHaveAttribute("role", "status");
+  await page.getByRole("searchbox", { name: "Search processes" }).fill("nothing-like-it");
+  await expect(announcer(page)).toHaveText(/No process matches “nothing-like-it”/);
+  await page.getByRole("searchbox", { name: "Search processes" }).fill("web");
+  await expect(announcer(page)).toHaveText("1 process shown");
+  await page.locator(".sa-proc-views").getByText("Ports", { exact: true }).click();
+  await page.getByRole("searchbox", { name: "Filter ports" }).fill("nothing-like-it");
+  await expect(announcer(page)).toHaveText(/No port matches “nothing-like-it”/);
+});
+
+for (const width of [375, 768, 1024]) {
+  test(`Ports at ${width} px: columns keep their room and a long program name stays in its cell`, async ({ page, server }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const procs = [...PROCS, proc(800, LONG, 1)];
+    await fake(page, { processes: procs, ports: { ports: [...PORTS, port({ local_port: 8080, pid: 800, name: LONG })], complete: true } });
+    await open(page, server, "#/processes?view=ports");
+    const row = page.locator(".sa-port").filter({ hasText: ":8080" });
+    await expect(row).toHaveCount(1);
+    expect(await noSideways(page)).toBe(true);
+    const local = await row.locator(".sa-port-local").boundingBox();
+    expect(local.width).toBeGreaterThanOrEqual(100);
+    const prog = row.locator(".sa-port-prog");
+    await expect(prog).toHaveAttribute("title", LONG);
+    const progBox = await prog.boundingBox();
+    for (const other of [".sa-port-user", ".sa-proc-end", ".sa-port-state"]) {
+      expect(rectsOverlap(progBox, await row.locator(other).boundingBox()), other).toBe(false);
+    }
+    const cell = await row.locator(".sa-port-prog-cell").boundingBox();
+    expect(progBox.x + progBox.width).toBeLessThanOrEqual(cell.x + cell.width + 0.5);
+    // in the narrow card layout each value says what it is
+    await expect(row.locator(".sa-port-local")).toHaveAttribute("data-label", "Local address");
+    await expect(row.locator(".sa-port-prog-cell")).toHaveAttribute("data-label", "Program");
+  });
+}
+
+test.describe("on a touch screen", () => {
+  test.use({ hasTouch: true });
+
+  test("a short process name is still a 44 px target", async ({ page, server }) => {
+    await fake(page, { processes: [...PROCS, proc(900, "z", 1)] });
+    await open(page, server);
+    const box = await page.locator('.sa-proc[data-pid="900"] .sa-proc-name').boundingBox();
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    await page.locator(".sa-proc-views").getByText("Ports", { exact: true }).click();
+    const prog = await page.locator(".sa-port .sa-port-prog").first().boundingBox();
+    expect(prog.width).toBeGreaterThanOrEqual(44);
+  });
 });

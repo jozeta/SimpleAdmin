@@ -59,7 +59,8 @@ export function mountServices(page, { goToFile = null } = {}) {
   const appleBox = h("input", { class: "lg-check", attrs: { type: "checkbox", id: uid("sa-apple") } });
   appleBox.addEventListener("change", () => render());
   const appleField = h("label", { class: "sa-check", attrs: { for: appleBox.id, hidden: true } }, [appleBox, h("span", { text: "Show Apple's services" })]);
-  const count = h("p", { class: "sa-svc-count lg-muted lg-small" });
+  // A status: a search or filter that leaves nothing (or something) is said, too.
+  const count = h("p", { class: "sa-svc-count lg-muted lg-small", attrs: { role: "status" } });
   const note = h("p", { class: "sa-svc-note lg-muted lg-small", attrs: { hidden: true } });
   const listHost = h("div", { class: "sa-svc-host" });
   // Scheduled: its own search and Apple box
@@ -184,9 +185,10 @@ export function mountServices(page, { goToFile = null } = {}) {
     }
     const rows = shown();
     const total = data.services.length;
-    count.textContent = rows.length === total ? `${total} services` : `${total} services, ${rows.length} shown`;
+    const q = search.value.trim();
+    count.textContent = rows.length === total ? `${total} services`
+      : !rows.length ? `${total} services, ${q ? `no service matches “${q}”` : "none to show"}` : `${total} services, ${rows.length} shown`;
     if (!rows.length) {
-      const q = search.value.trim();
       listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "empty", iconName: "search", title: q ? `No service matches “${q}”.` : "No service to show here.", text: q ? null : "Change what Show lists." })]));
       return;
     }
@@ -224,13 +226,14 @@ export function mountServices(page, { goToFile = null } = {}) {
   function renderTasks() {
     const rows = shownTasks();
     const total = tasks.tasks.length;
-    count.textContent = rows.length === total ? `${total} tasks` : `${total} tasks, ${rows.length} shown`;
+    const q = taskSearch.value.trim();
+    count.textContent = rows.length === total ? `${total} tasks`
+      : !rows.length && q ? `${total} tasks, no task matches “${q}”` : `${total} tasks, ${rows.length} shown`;
     const notes = tasks.notes.length
       ? h("ul", { class: "sa-sched-notes lg-muted lg-small", attrs: { "aria-label": "Notes" } }, tasks.notes.map((n) => h("li", { text: n })))
       : null;
     let body;
     if (!rows.length) {
-      const q = taskSearch.value.trim();
       body = h("section", { class: "lg-card" }, [state(q
         ? { kind: "empty", iconName: "search", title: `No scheduled task matches “${q}”.` }
         : total
@@ -260,11 +263,11 @@ export function mountServices(page, { goToFile = null } = {}) {
       ? h("span", { text: t.schedule_text, attrs: { title: t.schedule } })
       : h("code", { class: "sa-sched-raw", text: t.schedule });
     return h("tr", { class: "sa-sched-row", attrs: { "data-id": t.id } }, [
-      h("td", { class: "sa-sched-name" }, [name]),
+      h("td", { class: "sa-sched-name", attrs: { "data-label": "Name" } }, [name]),
       h("td", { class: "sa-sched-when", attrs: { "data-label": "Schedule" } }, [schedule]),
       h("td", { class: `sa-sched-next${t.enabled === false ? " lg-muted" : ""}`, attrs: { "data-label": "Next" }, text: nextText(t) }),
       h("td", { class: "sa-sched-last", attrs: { "data-label": "Last" }, text: when(t.last) || "–" }),
-      h("td", { class: "sa-sched-result" }, [resultBadge(t)]),
+      h("td", { class: "sa-sched-result", attrs: { "data-label": "Result" } }, [resultBadge(t)]),
       h("td", { class: "sa-sched-source lg-muted", attrs: { "data-label": "Source" }, text: SOURCES[t.source] || t.source }),
     ]);
   }

@@ -83,7 +83,7 @@ test.describe("search", () => {
     const box = page.getByRole("searchbox", { name: "Search in this folder" });
     await box.fill("zzz-nothing");
     await box.press("Enter");
-    await expect(page.getByText("Nothing matches “zzz-nothing”")).toBeVisible();
+    await expect(page.locator(".lg-state-title").getByText("Nothing matches “zzz-nothing”")).toBeVisible();
     await box.fill("onerror");
     await box.press("Enter");
     await expect(page.locator(".sa-result .sa-file-label")).toHaveText(HOSTILE);
@@ -104,7 +104,7 @@ test.describe("search", () => {
     const box = page.getByRole("searchbox", { name: "Search in this folder" });
     await box.fill("a");
     await box.press("Enter");
-    await expect(page.getByText(/^Searching /)).toBeVisible();
+    await expect(page.locator(".lg-state-title").getByText(/^Searching /)).toBeVisible();
     await page.getByRole("button", { name: "Cancel" }).click();
     await expect(rowOf(page, "a.txt")).toBeVisible();
     await expect.poll(() => cancels.length).toBe(1);
@@ -114,7 +114,7 @@ test.describe("search", () => {
     // leaving Files while a search runs cancels it too
     await box.fill("b");
     await box.press("Enter");
-    await expect(page.getByText(/^Searching /)).toBeVisible();
+    await expect(page.locator(".lg-state-title").getByText(/^Searching /)).toBeVisible();
     await page.locator(".sa-sidebar").getByRole("link", { name: "Dashboard" }).click();
     await expect.poll(() => cancels.length).toBe(2);
     expect(cancels[1]).toEqual({ id: ids[1] });
@@ -326,8 +326,31 @@ test.describe("read-only mode", () => {
     await rowOf(page, "a.txt").locator(".sa-file-name").click({ button: "right" });
     await page.locator(".sa-files-menu").getByRole("menuitem", { name: "Properties" }).click();
     const dialog = page.getByRole("dialog", { name: "a.txt" });
-    await expect(dialog.getByRole("checkbox", { name: "Owner can read" })).toBeDisabled();
+    // locked by the rights rule: focusable, greyed, a press explains and changes nothing
+    const read = dialog.getByRole("checkbox", { name: "Owner can read" });
+    await expect(read).toHaveAttribute("aria-disabled", "true");
+    expect(await read.evaluate((el) => el.disabled)).toBe(false);
+    await expect(read).toBeChecked();
+    await read.focus();
+    await page.keyboard.press("Space");
+    await expect(read).toBeChecked();
+    await expect(page.getByText(/^Read-only mode: you can look but not change anything/).first()).toBeVisible();
+    await read.click({ force: true });
+    await expect(read).toBeChecked();
+    await expect(dialog.locator(".sa-perm-value")).toHaveText("0644 · rw-r--r--");
     await expect(dialog.getByRole("button", { name: "Apply permissions" })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  test("Also change everything inside is locked the same way", async ({ page, server }) => {
+    await openFiles(page, server);
+    await rowOf(page, "docs").locator(".sa-file-name").click({ button: "right" });
+    await page.locator(".sa-files-menu").getByRole("menuitem", { name: "Properties" }).click();
+    const deep = page.getByRole("dialog", { name: "docs" }).getByLabel("Also change everything inside");
+    await expect(deep).toHaveAttribute("aria-disabled", "true");
+    expect(await deep.evaluate((el) => el.disabled)).toBe(false);
+    await deep.click({ force: true });
+    await expect(deep).not.toBeChecked();
+    await expect(page.getByText(/^Read-only mode: you can look but not change anything/).first()).toBeVisible();
   });
 });
 
@@ -361,5 +384,155 @@ test.describe("on a phone", () => {
     }).toBeGreaterThanOrEqual(44);
     const fits = await dialog.evaluate((d) => d.scrollWidth <= d.clientWidth + 1);
     expect(fits).toBe(true);
+  });
+});
+
+// ---- accessibility fixes -------------------------------------------------------------------------------
+test.describe("focus and announcements", () => {
+  async function properties(page, name) {
+    await rowOf(page, name).locator(".sa-file-name").click({ button: "right" });
+    await page.locator(".sa-files-menu").getByRole("menuitem", { name: "Properties" }).click();
+    return page.getByRole("dialog", { name });
+  }
+  const focusedRow = (page) => page.evaluate(() => {
+    const a = document.activeElement;
+    return a && a.classList.contains("sa-file-name") && a.closest(".sa-file") ? a.closest(".sa-file").dataset.name : null;
+  });
+
+  test("after a batch delete the focus goes to the row where the deleted ones were", async ({ page, server }) => {
+    await openFiles(page, server);
+    const before = await names(page);
+    const left = before.filter((n) => !["a.txt", "b.txt", "c.txt"].includes(n));
+    const next = left[Math.min(before.indexOf("a.txt"), left.length - 1)];
+    for (const n of ["a.txt", "b.txt", "c.txt"]) await rowOf(page, n).getByRole("checkbox").check();
+    await page.getByRole("toolbar", { name: "Selected items" }).getByRole("button", { name: "Delete" }).click();
+    await page.getByRole("dialog", { name: "Delete 3 items" }).getByRole("button", { name: "Delete" }).click();
+    await expect(page.getByText("3 items deleted")).toBeVisible();
+    await expect.poll(() => focusedRow(page)).toBe(next);
+  });
+
+  test("after a batch copy the focus goes to the first copied row", async ({ page, server }) => {
+    await openFiles(page, server);
+    for (const n of ["b.txt", "c.txt"]) await rowOf(page, n).getByRole("checkbox").check();
+    await page.getByRole("toolbar", { name: "Selected items" }).getByRole("button", { name: "Copy to…" }).click();
+    const picker = page.getByRole("dialog", { name: "Copy 2 items" });
+    await picker.getByRole("button", { name: "dest" }).click();
+    await expect(picker.locator(".sa-crumb-current")).toHaveText("dest");
+    await picker.getByRole("button", { name: "Copy here" }).click();
+    await expect(page.getByText("2 items copied")).toBeVisible();
+    await expect.poll(() => focusedRow(page)).toBe("b.txt");
+  });
+
+  test("closing a batch's failure report puts the focus back on the button that started it", async ({ page, server }) => {
+    fs.writeFileSync(path.join(ROOT, "dest", "b.txt"), "already");
+    await openFiles(page, server);
+    for (const n of ["a.txt", "b.txt"]) await rowOf(page, n).getByRole("checkbox").check();
+    const copy = page.getByRole("toolbar", { name: "Selected items" }).getByRole("button", { name: "Copy to…" });
+    await copy.click();
+    const picker = page.getByRole("dialog", { name: "Copy 2 items" });
+    await picker.getByRole("button", { name: "dest" }).click();
+    await expect(picker.locator(".sa-crumb-current")).toHaveText("dest");
+    await picker.getByRole("button", { name: "Copy here" }).click();
+    const report = page.getByRole("dialog", { name: "1 of 2 couldn't be copied" });
+    await report.getByRole("button", { name: "Close" }).click();
+    await expect(report).toHaveCount(0);
+    await expect(copy).toBeFocused();
+  });
+
+  test("search results and empty results are said through one status that stays in the page", async ({ page, server }) => {
+    await openFiles(page, server);
+    const status = page.locator(".sa-files-page .sa-search-status");
+    await expect(status).toHaveAttribute("role", "status");
+    await expect(status).toHaveCount(1);
+    const handle = await status.elementHandle();
+    const box = page.getByRole("searchbox", { name: "Search in this folder" });
+    await box.fill("zzz-nothing");
+    await box.press("Enter");
+    await expect(status).toHaveText(/Nothing matches “zzz-nothing”/);
+    await box.fill("a.txt");
+    await box.press("Enter");
+    await expect(status).toHaveText(/^1 result for “a.txt”/);
+    expect(await handle.evaluate((el) => el.isConnected)).toBe(true);
+    await expect(page.locator('.sa-files-page [role="status"]').filter({ hasText: "result" })).toHaveCount(1);
+    await box.press("Escape");
+    await expect(status).toHaveText("");
+  });
+
+  test("the permissions question hands the focus back to the button that asked it", async ({ page, server }) => {
+    await page.route("**/api/system", async (route) => {
+      const res = await route.fetch();
+      route.fulfill({ response: res, json: { ...(await res.json()), elevated: true } });
+    });
+    await page.route("**/api/files/chmod", (route) => route.fulfill({ status: 200, json: { changed: 5, skipped: 0, hard_links: 0 } }));
+    await openFiles(page, server);
+    const dialog = await properties(page, "docs");
+    const apply = dialog.getByRole("button", { name: "Apply permissions" });
+    const owner = dialog.getByRole("button", { name: "Change owner" }).last();
+    const ask = dialog.getByRole("group", { name: "Confirm the change" });
+    await dialog.getByLabel("Also change everything inside").check();
+    // Cancel goes back to the button that opened the question
+    await dialog.getByLabel("Group", { exact: true }).fill("wheel");
+    await owner.click();
+    await ask.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog.getByRole("button", { name: "Change owner" })).toHaveCount(1);
+    await expect(dialog.getByRole("button", { name: "Change owner" })).toBeFocused();
+    // the question's own button: the focus goes to the button that asked, not the page
+    await apply.click();
+    await ask.getByRole("button", { name: "Change permissions" }).click();
+    await expect(page.getByText("Permissions changed")).toBeVisible();
+    await expect(apply).toBeFocused();
+  });
+
+  test("the question's danger button reads at 4.5:1 or more in dark", async ({ page, server }) => {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await openFiles(page, server);
+    const dialog = await properties(page, "docs");
+    await dialog.getByLabel("Also change everything inside").check();
+    await dialog.getByRole("button", { name: "Apply permissions" }).click();
+    const go = dialog.getByRole("group", { name: "Confirm the change" }).getByRole("button", { name: "Change permissions" });
+    const ratio = await go.evaluate((el) => {
+      // the colours as the browser resolves them, through a 1×1 canvas (any colour syntax)
+      const ctx = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
+      const rgba = (css) => {
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = "#000";
+        ctx.fillStyle = css;
+        ctx.fillRect(0, 0, 1, 1);
+        return [...ctx.getImageData(0, 0, 1, 1).data];
+      };
+      // composite every background from the dialog up to the button
+      const chain = [];
+      for (let n = el; n; n = n.parentElement) {
+        chain.unshift(getComputedStyle(n).backgroundColor);
+        if (n.tagName === "DIALOG") break;
+      }
+      let bg = [0, 0, 0];
+      for (const c of chain) {
+        const [r, g, b, a] = rgba(c);
+        const al = a / 255;
+        bg = [r * al + bg[0] * (1 - al), g * al + bg[1] * (1 - al), b * al + bg[2] * (1 - al)];
+      }
+      const fg = rgba(getComputedStyle(el).color);
+      const lum = ([r, g, b]) => [r, g, b].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; })
+        .reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+      const [l1, l2] = [lum(fg), lum(bg)].sort((x, y) => y - x);
+      return (l1 + 0.05) / (l2 + 0.05);
+    });
+    expect(ratio).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
+test.describe("on a touch screen", () => {
+  test.use({ hasTouch: true });
+
+  test("the hint says touch and hold, and Owner and Group are 44 px tall", async ({ page, server }) => {
+    await openFiles(page, server);
+    await expect(page.locator(".sa-files-hint")).toHaveText("Touch and hold an item for more.", { useInnerText: true });
+    await rowOf(page, "a.txt").locator(".sa-file-name").click({ button: "right" });
+    await page.locator(".sa-files-menu").getByRole("menuitem", { name: "Properties" }).click();
+    const dialog = page.getByRole("dialog", { name: "a.txt" });
+    for (const label of ["Owner", "Group"]) {
+      expect(await dialog.getByLabel(label, { exact: true }).evaluate((el) => el.offsetHeight)).toBeGreaterThanOrEqual(44);
+    }
   });
 });

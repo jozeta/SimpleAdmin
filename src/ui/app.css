@@ -169,6 +169,15 @@ body { min-height: 100dvh; }
   .sa-tab[aria-current="page"] { color: var(--lg-text); background: color-mix(in srgb, var(--lg-accent) 14%, transparent); }
   .sa-tab[aria-current="page"] .sa-i { color: var(--lg-accent); transform: translateY(-1px); }
   .sa-tab:focus-visible { outline-offset: -2px; }
+  /* An edge that can still be scrolled to fades out (shell.js sets data-more: start, end or both),
+     so tabs beyond it are hinted at. Nothing moves; the fade just shows or not. */
+  .sa-tabbar::before, .sa-tabbar::after { content: ""; display: none; position: sticky; z-index: 1; flex: 0 0 28px; align-self: stretch;
+      margin-block: -6px calc(-6px - env(safe-area-inset-bottom)); pointer-events: none; }
+  .sa-tabbar::before { left: 0; order: -1; margin-right: -28px; background: linear-gradient(to right, var(--lg-surface), transparent); }
+  .sa-tabbar::after { right: 0; margin-left: -28px; background: linear-gradient(to left, var(--lg-surface), transparent); }
+  .sa-tabbar[data-more~="start"]::before, .sa-tabbar[data-more~="end"]::after { display: block; }
+  /* The toasts sit above the bar, not over it */
+  :root:has(.sa-tabbar) .lg-toaster { bottom: calc(var(--sa-tabbar-h) + var(--lg-space-s) + env(safe-area-inset-bottom)); }
 }
 
 /* Narrow phones: 44 px icon buttons (named by aria-label), scrolling sideways inside the bar when the
@@ -538,6 +547,12 @@ body { min-height: 100dvh; }
 .sa-perm-ask .sa-modal-text { margin: 0 0 var(--lg-space-xs); overflow-wrap: anywhere; }
 .sa-perm-ask-actions, .sa-perm-actions { display: flex; flex-wrap: wrap; gap: var(--lg-space-s); justify-content: flex-end; }
 .sa-perm .lg-btn { min-height: var(--lg-touch); }
+/* the danger button on a solid surface, not over the question's warm tint (4.5:1 in dark) */
+.sa-perm-ask .lg-btn-danger { background: color-mix(in srgb, var(--lg-bad) 12%, var(--lg-surface)); }
+/* read-only: the boxes are greyed but still reachable (aria-disabled, see rights.js) */
+.sa-perm .lg-check[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+.sa-perm-grid thead .sa-lock { color: var(--lg-muted); }
+@media (pointer: coarse) { .sa-perm-field .lg-input { min-height: var(--lg-touch); } }
 
 .lg-modal.sa-editor { width: min(1100px, 96vw); max-width: 96vw; height: min(90vh, 900px); max-height: 90vh; flex-direction: column; }
 .lg-modal.sa-editor[open] { display: flex; }
@@ -625,6 +640,8 @@ body { min-height: 100dvh; }
 .sa-proc-name { font: inherit; font-weight: 600; color: var(--lg-text); background: none; border: 0; padding: 0 4px; margin: -8px 0 -8px -4px; min-height: var(--lg-touch);
                 text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: var(--lg-radius-control); }
 .sa-proc-name:hover { color: var(--lg-accent); text-decoration: underline; }
+.sa-proc-name { max-width: calc(100% + 4px); min-width: 0; }  /* a long name ends in … (its full name is the title and in the label) */
+@media (pointer: coarse) { .sa-proc-name { min-width: var(--lg-touch); } }
 .sa-proc-cmd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sa-proc-cmd-full { margin: 0; font-family: var(--lg-mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow: auto; }
 .sa-proc-end { padding-inline: 10px; }
@@ -685,6 +702,10 @@ body { min-height: 100dvh; }
 .sa-term-cmd-menu .lg-menu-label { overflow-wrap: anywhere; }
 .sa-term-cmd-text { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
                     font-family: var(--lg-mono); font-size: var(--lg-fs-mono); color: var(--lg-muted); }
+/* a note in the menu (not an item): plain text in the muted colour, at full strength */
+.sa-term-cmd-info { padding: 6px 10px; color: var(--lg-muted); max-width: 100%; }
+.sa-term-cmd-info p { margin: 0; overflow-wrap: anywhere; }
+.sa-term-cmd-info-detail { font-size: var(--lg-fs-small); }
 .sa-term-prefs { display: grid; gap: var(--lg-space-m); width: min(240px, calc(100vw - 16px)); padding: var(--lg-space-m); }
 .sa-term-prefs .lg-select { min-height: var(--lg-touch); }
 .sa-term-prefs-note { margin: 0; }
@@ -720,6 +741,8 @@ body { min-height: 100dvh; }
 
 /* ---- process details ----------------------------------------------------------------------------- */
 .sa-proc-details { width: min(520px, 92vw); }
+/* Go to file and End, inside the body before the long lists (so they come first in the Tab order) */
+.sa-proc-details .sa-pinfo-actions { padding: 0; margin: var(--lg-space-s) 0 var(--lg-space-m); justify-content: flex-start; }
 .sa-proc-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--lg-space-s); }
 .sa-proc-tile { display: grid; gap: 2px; padding: var(--lg-space-s) var(--lg-space-m); border: 1px solid var(--lg-line); border-radius: var(--lg-radius-control); background: var(--lg-field); }
 .sa-proc-tile p { margin: 0; }
@@ -778,9 +801,12 @@ body { min-height: 100dvh; }
 .sa-sched .sa-sched-next, .sa-sched .sa-sched-last { width: 18ch; }
 .sa-sched .sa-sched-result { width: 17ch; }
 .sa-sched .sa-sched-source { width: 15ch; }
-.sa-sched .sa-sched-name .sa-svc-name { white-space: normal; overflow-wrap: anywhere; margin: 0 0 0 -4px; }
+.sa-sched .sa-sched-name .sa-svc-name { white-space: normal; overflow-wrap: break-word; margin: 0 0 0 -4px; }
 .sa-sched-raw { font-family: var(--lg-mono); font-size: var(--lg-fs-small); overflow-wrap: anywhere; }
-@media (max-width: 767.98px) {
+/* Cards until the list is wide enough for six columns with room for the name (a tablet, or a
+   1024 px screen with the sidebar, is not). */
+.sa-svc-host { container: sa-svc / inline-size; }
+@container sa-svc (max-width: 959.98px) {
   .sa-sched, .sa-sched tbody { display: block; }
   .sa-sched thead { display: none; }
   .sa-sched tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2px var(--lg-space-s); padding: var(--lg-space-s) var(--lg-space-m); align-items: center; }
@@ -788,6 +814,10 @@ body { min-height: 100dvh; }
   .sa-sched tbody tr + tr td { box-shadow: none; }
   .sa-sched td { display: block; padding: 0; width: auto !important; min-width: 0; }
   .sa-sched td[data-label]::before { content: attr(data-label) " "; color: var(--lg-muted); font-size: var(--lg-fs-label); }
+  /* the name and its result lead the card: their labels are for screen readers only */
+  .sa-sched td.sa-sched-name, .sa-sched td.sa-sched-result { position: relative; }
+  .sa-sched td.sa-sched-name[data-label]::before, .sa-sched td.sa-sched-result[data-label]::before {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .sa-sched td.sa-sched-name { grid-area: 1 / 1 / 2 / 2; }
   .sa-sched td.sa-sched-result { grid-area: 1 / 2 / 2 / 3; justify-self: end; }
   .sa-sched td.sa-sched-when { grid-area: 2 / 1 / 3 / 3; }
@@ -808,7 +838,11 @@ body { min-height: 100dvh; }
 .sa-proc-views { justify-self: start; }
 .sa-proc-views label { min-height: calc(var(--lg-touch) - 8px); display: inline-flex; align-items: center; padding-inline: 16px; }
 .sa-proc-tools > [hidden] { display: none; }
-.sa-procs .sa-proc-nested { padding-left: calc(12px + min(var(--sa-depth, 0), 8) * 16px); }
+/* The indent stops after four levels (deeper ones say their level in the name's label), and is
+   small until the list is wide, so a phone or tablet keeps room for the name. */
+.sa-proc-host { container: sa-proc / inline-size; }
+.sa-procs .sa-proc-nested { padding-left: calc(12px + min(var(--sa-depth, 0), 4) * var(--sa-indent, 6px)); }
+@container sa-proc (min-width: 900px) { .sa-procs .sa-proc-nested { --sa-indent: 14px; } }
 .sa-procs .sa-proc-nested .sa-proc-name::before { content: "└ "; color: var(--lg-muted); font-weight: 400; }
 .sa-port-note { margin: 0; }
 .sa-ports { table-layout: fixed; }
@@ -817,7 +851,10 @@ body { min-height: 100dvh; }
 .sa-ports .sa-proc-act { width: calc(6ch + 64px); text-align: right; }
 .sa-ports .sa-port-local, .sa-ports .sa-port-remote { font-family: var(--lg-mono); font-size: var(--lg-fs-small); }
 .sa-port-prog { overflow-wrap: anywhere; }
-@media (max-width: 767.98px) {
+.sa-port-prog-cell { min-width: 0; }
+button.sa-port-prog { overflow-wrap: normal; vertical-align: middle; }
+/* Cards until the list is wide enough for seven columns (a tablet with the sidebar is not). */
+@container sa-proc (max-width: 899.98px) {
   .sa-ports, .sa-ports tbody { display: block; }
   .sa-ports thead { display: none; }
   .sa-ports tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 2px var(--lg-space-s); padding: var(--lg-space-s) var(--lg-space-m); align-items: center; }
@@ -825,6 +862,9 @@ body { min-height: 100dvh; }
   .sa-ports tbody tr + tr td { box-shadow: none; }
   .sa-ports td { display: block; padding: 0; width: auto !important; text-align: left !important; min-width: 0; }
   .sa-ports td[data-label]::before { content: attr(data-label) " "; color: var(--lg-muted); font-size: var(--lg-fs-label); }
+  /* the address leads the card: its label is for screen readers only */
+  .sa-ports td.sa-port-local { position: relative; }
+  .sa-ports td.sa-port-local[data-label]::before { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .sa-ports td.sa-port-local { grid-area: 1 / 1 / 2 / 3; font-weight: 600; }
   .sa-ports td.sa-port-proto { grid-area: 2 / 1; }
   .sa-ports td.sa-port-state { grid-area: 2 / 2; }

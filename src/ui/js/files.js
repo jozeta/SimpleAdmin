@@ -123,7 +123,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
   });
   // How to reach the menu, worded for the device (CSS shows one): touch first on phones.
   const hint = h("p", { class: "sa-files-hint lg-muted lg-small" }, [
-    h("span", { class: "sa-hint-touch", text: "Press and hold an item for more." }),
+    h("span", { class: "sa-hint-touch", text: "Touch and hold an item for more." }),
     h("span", { class: "sa-hint-mouse", text: "Right-click an item for more (Shift+F10 from the keyboard)." }),
   ]);
   // Search below the open folder: Enter runs it, Escape or clearing the field goes back.
@@ -145,8 +145,12 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
   searchBox.addEventListener("input", () => {
     if (!searchBox.value && search) endSearch();
   });
+  // One status that stays in the page: a search's outcome is set into it (a status inserted
+  // already filled is often not read out).
+  const searchStatus = h("p", { class: "lg-sr-only sa-search-status", attrs: { role: "status" } });
   const tools = h("div", { class: "sa-files-tools" }, [
     searchForm,
+    searchStatus,
     hint,
     h("label", { class: "sa-check", attrs: { for: hiddenBox.id } }, [hiddenBox, h("span", { text: "Show hidden files" })]),
   ]);
@@ -392,7 +396,8 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
 
   // Runs copy, move or delete for items one at a time through the usual endpoints, saying how far
   // it is; then lists what failed, with the server's reasons. Failed items stay selected.
-  async function runBatch(kind, items, dest = null) {
+  // trigger: the button that started it (the report dialog hands the focus back to it).
+  async function runBatch(kind, items, dest = null, trigger = null) {
     const words = {
       copy: ["Copying", "copied", "Copy"],
       move: ["Moving", "moved", "Move"],
@@ -400,6 +405,11 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     }[kind];
     const from = path;
     const failures = [];
+    // Where the first of them is in the list: after the batch the focus goes to the row there now
+    // (the next one after those deleted or moved away, or the first one copied).
+    const rowNames = [...listHost.querySelectorAll(".sa-files:not(.sa-results) .sa-file")].map((li) => li.dataset.name);
+    const picked = new Set(items.map((e) => String(e.name)));
+    const firstAt = Math.max(0, rowNames.findIndex((n) => picked.has(n)));
     batchRunning = true;
     renderSelection();
     let names = null;
@@ -438,10 +448,21 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     selected.clear();
     for (const [name] of failures) selected.add(name);
     await load(path, { quiet: true });
+    if (destroyed) return;
     renderSelection();
     const done = items.length - failures.length;
     if (!failures.length) {
       toast(`${plural(done, "item", "items")} ${words[1]}`, { type: "ok" });
+      // Once the confirmation has finished closing (the page is inert until then), the focus,
+      // if it was left on the hidden selection bar or nowhere, goes to the row where they were.
+      whenNoDialog(() => {
+        const active = document.activeElement;
+        const lost = !active || active === document.body || !active.isConnected || selBar.contains(active) || active.getClientRects().length === 0;
+        if (destroyed || search || !lost) return;
+        const rows = listHost.querySelectorAll(".sa-files:not(.sa-results) .sa-file .sa-file-name");
+        const target = rows[Math.min(firstAt, rows.length - 1)];
+        if (target) target.focus();
+      });
       return;
     }
     const closeBtn = h("button", { class: "lg-btn lg-btn-primary", text: "Close", attrs: { type: "button", "data-lg-close": true, value: "close" } });
@@ -452,8 +473,15 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
         h("span", { class: "lg-muted", text: ` ${why}` }),
       ]))),
     ], [closeBtn]);
-    open(dialog, selCount);
+    open(dialog, trigger && trigger.isConnected ? trigger : selCount);
     closeBtn.focus();
+  }
+
+  // Runs fn once no modal dialog is open (or closing) any more.
+  function whenNoDialog(fn) {
+    const d = document.querySelector("dialog[open]");
+    if (!d) return void fn();
+    d.addEventListener("close", () => setTimeout(() => whenNoDialog(fn)), { once: true });
   }
 
   // Delete for several: the count and the first five names, then one at a time.
@@ -470,7 +498,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     ], [cancel, ok]);
     ok.addEventListener("click", () => {
       close(dialog);
-      runBatch("delete", items);
+      runBatch("delete", items, null, trigger);
     });
     open(dialog, trigger);
     cancel.focus();
@@ -495,6 +523,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     clearSelection();
     const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button" } });
     cancel.addEventListener("click", () => endSearch());
+    searchStatus.textContent = `Searching ${underRoot(path)}…`;
     listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "loading", title: `Searching ${underRoot(path)}…`, text: mine.content ? "Names and contents. This can take up to 20 seconds." : undefined, actions: [cancel] })]));
     let body;
     try {
@@ -505,6 +534,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
       mine.controller = null;  // answered: nothing left to stop on the server
       const retry = h("button", { class: "lg-btn", text: "Try again", attrs: { type: "button" } });
       retry.addEventListener("click", () => runSearch());
+      searchStatus.textContent = "The search didn't work.";
       listHost.replaceChildren(h("section", { class: "lg-card" }, [state({ kind: "error", title: "The search didn't work", text: describe(err), actions: [retry, backButton()] })]));
       return;
     }
@@ -533,6 +563,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
   function stopSearch(clear) {
     abortSearch(search);
     search = null;
+    searchStatus.textContent = "";
     if (clear) searchBox.value = "";
   }
 
@@ -557,8 +588,10 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     if (skipped) notes.push(`${plural(skipped, "folder", "folders")} on a system or network disk ${skipped === 1 ? "was" : "were"} left out.`);
     if (hiddenCount) notes.push(`${plural(hiddenCount, "hidden item", "hidden items")} not shown. Tick Show hidden files to see them.`);
     const where = underRoot(folder);
+    const said = `${plural(results.length, "result", "results")} for “${q}” in ${where}${content ? ", names and contents" : ""}`;
+    searchStatus.textContent = results.length ? said : `Nothing matches “${q}” in ${where}.`;
     const head = h("div", { class: "sa-search-head" }, [
-      h("p", { class: "sa-search-count", attrs: { role: "status" }, text: `${plural(results.length, "result", "results")} for “${q}” in ${where}${content ? ", names and contents" : ""}` }),
+      h("p", { class: "sa-search-count", text: said }),
       ...notes.map((text) => h("p", { class: "lg-muted lg-small sa-search-note", text })),
       backButton(),
     ]);
@@ -1027,7 +1060,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
       }
       if (many) {
         close(dialog);
-        runBatch(mode, list, cur);
+        runBatch(mode, list, cur, trigger);
         return;
       }
       ok.disabled = true;
