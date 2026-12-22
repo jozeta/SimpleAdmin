@@ -62,7 +62,9 @@ src/ui/            the one web app (index.html, JS modules, CSS, icons), plain J
 src/templates/     head.py / head.ps1: shebang, param block and the config block
 src/py/NN-*.py     macOS/Linux backend, in numbered parts joined in order by build.py
                    (45-accounts, 46-accounts-linux, 47-accounts-macos: users and groups;
-                   48-checks: the Security section's read-only checks; 52-files: Files and the
+                   48-checks: the Security section's read-only checks; 49-hardware: temperatures
+                   and fans for the stats (10 s cache) and /api/hardware (60 s cache; smartctl
+                   only as root and only a root-owned copy in root-owned system folders); 52-files: Files and the
                    editor, every change through a checked folder descriptor; 54-processes: the
                    process list, ending and starting, never through a shell; 55-updates:
                    the waiting updates per package tool, checked in the background only when
