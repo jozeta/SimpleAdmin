@@ -23,6 +23,9 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Windows: **Services** works: every Windows service with its state, details, and Start, Stop and Restart (as administrator). A service that other running services need isn't stopped; they are named instead. **Scheduled** lists Task Scheduler's tasks with their schedule, next and last run and result.
 - Windows: **Power** works: restart and shut down, as administrator, after a confirmation.
 - Windows: the **Terminal** works: PowerShell (or the shell in `SHELL`) in the browser, with the saved commands. It needs Windows 10 version 1809 or later.
+- Windows: **Files** and the editor work, on the whole `C:` disk unless `FILE_ROOT` says otherwise: open, edit, upload, download, new, rename, copy, move, delete, search and properties. No change ever goes through a link; a file another program holds says so. Properties shows the owner and attributes; permissions aren't changed on Windows. **Go to file** in Processes works.
+- Files: the server says which entries are hidden (`hidden` in `/api/files`), so Windows' own hidden files are left out too until **Show hidden files** is ticked.
+- Windows: `FILE_ROOT = "~"` means the home folder, as the README says.
 - Windows: the **Sessions** dialog works: see who is signed in and sign out one, the others or all.
 - Windows: the `READ_ONLY` setting: everything can be seen, nothing changed.
 - The repository keeps LF line endings (`.gitattributes`), so a Windows checkout builds the same `dist/` files.

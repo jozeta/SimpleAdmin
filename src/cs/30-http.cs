@@ -54,6 +54,7 @@ namespace SimpleAdmin
         public string Shell = "";
         public int MaxTerminals = 8;
         public string StateDir = "";
+        public string FileRoot = "";
         public Network[] Networks = new Network[0];
         public string Version = "";
         public string Hostname = "";
@@ -293,7 +294,7 @@ namespace SimpleAdmin
         const string FeatureOffText = "This feature is turned off in the settings (FEATURES).";
         const string ReadOnlyText = "SimpleAdmin runs in read-only mode (READ_ONLY in its settings).";
         // The sections with a Windows backend: the others are reported off, so the menu hides them.
-        static readonly HashSet<string> Built = new HashSet<string>(StringComparer.Ordinal) { "dashboard", "processes", "terminal", "services", "power" };
+        static readonly HashSet<string> Built = new HashSet<string>(StringComparer.Ordinal) { "dashboard", "files", "editor", "processes", "terminal", "services", "power" };
         // ?auto=1 on these: a page refreshing itself, not activity
         static readonly HashSet<string> AutoRefreshPaths = new HashSet<string>(StringComparer.Ordinal) {
             "/api/processes", "/api/processes/ports", "/api/updates", "/api/updates/job", "/api/security" };
@@ -318,6 +319,8 @@ namespace SimpleAdmin
         readonly Processes processes = new Processes();
         readonly Power power;
         readonly CommandStore commands;
+        readonly FileArea files;
+        readonly SearchSlots searches = new SearchSlots(4);
         public readonly Sessions Sessions;
         public readonly IdleTracker Idle;
 
@@ -340,6 +343,8 @@ namespace SimpleAdmin
             Sessions = new Sessions(options.SessionTimeoutSeconds);
             gpu = new GpuReader(actions);
             commands = new CommandStore(options.StateDir);
+            files = new FileArea(options.FileRoot.Length > 0 ? options.FileRoot : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+            if (SettingOn("files")) processes.FilesPath = files.PathOf;
             power = new Power(delegate () { return null; });
         }
 
@@ -617,7 +622,9 @@ namespace SimpleAdmin
                 case 404: return "Not Found";
                 case 405: return "Method Not Allowed";
                 case 409: return "Conflict";
+                case 411: return "Length Required";
                 case 413: return "Request Entity Too Large";
+                case 415: return "Unsupported Media Type";
                 case 429: return "Too Many Requests";
                 case 431: return "Request Header Fields Too Large";
                 case 500: return "Internal Server Error";
@@ -625,11 +632,18 @@ namespace SimpleAdmin
                 case 502: return "Bad Gateway";
                 case 503: return "Service Unavailable";
                 case 505: return "HTTP Version Not Supported";
+                case 507: return "Insufficient Storage";
                 default: return "Unknown";
             }
         }
 
         void Respond(Connection c, Request r, int status, byte[] body, string contentType, string[] extra)
+        {
+            Respond(c, r, status, body, contentType, extra, body == null ? 0 : body.Length);
+        }
+
+        // length: of what the caller sends after this, when the body isn't in memory.
+        void Respond(Connection c, Request r, int status, byte[] body, string contentType, string[] extra, long length)
         {
             if (r.UnreadBody) r.Close = true;
             StringBuilder h = new StringBuilder();
@@ -643,7 +657,7 @@ namespace SimpleAdmin
             if (contentType != null) h.Append("Content-Type: ").Append(contentType).Append("\r\n");
             if (extra != null)
                 for (int i = 0; i + 1 < extra.Length; i += 2) h.Append(extra[i]).Append(": ").Append(extra[i + 1]).Append("\r\n");
-            if (status != 101 && status != 204) h.Append("Content-Length: ").Append(body == null ? 0 : body.Length).Append("\r\n");
+            if (status != 101 && status != 204) h.Append("Content-Length: ").Append(length).Append("\r\n");
             if (r.Close && status != 101) h.Append("Connection: close\r\n");
             h.Append("\r\n");
             byte[] head = Encoding.ASCII.GetBytes(h.ToString());
@@ -733,7 +747,9 @@ namespace SimpleAdmin
 
         object ReadJson(Connection c, Request r) { return ReadJson(c, r, MaxJsonBody); }
 
-        object ReadJson(Connection c, Request r, int limit)
+        object ReadJson(Connection c, Request r, int limit) { return ReadJson(c, r, limit, BodyDeadlineMs); }
+
+        object ReadJson(Connection c, Request r, int limit, int deadlineMs)
         {
             if (!string.IsNullOrEmpty(r.Header("Transfer-Encoding")))
                 throw new BadRequestException(400, "bad_request", "Chunked request bodies are not supported.");
@@ -744,7 +760,7 @@ namespace SimpleAdmin
                 throw new BadRequestException(400, "bad_request", "Invalid Content-Length.");
             if (length > limit) throw new BadRequestException(413, "too_large", "The request body is too large.");
             byte[] raw;
-            c.Arm(BodyDeadlineMs);
+            c.Arm(deadlineMs);
             try { raw = c.Reader.ReadExact((int)length); }
             finally { c.Disarm(); }
             r.BodyRead = true;
@@ -760,6 +776,8 @@ namespace SimpleAdmin
             if (path == "/api/stats" || path == "/ws/stats" || path == "/api/hardware") return "dashboard";
             if (path == "/api/processes" || path.StartsWith("/api/processes/", StringComparison.Ordinal)) return "processes";
             if (path == "/api/services" || path.StartsWith("/api/services/", StringComparison.Ordinal)) return "services";
+            if (path == "/api/files/text") return "editor";
+            if (path == "/api/files" || path.StartsWith("/api/files/", StringComparison.Ordinal)) return "files";
             if (path == "/api/power") return "power";
             if (path == "/ws/terminal" || path.StartsWith("/api/terminal/", StringComparison.Ordinal)) return "terminal";
             return null;
@@ -778,14 +796,15 @@ namespace SimpleAdmin
         static bool NotBuilt(string path)
         {
             return path == "/api/security" || path == "/api/hardware"
-                || path.StartsWith("/api/files/", StringComparison.Ordinal) || path.StartsWith("/api/updates/", StringComparison.Ordinal);
+                || path.StartsWith("/api/updates/", StringComparison.Ordinal);
         }
 
         // False, after answering 403 feature_off, if FEATURES turns this path's feature off.
         bool FeatureOn(Connection c, Request r)
         {
             string feature = FeatureFor(r.Path);
-            if (feature == null || (SettingOn(feature) && (r.Path != "/api/processes/start" || MayStartCommands))) return true;
+            // the editor is a part of Files
+            if (feature == null || (SettingOn(feature) && (feature != "editor" || SettingOn("files")) && (r.Path != "/api/processes/start" || MayStartCommands))) return true;
             SendJsonError(c, r, 403, "feature_off", FeatureOffText);
             return false;
         }
@@ -811,7 +830,13 @@ namespace SimpleAdmin
                 case "/api/processes": case "/api/processes/ports": case "/api/processes/info":
                 case "/api/services": case "/api/services/info": case "/api/services/scheduled":
                     allowed = "GET"; break;
-                case "/api/power": case "/api/terminal/commands": allowed = "GET POST"; break;
+                case "/api/files": case "/api/files/download": case "/api/files/info": case "/api/files/search":
+                    allowed = "GET"; break;
+                case "/api/files/upload": case "/api/files/mkdir": case "/api/files/new": case "/api/files/rename":
+                case "/api/files/move": case "/api/files/copy": case "/api/files/delete": case "/api/files/chmod":
+                case "/api/files/chown": case "/api/files/search/cancel":
+                    allowed = "POST"; break;
+                case "/api/files/text": case "/api/power": case "/api/terminal/commands": allowed = "GET POST"; break;
                 case "/api/login": case "/api/logout": case "/api/keepalive": case "/api/stop":
                 case "/api/sessions/end": case "/api/processes/end": case "/api/processes/start":
                 case "/api/services/action": allowed = "POST"; break;
@@ -886,6 +911,10 @@ namespace SimpleAdmin
                 case "/api/sessions/end": EndSessions(c, r, token); break;
                 case "/api/power": ApiPower(c, r); break;
                 case "/api/terminal/commands": ApiCommands(c, r); break;
+                case "/api/files": case "/api/files/download": case "/api/files/info": case "/api/files/search": case "/api/files/upload":
+                case "/api/files/mkdir": case "/api/files/new": case "/api/files/rename": case "/api/files/move": case "/api/files/copy":
+                case "/api/files/delete": case "/api/files/chmod": case "/api/files/chown": case "/api/files/search/cancel": case "/api/files/text":
+                    ApiFiles(c, r, token); break;
                 case "/api/keepalive": Respond(c, r, 204, null, null, null); break;
                 case "/api/stop":
                     r.Close = true;

@@ -75,6 +75,9 @@ function Get-SaSettings {
         throw "$why Set PASSWORD in the settings at the top of this file, or set ALLOW_EMPTY_PASSWORD = True to start without one."
     }
 
+    if ($fileRoot -match '^~(?:[\\/]|$)') {
+        $fileRoot = Join-Path ([Environment]::GetFolderPath('UserProfile')) $fileRoot.Substring(1)
+    }
     if ($fileRoot -eq '') { $fileRoot = [Environment]::GetFolderPath('UserProfile') }
     if ($stateDir -eq '') { $stateDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SimpleAdmin' }
     if ($logFile -ne '') {

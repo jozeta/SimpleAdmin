@@ -362,7 +362,7 @@ class FileArea:
                 entries.append({"name": name, "type": kind,
                                 "size": st.st_size if kind == "file" else 0,
                                 "mtime": st.st_mtime, "link": stat.S_ISLNK(lst.st_mode),
-                                "link_to": link_to})
+                                "link_to": link_to, "hidden": name.startswith(".")})
         finally:
             os.close(dfd)
         entries.sort(key=lambda e: (e["type"] != "dir", e["name"].lower(), e["name"]))
@@ -767,7 +767,7 @@ class FileArea:
                "created": getattr(st, "st_birthtime", None),
                "mode": stat.filemode(st.st_mode)[1:], "mode_octal": "%04o" % stat.S_IMODE(
                    st.st_mode), "owner": _owner(st.st_uid), "group": _group(st.st_gid),
-               "link_inside": link_inside, "system": False}
+               "attributes": None, "link_inside": link_inside, "system": False}
         # A system file (is_system_path, or on /proc or /sys): the web app asks before changing it.
         out["system"] = is_system_path(real) or _fs_type(st.st_dev) in PSEUDO_FS
         if kind == "dir":
@@ -877,11 +877,14 @@ class FileArea:
                             hit, (line, snippet) = True, found
                     if hit:
                         kind, st, link_to = self._kind(here, name, lst)
+                        below = os.path.relpath(os.path.join(here, name), folder)
                         results.append({"path": self.rel(os.path.join(here, name)), "kind": kind,
                                         "size": st.st_size if kind == "file" else 0,
                                         "mtime": st.st_mtime, "line": line,
                                         "snippet": snippet, "link": stat.S_ISLNK(lst.st_mode),
-                                        "link_to": link_to})
+                                        "link_to": link_to,
+                                        "hidden": any(part.startswith(".")
+                                                      for part in below.split(os.sep))})
                     if stat.S_ISDIR(lst.st_mode):
                         rule = entry_rule(os.path.join(here, name), lst.st_dev, here_dev, reads)
                         if rule is None:

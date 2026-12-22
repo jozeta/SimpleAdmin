@@ -80,7 +80,8 @@ class ListingTests(Tree):
         self.assertEqual(by["out-link"]["type"], "link")  # one that leaves it can't be opened
         self.assertIsInstance(by["b.bin"]["mtime"], (int, float))
         for e in body["entries"]:
-            self.assertEqual(set(e), {"name", "type", "size", "mtime", "link", "link_to"})
+            self.assertEqual(set(e), {"name", "type", "size", "mtime", "link", "link_to",
+                                      "hidden"})
 
     def test_listing_a_subfolder_and_refusals(self):
         self.assertEqual([e["name"] for e in self.area.listing("docs")["entries"]],

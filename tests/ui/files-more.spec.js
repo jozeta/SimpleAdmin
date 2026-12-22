@@ -222,6 +222,18 @@ test.describe("permissions", () => {
     expect(fs.statSync(path.join(ROOT, "a.txt")).mode & 0o7777).toBe(0o740);
   });
 
+  test("on Windows the owner and attributes are shown, nothing to change", async ({ page, server }) => {
+    await page.route("**/api/files/info?*", async (route) => {
+      const res = await fetchReal(route);
+      route.fulfill({ response: res, json: { ...(await res.json()), mode: null, mode_octal: null, group: null, owner: "PC\\alex", attributes: ["read_only", "hidden"] } });
+    });
+    await openFiles(page, server);
+    const dialog = await properties(page, "a.txt");
+    await expect(dialog.getByText("Read-only, Hidden")).toBeVisible();
+    await expect(dialog.getByText("PC\\alex")).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Apply permissions" })).toHaveCount(0);
+  });
+
   test("everything inside asks first with the count", async ({ page, server }) => {
     await openFiles(page, server);
     const dialog = await properties(page, "docs");

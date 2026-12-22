@@ -334,6 +334,10 @@ namespace SimpleAdmin
             return f;
         }
 
+        // Where Files finds a full path, or null: set when Files is on.
+        public Func<string, string> FilesPath;
+        string InFiles(string path) { return FilesPath == null ? null : FilesPath(path); }
+
         // ---- listing
 
         public OrderedDictionary Listing()
@@ -360,7 +364,7 @@ namespace SimpleAdmin
                     long used = before.TryGetValue(e.Pid, out old) && old.Created == e.Created ? e.Cpu - old.Cpu : 0;
                     rows.Add(Obj("pid", (long)e.Pid, "ppid", (long)e.Parent, "name", e.Name, "user", f.User,
                         "cpu_pct", Math.Round(Math.Max(used, 0) * 100.0 / span, 1), "mem", e.Memory, "command", f.Command,
-                        "start", Token(e), "path", f.Path, "files_path", null));  // files_path: Files isn't built on Windows yet
+                        "start", Token(e), "path", f.Path, "files_path", InFiles(f.Path)));
                 }
                 known = facts;
                 before = now;
@@ -538,7 +542,7 @@ namespace SimpleAdmin
             }
             return Obj("pid", (long)e.Pid, "ppid", (long)e.Parent,
                 "parent", parent == null ? null : Obj("pid", (long)parent.Pid, "name", parent.Name), "children", kids,
-                "command", f.Command, "cwd", cwd, "cwd_files_path", null,
+                "command", f.Command, "cwd", cwd, "cwd_files_path", InFiles(cwd),
                 "started", e.Created <= 0 ? null : (object)((e.Created - 116444736000000000L) / 10000000L), "user", f.User,
                 "threads", (long)e.Threads, "files", files, "files_total", total, "files_note", note);
         }

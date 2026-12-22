@@ -32,6 +32,7 @@ from tests.contract import harness
 
 KIND = os.environ.get("SA_SERVER", "py")
 ROOT = harness.ROOT
+WHOLE_DISK = os.environ.get("SystemDrive", "C:") + "\\" if KIND == "ps" else "/"
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
        "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; "
        "frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'")
@@ -70,6 +71,20 @@ def read_response(sock):
             break
         body += chunk
     return int(lines[0].split()[1]), headers, body[:length]
+
+
+def in_files(path):
+    """A full path as Files names it with the whole disk (WHOLE_DISK) as FILE_ROOT."""
+    return os.path.realpath(path)[len(WHOLE_DISK):].replace(os.sep, "/")
+
+
+def link_folder(target, link):
+    """A link to a folder: a symlink, or on Windows a junction, which any account may make."""
+    if KIND == "ps":
+        import _winapi
+        _winapi.CreateJunction(target, link)
+    else:
+        os.symlink(target, link)
 
 
 def counts(changed, skipped=0, hard_links=0):
@@ -395,7 +410,6 @@ class DataTests(ContractCase):
         self.assertEqual(ws.status, 401)
 
 
-@unittest.skipIf(KIND == "ps", "Windows files backend follows the Windows server (CLAUDE.md)")
 class FilesTests(ContractCase):
     """Against a temp FILE_ROOT holding docs/a.txt, beside a folder it must never reach."""
 
@@ -406,11 +420,11 @@ class FilesTests(ContractCase):
         self.outside = os.path.join(base, "outside")
         os.makedirs(os.path.join(self.root, "docs"))
         os.makedirs(self.outside)
-        with open(os.path.join(self.root, "docs", "a.txt"), "w") as f:
-            f.write("hello\n")
+        with open(os.path.join(self.root, "docs", "a.txt"), "wb") as f:
+            f.write(b"hello\n")
         with open(os.path.join(self.outside, "secret.txt"), "w") as f:
             f.write("secret")
-        os.symlink(self.outside, os.path.join(self.root, "out-link"))
+        link_folder(self.outside, os.path.join(self.root, "out-link"))
 
     def client(self, **overrides):
         _, client = self.logged_in(FILE_ROOT=self.root, **overrides)
@@ -498,15 +512,25 @@ class FilesTests(ContractCase):
         self.assertEqual(resp.status, 200)
         info = resp.json()
         self.assertEqual((info["name"], info["type"], info["size"]), ("a.txt", "file", 6))
-        for key in ("mtime", "ctime", "mode", "mode_octal", "owner", "group", "link_inside"):
+        for key in ("mtime", "ctime", "created", "mode", "mode_octal", "owner", "group",
+                    "attributes", "link_inside"):
             self.assertIn(key, info)
+        if KIND == "ps":  # Windows has attributes and an owner, but no mode
+            self.assertEqual((info["mode"], info["mode_octal"], info["group"]), (None,) * 3)
+            self.assertIsInstance(info["attributes"], list)
+            self.assertIn("\\", info["owner"])
+        else:
+            self.assertIsNone(info["attributes"])
         info = client.get(self.q("/api/files/info", path="out-link")).json()
         self.assertEqual((info["type"], info["link_inside"]), ("link", None))
         self.assertNotIn(self.outside, json.dumps(info))
 
     def test_links_are_listed_as_links_and_never_saved_through(self):
         client = self.client()
-        os.symlink(os.path.join(self.root, "docs", "a.txt"), os.path.join(self.root, "a-link"))
+        try:
+            os.symlink(os.path.join(self.root, "docs", "a.txt"), os.path.join(self.root, "a-link"))
+        except OSError:
+            self.skipTest("making a link to a file needs administrator rights on Windows")
         by = {e["name"]: e for e in client.get(self.q("/api/files", path="")).json()["entries"]}
         self.assertEqual((by["a-link"]["type"], by["a-link"]["link"], by["a-link"]["link_to"]),
                          ("file", True, "docs/a.txt"))
@@ -517,13 +541,25 @@ class FilesTests(ContractCase):
         with open(os.path.join(self.root, "docs", "a.txt")) as f:
             self.assertEqual(f.read(), "hello\n")
 
+    def test_a_folder_link_inside_the_root_opens(self):
+        client = self.client()
+        link_folder(os.path.join(self.root, "docs"), os.path.join(self.root, "docs-link"))
+        by = {e["name"]: e for e in client.get(self.q("/api/files", path="")).json()["entries"]}
+        self.assertEqual((by["docs-link"]["type"], by["docs-link"]["link"],
+                          by["docs-link"]["link_to"]), ("dir", True, "docs"))
+        self.assertEqual((by["out-link"]["type"], by["out-link"]["link_to"]), ("link", None))
+        body = client.get(self.q("/api/files", path="docs-link")).json()
+        self.assertEqual((body["path"], [e["name"] for e in body["entries"]]), ("docs", ["a.txt"]))
+
     def test_a_change_through_a_link_is_refused(self):
         client = self.client()
-        os.symlink(os.path.join(self.root, "docs"), os.path.join(self.root, "docs-link"))
+        link_folder(os.path.join(self.root, "docs"), os.path.join(self.root, "docs-link"))
         for endpoint, body in (("/api/files/delete", {"path": "docs-link/a.txt"}),
                                ("/api/files/mkdir", {"path": "docs-link", "name": "x"}),
                                ("/api/files/chmod", {"path": "docs-link/a.txt", "mode": "0600",
                                                      "recursive": False})):
+            if KIND == "ps" and endpoint == "/api/files/chmod":
+                continue  # Windows has no modes
             resp = client.post(endpoint, body)
             self.assertEqual((resp.status, resp.json()["error"]), (409, "through_link"), endpoint)
         self.assertEqual(sorted(os.listdir(os.path.join(self.root, "docs"))), ["a.txt"])
@@ -613,7 +649,8 @@ class FilesTests(ContractCase):
         self.assertEqual((body["truncated"], body["reason"]), (False, None))
         self.assertEqual([r["path"] for r in body["results"]], ["docs/a.txt"])
         self.assertEqual(set(body["results"][0]),
-                         {"path", "kind", "size", "mtime", "line", "snippet", "link", "link_to"})
+                         {"path", "kind", "size", "mtime", "line", "snippet", "link", "link_to",
+                          "hidden"})
         resp = client.get(self.q("/api/files/search", path="", q="hel*", content="1"))
         self.assertEqual(resp.json()["results"], [])  # a wildcard is for names only
         hit = client.get(self.q("/api/files/search", path="docs", q="ELL",
@@ -640,6 +677,41 @@ class FilesTests(ContractCase):
         resp = client.get(self.q("/api/files/search", path="", q="a", id="bad id!"))
         self.assertEqual(resp.status, 400)
 
+    def test_hidden_entries_say_so(self):
+        client = self.client()
+        os.mkdir(os.path.join(self.root, ".cfg"))
+        with open(os.path.join(self.root, ".cfg", "a.txt"), "wb"):
+            pass
+        want = {".cfg"}
+        if KIND == "ps":
+            subprocess.run(["attrib", "+h", os.path.join(self.root, "docs")], check=True)
+            want.add("docs")
+        entries = client.get(self.q("/api/files", path="")).json()["entries"]
+        self.assertEqual({e["name"] for e in entries if e["hidden"]}, want)
+        found = client.get(self.q("/api/files/search", path="", q="a.txt")).json()["results"]
+        self.assertEqual({r["path"]: r["hidden"] for r in found},
+                         {".cfg/a.txt": True, "docs/a.txt": KIND == "ps"})
+
+    @unittest.skipUnless(KIND == "ps", "Windows' own rules for names")
+    def test_windows_names(self):
+        client = self.client()
+        for name in ("a:b", "a.txt:stream", "a\\b", "NUL", "com1.txt", "dot.", "space ", "a?", "a<b"):
+            resp = client.post("/api/files/new", {"path": "", "name": name})
+            self.assertEqual((resp.status, resp.json()["error"]), (400, "bad_name"), name)
+        for path in ("docs\\a.txt", "docs/a.txt:stream", "docs/a.txt::$DATA", "C:"):
+            resp = client.get(self.q("/api/files/download", path=path))
+            self.assertEqual((resp.status, resp.json()["error"]), (400, "bad_path"), path)
+        self.assertIs(client.get(self.q("/api/files", path="")).json()["fold_case"], True)
+
+    @unittest.skipUnless(KIND == "ps", "Windows has no modes")
+    def test_permissions_are_read_only_on_windows(self):
+        client = self.client()
+        for endpoint, body in (("chmod", {"path": "docs/a.txt", "mode": "0600"}),
+                               ("chown", {"path": "docs/a.txt", "owner": "x", "group": ""})):
+            resp = client.post("/api/files/" + endpoint, body)
+            self.assertEqual((resp.status, resp.json()["error"]), (501, "not_supported"))
+
+    @unittest.skipIf(KIND == "ps", "Windows has no modes")
     def test_chmod(self):
         client = self.client()
         path = os.path.join(self.root, "docs", "a.txt")
@@ -662,7 +734,7 @@ class FilesTests(ContractCase):
             resp = client.post("/api/files/chmod", body)
             self.assertEqual((resp.status, resp.json()["error"]), (status, code), body)
 
-    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "runs as root")
+    @unittest.skipIf(KIND == "ps" or os.geteuid() == 0, "needs a system with modes, not as root")
     def test_chown_needs_root(self):
         client = self.client()
         resp = client.post("/api/files/chown", {"path": "docs/a.txt", "owner": "root",
@@ -767,7 +839,7 @@ class ProcessDetailsTests(ContractCase):
         self.assertIn(own[0]["family"], (4, 6))
 
     def test_info_of_the_server(self):
-        running, client = self.logged_in(FILE_ROOT="/")
+        running, client = self.logged_in(FILE_ROOT=WHOLE_DISK)
         pid = running.proc.pid
         start = urllib.parse.quote(self.start_of(client, pid))
         resp = client.get(f"/api/processes/info?pid={pid}&start={start}")
@@ -776,9 +848,7 @@ class ProcessDetailsTests(ContractCase):
         self.assertEqual(set(info), self.INFO_KEYS)
         self.assertEqual(info["pid"], pid)
         self.assertIsNotNone(info["cwd"])
-        # Files isn't built on Windows yet, so nothing there leads to it
-        self.assertEqual(info["cwd_files_path"], None if KIND == "ps"
-                         else os.path.realpath(info["cwd"])[1:] or None)
+        self.assertEqual(info["cwd_files_path"], in_files(info["cwd"]) or None)
         self.assertGreater(info["files_total"], 0)
         self.assertIsNone(info["files_note"])
         self.assertIn("simpleadmin", info["command"])
@@ -1684,11 +1754,10 @@ class NotOnWindowsYetTests(ContractCase):
         _, client = self.logged_in()  # every feature on in the settings
         features = client.get("/api/system").json()["features"]
         self.assertEqual([name for name, on in features.items() if on],
-                         ["dashboard", "processes", "terminal", "services", "power"])
-        self.assertEqual(set(features) - {"dashboard", "processes", "terminal", "services",
-                                           "power"},
-                         {"files", "editor", "logs", "users",
-                          "updates"})
+                         ["dashboard", "files", "editor", "processes", "terminal", "services",
+                          "power"])
+        self.assertEqual({name for name, on in features.items() if not on},
+                         {"logs", "users", "updates"})
 
     def test_a_command_can_be_started_before_the_terminal_is_built(self):
         _, client = self.logged_in()
@@ -1733,15 +1802,15 @@ class ProcessPathTests(ContractCase):
         return next(r for r in rows if r["pid"] == running.proc.pid)
 
     def test_the_program_and_where_files_finds_it(self):
-        running, client = self.logged_in(FILE_ROOT="/")
+        running, client = self.logged_in(FILE_ROOT=WHOLE_DISK)
         row = self.server_row(running, client)
         if KIND == "ps":
             self.assertRegex(row["path"], r"(?i)^[a-z]:\\.*\\(powershell|pwsh)\.exe$")
-            self.assertIsNone(row["files_path"])  # Files isn't built on Windows yet
+            self.assertEqual(row["files_path"], in_files(row["path"]))
             return
         self.assertTrue(row["path"].startswith("/"), row)
         self.assertIn("python", os.path.basename(row["path"]).lower())
-        self.assertEqual(row["files_path"], os.path.realpath(row["path"])[1:])
+        self.assertEqual(row["files_path"], in_files(row["path"]))
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS disks ignore case by default")
     def test_a_file_root_typed_in_another_case(self):
@@ -1968,11 +2037,10 @@ class ReadOnlyContractTests(ContractCase):
     def test_changes_are_refused_and_reading_works(self):
         _, client = self.logged_in(READ_ONLY=True)
         self.assertIs(client.get("/api/system").json()["read_only"], True)
-        if KIND != "ps":  # until the Windows files backend
-            self.assertEqual(client.get("/api/files?path=").status, 200)
-            self.assertEqual(client.get("/api/files/search?path=&q=x").status, 200)
-            # stopping a search only stops work: allowed
-            self.assertEqual(client.post("/api/files/search/cancel", {"id": "x"}).status, 204)
+        self.assertEqual(client.get("/api/files?path=").status, 200)
+        self.assertEqual(client.get("/api/files/search?path=&q=x").status, 200)
+        # stopping a search only stops work: allowed
+        self.assertEqual(client.post("/api/files/search/cancel", {"id": "x"}).status, 204)
         for path, body in self.CHANGES:
             resp = client.post(path, body)
             self.assertEqual((path, resp.status, resp.json()["error"]),

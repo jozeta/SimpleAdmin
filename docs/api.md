@@ -112,7 +112,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/users/<name>/password` `{password}` | as above | `204` |
 | `POST /api/users/<name>/lock` `{locked, end_sessions}` | as above | `204`, or `200 {warning}` when the change worked only in part (see "Lock and unlock") |
 | `POST /api/users/<name>/delete` `{keep_home}` | as above | `204` |
-| `GET /api/files?path=` | session; `files` on | `{path, root_name, fold_case, entries:[{name, type, size, mtime, link, link_to}]}` (see "Files") |
+| `GET /api/files?path=` | session; `files` on | `{path, root_name, fold_case, entries:[{name, type, size, mtime, link, link_to, hidden}]}` (see "Files") |
 | `GET /api/files/download?path=` | as above | `200` the file's bytes, `application/octet-stream`, `Content-Disposition: attachment` |
 | `POST /api/files/upload?path=&name=&overwrite=1` raw body | session + origin + header; `files` on | `201`; `409 exists` without `overwrite=1`; `409 is_folder`; `507 no_space`; `411 length_required` |
 | `POST /api/files/mkdir` `{path, name}` | as above | `201`; `409 exists` |
@@ -121,8 +121,8 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/files/new` `{path, name}` | as above | `201` an empty file; `409 exists` |
 | `POST /api/files/move` `{from, to, name?}` | as above | `204`; `409 exists`; `400 into_itself`; `400 other_disk` |
 | `POST /api/files/copy` `{from, to, name?}` | as above | `201 {hard_links}`; `409 hard_link`; `409 exists`; `400 into_itself`; `400 too_deep`; `400 too_many`; `409 busy`; `507 no_space` |
-| `GET /api/files/info?path=` | session; `files` on | `{name, path, type, size, items, partial, mtime, ctime, created, mode, mode_octal, owner, group, link_inside, system}` |
-| `GET /api/files/search?path=&q=&content=0\|1&id=` | session; `files` on | `{results:[{path, kind, size, mtime, line, snippet, link, link_to}], truncated, reason, skipped}`; `429 busy` (see "Search") |
+| `GET /api/files/info?path=` | session; `files` on | `{name, path, type, size, items, partial, mtime, ctime, created, mode, mode_octal, owner, group, attributes, link_inside, system}` |
+| `GET /api/files/search?path=&q=&content=0\|1&id=` | session; `files` on | `{results:[{path, kind, size, mtime, line, snippet, link, link_to, hidden}], truncated, reason, skipped}`; `429 busy` (see "Search") |
 | `POST /api/files/search/cancel` `{id}` | session + origin + header; `files` on; allowed in read-only mode | `204`: this session's running search with that `id` stops |
 | `POST /api/files/chmod` `{path, mode, recursive}` | session + origin + header; `files` on | `200 {changed, skipped, hard_links}`; `400 bad_mode`; `400 special_bits`; `400 is_link`; `409 hard_link`; `400 too_many` |
 | `POST /api/files/chown` `{path, owner, group, recursive}` | as above; root only | `200 {changed, skipped, hard_links}`; `403 not_elevated`; `400 unknown_user`; `400 unknown_group`; `400 is_link`; `409 hard_link` |
@@ -371,8 +371,7 @@ Error codes of these routes (all `{error, message}`):
 
 ## Files
 
-Implemented by the Python server (macOS and Linux); the Windows server gets the same routes when it
-is built. Every `path` is relative to `FILE_ROOT`, with `/` between parts; `""` is `FILE_ROOT`
+Implemented by both servers; "On Windows" below says what differs there. Every `path` is relative to `FILE_ROOT`, with `/` between parts; `""` is `FILE_ROOT`
 itself. A leading `/`, an empty, `.` or `..` part, or a NUL gives `400 bad_path`; a query name given
 twice gives `400 bad_request`. A path that leads outside `FILE_ROOT`, also through a link, gives
 `403 outside_root`. For reading (list, download, the editor's read, search's start) a link inside
@@ -392,8 +391,10 @@ default), so a client can spot a clash before uploading. `entries` lists folders
 browser date holds: the web app then shows the time as unknown). `link` is `true` when the entry
 itself is a symlink, whatever its `type` (a link inside the root has its target's `type`, so a
 folder link opens); `link_to` is then the target's path relative to the root, or `null` when it
-points outside or nowhere (and for anything that isn't a link). Search results carry the same
-`link` and `link_to`. `path` in the answer is the folder's real path relative to the root (a link
+points outside or nowhere (and for anything that isn't a link). `hidden` is `true` for a name that
+starts with `.` (on Windows also for one with the hidden attribute): the web app leaves it out until
+**Show hidden files** is ticked. Search results carry the same `link` and `link_to`, and `hidden` when
+the entry or a folder between it and the search's start is hidden. `path` in the answer is the folder's real path relative to the root (a link
 inside the root is resolved).
 
 Every change is made through a descriptor of the folder it touches, opened without following a
@@ -553,6 +554,34 @@ opened (macOS, a file its owner can't read) the change is made by name without f
 The answer counts what `changed` and what was `skipped`. Each change prints one console line, such
 as `Changed permissions of docs/a.txt to 0640`. Both are refused in read-only
 mode.
+
+On Windows:
+
+- A path part can't hold `\` or `:` (`400 bad_path`), so a path never names a disk or an extra
+  stream. A new name also can't hold `* ? " < > |` or a control character, end with a dot or a
+  space, be a name Windows keeps for devices (`CON`, `NUL`, `COM1.txt`…) or be over 255 characters
+  (`400 bad_name`). Paths longer than 260 characters work.
+- Links are symlinks and junctions. SimpleAdmin reads where a link leads itself and follows it only
+  inside the root: one that names a server is never opened, so it can't make Windows sign in there.
+  A disk mounted in a folder counts as a link that points outside (set `FILE_ROOT` to it to use
+  it); a search counts it in `skipped`. App aliases and WSL's sockets and devices are `other`.
+- Each folder is opened relative to its parent's handle with `NtCreateFile` and `OBJ_DONT_REPARSE`,
+  which refuses any link, also one an open folder is turned into meanwhile. Taking a free name is one
+  step (no check followed by the act), also for folders and for rename.
+- A file another program holds gives `409 in_use`. So does replacing one that is open in a program
+  that doesn't share it. A read-only file is never replaced (`403 permission_denied`), also as
+  administrator, but is deleted when asked.
+- A save or an upload that replaces a file keeps its access rights (set before anything is written),
+  attributes and creation time; its owner becomes the account SimpleAdmin runs as, and extra streams
+  aren't carried over. A copy gets the access rights of the folder it lands in, as in File Explorer,
+  and keeps the modified time, attributes and extra streams (the mark that a file was downloaded).
+  A link that only an administrator may make stops the copy with `403 permission_denied`.
+- `mode`, `mode_octal` and `group` are `null`; `owner` is like `PC\alex` (`null` when it can't be
+  read), and `attributes` lists `read_only`, `hidden` and `system` (it is `null` on macOS and
+  Linux). `chmod` and `chown` give `501 not_supported`: permissions are only shown. `system` is
+  `true` in the Windows and Program Files folders.
+- A download, the editor and a copy fetch a file that is kept in the cloud; a search doesn't, and
+  matches only its name.
 
 `FEATURES["files"]` off refuses all of these with `403 feature_off`; `FEATURES["editor"]` off refuses
 only `/api/files/text`.

@@ -9,7 +9,7 @@ local network, and stop it when you're done. It needs no installation, packages 
 
 **Version:** 0.8.0 · **Status:** the first release for **macOS and Linux**; every section works
 there. The Windows server is not released yet: on this test branch `simpleadmin.ps1` runs sign-in,
-the dashboard, Processes, the Terminal, Services and Power; its other sections follow. Version 1.0 follows with it. The [roadmap](#roadmap) shows what
+the dashboard, Files with the editor, Processes, the Terminal, Services and Power; its other sections follow. Version 1.0 follows with it. The [roadmap](#roadmap) shows what
 exists so far.
 
 ## What's new
@@ -306,7 +306,7 @@ that names the setting. The Windows server doesn't have `EXTRA_HOSTS` yet.
   can't go above it; links that point outside it are shown but can't be opened. A link says where
   it points ("Link to /etc/hosts"); a link to a folder opens the folder, a link to a file offers
   **Show the file it points to** and is never edited or saved through. Hidden files (names
-  starting with a dot) appear only when **Show hidden files** is ticked; the browser remembers it. Click a folder to
+  starting with a dot, and on Windows those marked as hidden) appear only when **Show hidden files** is ticked; the browser remembers it. Click a folder to
   open it and the path at the top to go back. **Upload** takes several files at once, or drop files
   onto the list; each shows its progress and a Cancel button, and a file that is already there
   is replaced only after you say so. **New file** makes an empty file and opens it in the editor.
@@ -342,7 +342,8 @@ that names the setting. The Windows server doesn't have `EXTRA_HOSTS` yet.
     handled one at a time, with "Deleting 3 of 12…" as it goes; anything that couldn't be done is
     listed with the reason and stays ticked. Delete asks first and names the first five items.
     Nothing is ever replaced: an item whose name is taken where it goes is listed as failed.
-  - *Change permissions:* open **Properties** of a file or folder. Tick read, write and execute
+  - *Change permissions (macOS and Linux; on Windows Properties shows the owner and attributes, and
+    nothing is changed there):* open **Properties** of a file or folder. Tick read, write and execute
     for the owner, the group and others; the value shows as you go (`0755 · rwxr-xr-x`), and
     **Apply permissions** saves it. Setuid, setgid and sticky are shown and kept as they are. The
     **Owner** and **Group** fields and **Change owner** need SimpleAdmin started with sudo (greyed

@@ -51,6 +51,7 @@ function fileIcon(name) {
 }
 const HIDDEN_KEY = "sa-files-show-hidden";
 const isHidden = (name) => name.startsWith(".");
+const hiddenEntry = (e) => e.hidden === true || isHidden(String(e.name));  // the server knows Windows' own mark
 function readShowHidden() {
   try { return localStorage.getItem(HIDDEN_KEY) === "1"; } catch { return false; }
 }
@@ -269,12 +270,12 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
 
   const visibleEntries = () => {
     const all = (data && data.path === path && Array.isArray(data.entries)) ? data.entries : [];
-    return showHidden ? all : all.filter((e) => !isHidden(String(e.name)));
+    return showHidden ? all : all.filter((e) => !hiddenEntry(e));
   };
 
   function renderList() {
     const all = (data && Array.isArray(data.entries)) ? data.entries : [];
-    const entries = showHidden ? all : all.filter((e) => !isHidden(String(e.name)));
+    const entries = showHidden ? all : all.filter((e) => !hiddenEntry(e));
     // Only what is listed stays selected (not what was deleted, or hidden meanwhile).
     const shown = new Set(entries.map((e) => String(e.name)));
     for (const name of [...selected]) if (!shown.has(name)) selected.delete(name);
@@ -599,7 +600,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     const { q, content, folder, body } = search;
     const all = Array.isArray(body.results) ? body.results : [];
     const below = (p) => (folder && p.startsWith(`${folder}/`) ? p.slice(folder.length + 1) : p);
-    const results = showHidden ? all : all.filter((r) => !below(String(r.path)).split("/").some(isHidden));
+    const results = showHidden ? all : all.filter((r) => r.hidden !== true && !below(String(r.path)).split("/").some(isHidden));
     const hiddenCount = all.length - results.length;
     const notes = [];
     if (body.reason === "limit") notes.push(`The search stopped at its limit (500 results, or 100,000 items in one folder), so there may be more. Search for something longer to narrow it down.`);
@@ -1076,7 +1077,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
         b.addEventListener("click", () => show(item.path));
         return h("li", {}, [b]);
       })));
-      const folders = (body.entries || []).filter((en) => en.type === "dir" && (showHidden || !isHidden(String(en.name))));
+      const folders = (body.entries || []).filter((en) => en.type === "dir" && (showHidden || !hiddenEntry(en)));
       if (!folders.length) {
         box.replaceChildren(h("p", { class: "lg-muted sa-modal-text", text: "No folders in here." }));
         return;
@@ -1153,8 +1154,13 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     if (info.type === "link") rows.push(["Points to", info.link_inside === null ? "Somewhere outside the folder SimpleAdmin may use" : underRoot(info.link_inside)]);
     rows.push(["Modified", time(info.mtime)], ["Changed", time(info.ctime)], ["Created", time(info.created)]);
     // Files and folders get the editable Permissions block; links and special files the plain text.
-    const editablePerms = info.type === "file" || info.type === "dir";
-    if (!editablePerms) rows.push(["Permissions", `${info.mode} (${info.mode_octal})`], ["Owner", `${info.owner}, group ${info.group}`]);
+    // Windows has no mode: its owner and attributes are shown, not changed.
+    const windows = Array.isArray(info.attributes);
+    const editablePerms = !windows && (info.type === "file" || info.type === "dir");
+    if (windows) {
+      const words = { read_only: "Read-only", hidden: "Hidden", system: "System" };
+      rows.push(["Attributes", info.attributes.map((a) => words[a] || String(a)).join(", ") || "None"], ["Owner", info.owner || "Unknown"]);
+    } else if (!editablePerms) rows.push(["Permissions", `${info.mode} (${info.mode_octal})`], ["Owner", `${info.owner}, group ${info.group}`]);
     const dl = h("dl", { class: "sa-props" }, rows.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })]));
     const closeBtn = h("button", { class: "lg-btn", text: "Close", attrs: { type: "button", "data-lg-close": true, value: "close" } });
     const perms = editablePerms ? permissionsBlock({ path: join(path, e.name), info, elevated, onChanged: () => load(path, { quiet: true }) }) : null;

@@ -72,6 +72,7 @@ function Invoke-SaMain {
     $options.Shell = $settings.Shell
     $options.MaxTerminals = $settings.MaxTerminals
     $options.StateDir = $settings.StateDir
+    $options.FileRoot = $settings.FileRoot
     $options.Networks = $settings.Networks
     $options.Version = $SaVersion
     $options.Hostname = $hostname

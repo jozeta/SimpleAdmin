@@ -20,6 +20,13 @@ Describe 'Get-SaSettings' {
         $s.StateDir | Should -Be (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SimpleAdmin')
         $s.Networks.Count | Should -Be 8
     }
+    It 'takes ~ as the home folder in FILE_ROOT' {
+        $config = New-TestConfig
+        foreach ($pair in @(@('', $HOME), @('~', $HOME), @('~\x', "$HOME\x"), @('%SystemDrive%\', "$env:SystemDrive\"), @('C:\~a', 'C:\~a'))) {
+            $config.FILE_ROOT = $pair[0]
+            (Get-SaSettings -Config $config).FileRoot.TrimEnd('\') | Should -Be $pair[1].TrimEnd('\')
+        }
+    }
     It 'settings reject bad CIDR' {
         $c = New-TestConfig
         $c.ALLOWED_NETWORKS = @('192.168.1.5/24')
