@@ -293,8 +293,10 @@ F. Scheduled tasks, read-only (10).
   Apple's own (macOS ships one) don't; files over 1 MiB are skipped. The view switch is labelled
   "View", since the Services filter already uses "Show". (my call)
 - Built after review: files cron or run-parts never run (on Debian and Ubuntu a name outside
-  `[A-Za-z0-9_-]+`; elsewhere, crond's patterns for `/etc/cron.d` and cronie's run-parts patterns
-  for `cron.*`, each with its own reason; a `cron.*` script
+  `[A-Za-z0-9_-]+`; elsewhere, crond's patterns for `/etc/cron.d` (a leading `.` or `#`, a
+  trailing `~`, `.rpmsave`, `.rpmorig`, `.rpmnew`, checked against cronie's `src/database.c`
+  `not_a_crontab` on 2026-12-22) and cronie's run-parts patterns for `cron.*` (where `#…#` does
+  run), each with its own reason; a `cron.*` script
   with no execute bit for anyone) are listed as **Off** with `off_reason`, not hidden; every off task carries an `off_reason`. Each source fails into a note on its own, and an
   account without a passwd entry goes by its user ID and `$HOME`. (my call)
 

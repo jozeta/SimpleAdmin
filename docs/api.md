@@ -501,7 +501,7 @@ Read-only: nothing here starts, changes or removes a task. `GET /api/services/sc
   `off_reason` saying why. Names: where `/etc/debian_version` exists (Debian, Ubuntu), a name in
   `/etc/cron.d` or `cron.*` with anything but letters, digits, `-` and `_` (`*.dpkg-old`, any
   dot), in both places. Elsewhere (cronie: Fedora, RHEL, Arch, Alpine), in `/etc/cron.d` names
-  ending in `~`, `.rpmsave`, `.rpmorig` or `.rpmnew` (crond's rule), and in `cron.*` names ending
+  starting with `#` or ending in `~`, `.rpmsave`, `.rpmorig` or `.rpmnew` (crond's rule), and in `cron.*` names ending
   in `~`, `,`, `,v`, `.rpmsave`, `.rpmorig`, `.rpmnew`, `.swp` or `.cfsaved` (cronie's run-parts);
   hidden names are skipped everywhere and not listed. `off_reason` names the rule. And a `cron.*`
   script that isn't a regular file (a link to one counts) with an execute bit for anyone, since

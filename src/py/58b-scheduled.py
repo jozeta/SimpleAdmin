@@ -35,12 +35,12 @@ _OK = {"ok": True, "text": "Succeeded"}
 # Which files in /etc/cron.d and /etc/cron.{hourly,...} cron and run-parts actually run.
 # Debian's cron and run-parts (Debian, Ubuntu: /etc/debian_version exists) take only names of
 # letters, digits, "-" and "_", so *.dpkg-old and anything with a dot never runs, in both places.
-# Elsewhere (cronie: Fedora, RHEL, Arch, Alpine) crond skips in /etc/cron.d only names ending in
-# ~, .rpmsave, .rpmorig or .rpmnew (database.c, not_a_crontab), and cronie's run-parts script
-# skips names ending in ~ or "," (its *[^~,] glob), ,v, .rpmsave, .rpmorig, .rpmnew, .swp and
-# .cfsaved. Both skip hidden names, which aren't listed at all.
+# Elsewhere (cronie: Fedora, RHEL, Arch, Alpine) crond skips in /etc/cron.d only names starting
+# with # or ending in ~, .rpmsave, .rpmorig or .rpmnew (database.c, not_a_crontab), and
+# cronie's run-parts script skips names ending in ~ or "," (its *[^~,] glob), ,v, .rpmsave,
+# .rpmorig, .rpmnew, .swp and .cfsaved. Both skip hidden names, which aren't listed at all.
 _DEBIAN_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
-_CRONIE_CROND_SKIP_RE = re.compile(r"^\.|(~|\.rpmsave|\.rpmorig|\.rpmnew)$")
+_CRONIE_CROND_SKIP_RE = re.compile(r"^[.#]|(~|\.rpmsave|\.rpmorig|\.rpmnew)$")
 _CRONIE_RUN_PARTS_SKIP_RE = re.compile(
     r"^\.|(~|,|,v|\.rpmsave|\.rpmorig|\.rpmnew|\.swp|\.cfsaved)$")
 _DEBIAN_RULE = ("whose name has anything but letters, digits, \"-\" and \"_\" (a dot, for one), "
@@ -48,9 +48,9 @@ _DEBIAN_RULE = ("whose name has anything but letters, digits, \"-\" and \"_\" (a
 _SKIPPED = {
     ("cron.d", True): "On Debian and Ubuntu cron skips files in /etc/cron.d " + _DEBIAN_RULE,
     ("run-parts", True): "On Debian and Ubuntu run-parts skips files " + _DEBIAN_RULE,
-    ("cron.d", False): ("crond skips files in /etc/cron.d whose name ends in ~, .rpmsave, "
-                        ".rpmorig or .rpmnew (backups and package leftovers), so this never "
-                        "runs."),
+    ("cron.d", False): ("crond skips files in /etc/cron.d whose name starts with # or ends in ~, "
+                        ".rpmsave, .rpmorig or .rpmnew (editor backups and package leftovers), "
+                        "so this never runs."),
     ("run-parts", False): ("run-parts skips backups and package leftovers (names ending in ~, "
                            "\",\", ,v, .rpmsave, .rpmorig, .rpmnew, .swp or .cfsaved), so this "
                            "never runs."),

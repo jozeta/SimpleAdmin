@@ -348,7 +348,7 @@ class LinuxListingTests(unittest.TestCase):
     def test_cronie_names(self):
         # Without /etc/debian_version (Fedora, RHEL, Arch, Alpine: cronie) names with dots run.
         # crond (database.c, not_a_crontab) skips in /etc/cron.d only names ending in ~,
-        # .rpmsave, .rpmorig or .rpmnew (and hidden ones, which aren't listed at all).
+        # .rpmsave, .rpmorig or .rpmnew, or starting with # (and hidden ones, never listed).
         os.remove(self.root + "/etc/debian_version")
         for name in ("x.rpmnew", "w.rpmsave", "v.rpmorig", "y~", "job.swp", "a,v", "#b#"):
             with open(self.root + "/etc/cron.d/" + name, "w") as f:
@@ -365,10 +365,10 @@ class LinuxListingTests(unittest.TestCase):
         tasks = s.listing()["tasks"]
         cron_d = {t["file"][len("/etc/cron.d/"):]: t for t in tasks
                   if (t["file"] or "").startswith("/etc/cron.d/")}
-        for name in ("my.job", "certbot.dpkg-old", "job.swp", "a,v", "#b#"):
+        for name in ("my.job", "certbot.dpkg-old", "job.swp", "a,v"):
             self.assertTrue(cron_d[name]["enabled"], name)
             self.assertIsNone(cron_d[name]["off_reason"], name)
-        for name in ("x.rpmnew", "w.rpmsave", "v.rpmorig", "y~"):
+        for name in ("x.rpmnew", "w.rpmsave", "v.rpmorig", "y~", "#b#"):
             self.assertFalse(cron_d[name]["enabled"], name)
             self.assertIn("crond", cron_d[name]["off_reason"])
             self.assertNotIn("letters, digits", cron_d[name]["off_reason"])
