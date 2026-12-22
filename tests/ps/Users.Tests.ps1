@@ -49,7 +49,8 @@ function New-Fake { [FakeStore]::new() }
 Describe 'The rules for changing accounts' {
     BeforeEach {
         $script:store = New-Fake
-        $store.AddUser('Administrator', 500); $store.AddUser('Guest', 501); $store.AddUser('me', 1001); $store.AddUser('alice', 1002); $store.AddUser('With Space', 1003)
+        $store.AddUser('Administrator', 500); $store.People[0].Disabled = $true  # as on most computers
+        $store.AddUser('Guest', 501); $store.AddUser('me', 1001); $store.AddUser('alice', 1002); $store.AddUser('With Space', 1003)
         $store.AddGroup('Administratoren', 'S-1-5-32-544'); $store.AddGroup('Benutzer', 'S-1-5-32-545'); $store.AddGroup('Remote', 'S-1-5-32-555'); $store.AddGroup('team', 'S-1-5-21-1-2-3-1010')
         foreach ($rid in 500, 1001) { $store.Teams[0].MemberSids.Add("S-1-5-21-1-2-3-$rid") }
         $store.Teams[0].Others.Add('CORP\Domain Admins')
@@ -59,7 +60,7 @@ Describe 'The rules for changing accounts' {
         $store.Users()[3].Disabled = $true
         $b = [SimpleAdmin.Json]::Write($accounts.Snapshot()) | ConvertFrom-Json
         ($b.users | ForEach-Object { "$($_.name) $($_.id) $($_.groups -join ',') locked=$($_.locked) admin=$($_.admin) system=$($_.system) current=$($_.current)" }) -join '|' | Should -BeExactly (
-            'Administrator 500 Administratoren locked=False admin=True system=False current=False|Guest 501  locked=False admin=False system=True current=False|' +
+            'Administrator 500 Administratoren locked=True admin=True system=False current=False|Guest 501  locked=False admin=False system=True current=False|' +
             'me 1001 Administratoren locked=False admin=True system=False current=True|alice 1002  locked=True admin=False system=False current=False|' +
             'With Space 1003  locked=False admin=False system=False current=False')
         ($b.groups | ForEach-Object { "$($_.name) $($_.id) $($_.members -join ',') $($_.admin) $($_.system) $(@($_.primary).Count)" }) -join '|' | Should -BeExactly (
@@ -96,12 +97,18 @@ Describe 'The rules for changing accounts' {
     It 'protects the account in use and the last administrator' {
         Get-Code { $accounts.SetLocked('me', $true, $false) } | Should -Be '409 is_current_user'
         Get-Code { $accounts.Delete('me', $true) } | Should -Be '409 is_current_user'
-        Get-Code { $accounts.ChangeGroups('me', [string[]]@(), [string[]]@('Administratoren')) } | Should -Be '409 last_admin' -Because 'the built-in Administrator does not count'
+        Get-Code { $accounts.ChangeGroups('me', [string[]]@(), [string[]]@('Administratoren')) } | Should -Be '409 last_admin' -Because 'the built-in Administrator is off'
         $store.Calls.Count | Should -Be 0
         $accounts.ChangeGroups('alice', [string[]]@('Administratoren'), [string[]]@())
         $accounts.ChangeGroups('me', [string[]]@(), [string[]]@('Administratoren'))
         Get-Code { $accounts.SetLocked('alice', $true, $false) } | Should -Be '409 last_admin'
         Get-Code { $accounts.Delete('alice', $true) } | Should -Be '409 last_admin'
+    }
+    It 'counts the built-in Administrator when it is on' {
+        $store.People[0].Disabled = $false
+        $accounts.ChangeGroups('me', [string[]]@(), [string[]]@('Administratoren'))
+        Get-Code { $accounts.SetLocked('Administrator', $true, $false) } | Should -Be '409 last_admin' -Because 'it is the only one left'
+        Get-Code { $accounts.ChangeGroups('Administrator', [string[]]@(), [string[]]@('Administratoren')) } | Should -Be '409 last_admin'
     }
     It 'checks every group before the first change' {
         Get-Code { $accounts.ChangeGroups('alice', [string[]]@('team'), [string[]]@('nope')) } | Should -Be '400 bad_request'

@@ -130,7 +130,8 @@ message (passwords never included).
 - The last enabled member of an admin group (`sudo`/`wheel`/`admin`, or `Administrators`) can't
   be locked, deleted or removed from it: `409 last_admin`. `root` and Windows' built-in
   `Administrator` don't count toward this, because many systems keep them disabled for login.
-  *(Builder check; my call.)*
+  *(Builder check; my call.)* Changed 2026-12-22 (the user's choice): Windows' built-in
+  `Administrator` counts when it is enabled, as on many servers.
 - Adding someone to an admin group asks for an extra confirmation: "This gives <name> full control
   of this computer."
 - Confirmation for delete (type the user name), lock, removal from an admin group and password

@@ -375,7 +375,8 @@ as a folder kept from an earlier delete), or any doubt, keeps it.
 - The home folder is the user's profile. Deleting it is refused while they are signed in
   (`409 signed_in`); when the account went but the folder couldn't, the answer is
   `200 {"warning": …}`.
-- The built-in Administrator doesn't count as an administrator for `last_admin`.
+- The built-in Administrator counts for `last_admin` when it is enabled. Administrators from elsewhere
+  (a domain) don't.
 - Changes are made with Windows' account functions inside SimpleAdmin's own process.
 
 Error codes of these routes (all `{error, message}`):

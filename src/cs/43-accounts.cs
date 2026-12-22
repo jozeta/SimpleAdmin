@@ -46,7 +46,6 @@ namespace SimpleAdmin
     {
         public const string NamePattern = "[A-Za-z0-9_][A-Za-z0-9_.-]{0,19}";
         const string AdministratorsSid = "S-1-5-32-544", UsersSid = "S-1-5-32-545", RemoteDesktopSid = "S-1-5-32-555";
-        const int BuiltInAdministrator = 500;
         static readonly HashSet<long> SystemUsers = new HashSet<long>(new long[] { 501, 503, 504 });  // Guest, DefaultAccount, WDAGUtilityAccount
         static readonly Regex Name = new Regex("\\A" + NamePattern + "\\z");
         // Names Windows keeps for devices: a home folder can't have one.
@@ -126,8 +125,8 @@ namespace SimpleAdmin
             return picked;
         }
 
-        // Whether this is the only enabled administrator. The built-in Administrator doesn't
-        // count: Windows keeps it disabled on most computers. Nor do members from elsewhere.
+        // Whether this is the only enabled administrator. The built-in Administrator counts when
+        // it is on, as on many servers. Members from elsewhere (a domain) don't.
         bool IsLastAdmin(LocalUser user, List<LocalGroup> groups)
         {
             foreach (LocalGroup g in groups)
@@ -137,7 +136,7 @@ namespace SimpleAdmin
                 bool among = false;
                 foreach (LocalUser u in store.Users())
                 {
-                    if (u.Disabled || u.Rid == BuiltInAdministrator || !g.MemberSids.Contains(u.Sid)) continue;
+                    if (u.Disabled || !g.MemberSids.Contains(u.Sid)) continue;
                     enabled++;
                     if (u.Sid == user.Sid) among = true;
                 }
