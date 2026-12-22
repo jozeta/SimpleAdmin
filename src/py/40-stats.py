@@ -297,7 +297,8 @@ def _macos_cpu_ticks(libc, host):
 
 
 class StatsSampler:
-    """Samples CPU, memory, disks and GPU. CPU % is the change since the previous sample().
+    """Samples CPU, memory, disks, temperatures and fans, and GPU. CPU % is the change since
+    the previous sample().
 
     The first sample() takes a short (~0.2 s) baseline so it reports a real value, not 0.
     """
@@ -309,6 +310,7 @@ class StatsSampler:
         self._host = None
         self._last_mem = (0, 0)
         self._gpu = GpuReader()
+        self._sensors = SensorsReader()  # 49-hardware: temperatures and fans, on their own thread
 
     def _cpu_ticks(self):
         if self._mac:
@@ -388,8 +390,13 @@ class StatsSampler:
         should call this first."""
         return self._gpu.latest()
 
+    def sensors(self):
+        """The newest temperatures and fans; may wait briefly on a cold start, so callers
+        holding a lock should call this first."""
+        return self._sensors.latest()
+
     def sample_base(self):
-        """Everything but the GPU."""
+        """Everything but the GPU and the sensors."""
         total, used = self._memory()
         return {
             "ts": time.time(),
@@ -400,8 +407,30 @@ class StatsSampler:
 
     def sample(self):
         body = self.sample_base()
+        body["sensors"] = self.sensors()
         body["gpu_pct"] = self.gpu()
         return body
+
+
+# Looking up this computer's own name can hang (no network, a name no DNS server knows, GitHub's
+# macOS machines): the start-up waits this long for it, then goes on without those addresses.
+HOSTNAME_LOOKUP_S = 2.0
+
+
+def _hostname_addresses():
+    """The addresses this computer's name resolves to, or [] when that takes too long or fails.
+    The lookup runs in a daemon thread: one that never returns can't hold anything up."""
+    result = []
+
+    def look():
+        try:
+            result.extend(info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None))
+        except (OSError, UnicodeError):
+            pass
+    worker = threading.Thread(target=look, daemon=True)
+    worker.start()
+    worker.join(HOSTNAME_LOOKUP_S)
+    return [] if worker.is_alive() else list(result)
 
 
 def local_ips(probe_ipv6=True):
@@ -430,11 +459,8 @@ def local_ips(probe_ipv6=True):
                 add(sock.getsockname()[0])
         except OSError:
             pass
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None):
-            add(info[4][0])
-    except OSError:
-        pass
+    for ip in _hostname_addresses():
+        add(ip)
     return found
 
 

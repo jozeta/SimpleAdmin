@@ -18,10 +18,13 @@ class Runner:
     def __call__(self, argv: List[str], input: Optional[str] = None,
                  timeout: float = 30) -> Tuple[int, str, str]:
         env = {"LC_ALL": "C", "PATH": ":".join(_TOOL_DIRS)}
-        kw = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
-        p = subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace",
-                           timeout=timeout, env=env, shell=False, **kw)
-        return p.returncode, p.stdout, p.stderr
+        kw = {"input": input.encode("utf-8")} if input is not None \
+            else {"stdin": subprocess.DEVNULL}
+        # bytes, decoded here: text mode's universal newlines would turn a \r in a field
+        # (a user's own GECOS) into a line break
+        p = subprocess.run(argv, capture_output=True, timeout=timeout, env=env, shell=False, **kw)
+        return (p.returncode, p.stdout.decode("utf-8", "replace"),
+                p.stderr.decode("utf-8", "replace"))
 
 
 def find_tool(name: str) -> Optional[str]:
@@ -46,7 +49,9 @@ def read_uid_min(text: str) -> int:
 
 
 def _passwd_rows(text: str):
-    for line in text.splitlines():
+    # Rows end at \n only: splitlines() also breaks at U+2028 and friends, which a user can put
+    # in their own GECOS field with chfn to split their row and hide the account.
+    for line in text.split("\n"):
         f = line.split(":")
         if len(f) < 7 or not f[0]:
             continue
@@ -73,7 +78,7 @@ def parse_passwd_gids(text: str) -> Dict[str, int]:
 
 def parse_getent_group(text: str, uid_min: int = 1000) -> List[Group]:
     groups = []
-    for line in text.splitlines():
+    for line in text.split("\n"):
         f = line.split(":")
         if len(f) < 4 or not f[0]:
             continue
@@ -88,7 +93,7 @@ def parse_getent_group(text: str, uid_min: int = 1000) -> List[Group]:
 
 
 def _shadow_rows(text: str):
-    for line in text.splitlines():
+    for line in text.split("\n"):
         f = line.split(":")
         if f[0]:
             yield f

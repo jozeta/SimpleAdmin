@@ -1,0 +1,9 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {"version": [7, 2], "svn_revision": "5155", "platform_info": "x86_64-linux-5.15.0", "exit_status": 8},
+  "device": {"name": "/dev/sda", "info_name": "/dev/sda [SAT]", "type": "sat", "protocol": "ATA"},
+  "smart_status": {"passed": false},
+  "ata_smart_attributes": {"revision": 16, "table": [{"id": 9, "name": "Power_On_Hours", "value": 50, "raw": {"value": 43811, "string": "43811"}}]},
+  "power_on_time": {"hours": 43811},
+  "temperature": {"current": 41}
+}

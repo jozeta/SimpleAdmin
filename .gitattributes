@@ -1,3 +1,5 @@
 # Keep LF everywhere: build.py embeds files byte for byte, so a CRLF checkout on Windows would
 # change dist/ (and fail build.py --check).
 * text=auto eol=lf
+# The shipped files are checked against dist/SHA256SUMS: never convert their line endings.
+dist/* -text

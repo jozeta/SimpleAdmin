@@ -31,3 +31,62 @@ test("a 401 on Keep running goes back to login", async ({ page, server }) => {
   await expect(page.getByText("Your session ended")).toBeVisible();
   await expect(toast).toHaveCount(0);
 });
+
+test("the countdown takes the keyboard focus, and gives it back after Keep running", async ({ page, server }) => {
+  await login(page, server);
+  const files = page.locator(".sa-sidebar").getByRole("link", { name: "Files" });
+  await files.focus();
+  const button = page.locator(".sa-idle-toast").getByRole("button", { name: "Keep running" });
+  await expect(button).toBeFocused({ timeout: 15_000 });
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".sa-idle-toast")).toBeHidden({ timeout: 3000 });
+  await expect(files).toBeFocused();
+});
+
+test("the countdown leaves the focus in a text field someone is typing in", async ({ page, server }) => {
+  await login(page, server);
+  await page.locator(".sa-sidebar").getByRole("link", { name: "Processes" }).click();
+  const search = page.getByRole("searchbox", { name: "Search processes" });
+  await search.focus();
+  await expect(page.locator(".sa-idle-toast")).toBeVisible({ timeout: 15_000 });
+  await expect(search).toBeFocused();
+});
+
+test("the focus comes back to the same control after a list was redrawn under the countdown", async ({ page, server }) => {
+  await login(page, server);
+  await page.locator(".sa-sidebar").getByRole("link", { name: "Processes" }).click();
+  const sort = page.locator("th.sa-proc-pid").getByRole("button");
+  await sort.focus();
+  const button = page.locator(".sa-idle-toast").getByRole("button", { name: "Keep running" });
+  await expect(button).toBeFocused({ timeout: 15_000 });
+  // the list is redrawn every 3 s, which replaces the control that had the focus
+  await page.waitForTimeout(3500);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".sa-idle-toast")).toBeHidden({ timeout: 3000 });
+  await expect(sort).toBeFocused();
+});
+
+for (const width of [375, 1280]) {
+  test(`at ${width} px a toast raised during the countdown sits above it, not over Keep running`, async ({ page, server }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await login(page, server);
+    const idle = page.locator(".sa-idle-toast");
+    await expect(idle).toBeVisible({ timeout: 15_000 });
+    await page.evaluate(() => LadaGlass.toast("Something happened", { type: "info", description: "A second line of text, so it is a tall toast.", duration: 0 }));
+    const toast = page.locator(".lg-toaster .lg-toast").filter({ hasText: "Something happened" });
+    await expect(toast).toBeVisible();
+    // the layout boxes, once the entrance animations have finished
+    const boxes = () => page.evaluate(() => {
+      const t = [...document.querySelectorAll(".lg-toaster .lg-toast")].find((el) => el.textContent.includes("Something happened"));
+      const host = t.offsetParent.getBoundingClientRect();
+      const i = document.querySelector(".sa-idle-toast");
+      return { toastBottom: host.top + t.offsetTop + t.offsetHeight, idleTop: window.innerHeight - parseFloat(getComputedStyle(i).bottom) - i.offsetHeight };
+    });
+    await expect.poll(async () => { const b = await boxes(); return b.toastBottom <= b.idleTop + 0.5; }).toBe(true);
+    const keepalive = page.waitForRequest((r) => r.url().endsWith("/api/keepalive") && r.method() === "POST");
+    await idle.getByRole("button", { name: "Keep running" }).click({ trial: true });   // nothing on top of it
+    await idle.getByRole("button", { name: "Keep running" }).click();
+    await keepalive;
+    await expect(idle).toBeHidden({ timeout: 3000 });
+  });
+}

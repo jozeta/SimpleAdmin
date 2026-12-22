@@ -1945,7 +1945,10 @@ LG.chart.sparkline = (el, values, opts) => {
     if (xs.length === 1) xt = xs;
     else if (time) {
       const step = Math.ceil((xs.length - 1) / (maxT - 1));
-      xt = xs.filter((_, i) => i % step === 0);
+      // Counted back from the newest point, so a sliding window always labels its newest time
+      // (counted from the oldest, the right-hand label came and went as the window moved).
+      // SimpleAdmin patch, 2026-12-20; to go upstream into Låda Glass.
+      xt = xs.filter((_, i) => (xs.length - 1 - i) % step === 0);
     } else xt = C.niceTicks(xs[0], xs[xs.length - 1], maxT).filter((v) => v >= xs[0] - 1e-9 * Math.abs(span) && v <= xs[xs.length - 1] + 1e-9 * Math.abs(span));
     for (const v of xt) nodes.push(tick("lg-chart-xtick", x(v), H - 6, "middle", fx(v)));
 

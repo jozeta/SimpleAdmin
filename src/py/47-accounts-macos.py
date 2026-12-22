@@ -108,7 +108,7 @@ def parse_dscl_names(text: str) -> Dict[str, str]:
     """Rows of `dscl . -list /Users RealName`; a value may sit on the next, indented line."""
     names: Dict[str, str] = {}
     last = None
-    for line in text.splitlines():
+    for line in text.split("\n"):  # \n only: a real name may hold U+2028 and the like
         if not line.strip():
             continue
         if line[0].isspace():

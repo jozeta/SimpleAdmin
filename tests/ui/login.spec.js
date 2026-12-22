@@ -16,7 +16,19 @@ test("no console CSP violations", async ({ page, server, cspErrors }) => {
   // Wait for a chart that has drawn data (two frames make a line), not an empty one.
   await expect(page.locator(".sa-chart:not([data-lg-empty]) path.lg-chart-line").first()).toBeAttached({ timeout: 6000 });
   await page.getByRole("link", { name: "Files" }).first().click();
-  await expect(page.getByText("Coming in a later version")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Files", level: 1 })).toBeVisible();
+  await page.getByRole("link", { name: "Processes" }).first().click();
+  await expect(page.locator(".sa-proc").first()).toBeVisible();
+  await page.getByRole("link", { name: "Terminal" }).first().click();
+  await expect(page.locator(".sa-term-status")).toHaveText(/^Connected/, { timeout: 10000 });
+  await page.getByRole("link", { name: "Services" }).first().click();
+  await expect(page.getByRole("heading", { name: "Services", level: 1 })).toBeVisible();
+  await page.getByRole("link", { name: "Logs" }).first().click();
+  await expect(page.getByRole("heading", { name: "Logs", level: 1 })).toBeVisible();
+  await page.getByRole("link", { name: "Updates" }).first().click();
+  await expect(page.getByText("No update tool found")).toBeVisible();  // the fixture's stand-in check
+  await page.getByRole("link", { name: "Power" }).first().click();
+  await expect(page.getByRole("button", { name: "Restart…" })).toBeVisible();
   await page.getByRole("link", { name: "Dashboard" }).first().click();
   await page.waitForTimeout(2500);
   expect(cspErrors).toEqual([]);
@@ -37,14 +49,14 @@ test("no horizontal scroll at 375 px", async ({ page, server }) => {
   await expect(page.locator(".sa-sidebar")).toBeHidden();
 });
 
-test("bottom bar reaches all 9 sections at 375 px", async ({ page, server }) => {
+test("bottom bar reaches all 10 sections at 375 px", async ({ page, server }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await login(page, server);
   const tabs = page.locator(".sa-tabbar a");
-  await expect(tabs).toHaveCount(9);
-  for (let i = 0; i < 9; i++) {
+  await expect(tabs).toHaveCount(10);
+  for (let i = 0; i < 10; i++) {
     const tab = tabs.nth(i);
-    await tab.scrollIntoViewIfNeeded();   // nine 44 px buttons need 396 px: the bar scrolls inside itself
+    await tab.scrollIntoViewIfNeeded();   // ten 44 px buttons need 440 px: the bar scrolls inside itself
     await expect(tab).toBeVisible();
     await expect(tab).toHaveAttribute("aria-label", /\w/);
     const box = await tab.boundingBox();
@@ -64,4 +76,20 @@ test("bottom bar reaches all 9 sections at 375 px", async ({ page, server }) => 
   await page.getByRole("link", { name: "Services" }).last().click();
   await expect(page.locator('.sa-tabbar a[aria-current="page"]')).toHaveAttribute("aria-label", "Services");
   await expect(labels.filter({ visible: true })).toHaveCount(1);
+});
+
+test.describe("on a touch screen", () => {
+  test.use({ isMobile: true, hasTouch: true, viewport: { width: 1024, height: 768 } });
+
+  test("fields are 16 px (so iPhones don't zoom in) and the menu links are 44 px high", async ({ page, server }) => {
+    await page.goto(server.base_url + "/");
+    const size = (loc) => loc.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+    expect(await size(page.getByLabel("Password"))).toBeGreaterThanOrEqual(16);
+    await login(page, server);
+    await page.locator(".sa-sidebar").getByRole("link", { name: "Logs" }).click();
+    expect(await size(page.getByRole("searchbox").first())).toBeGreaterThanOrEqual(16);
+    for (const box of await page.locator(".sa-sidebar .sa-nav-link").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height))) {
+      expect(box).toBeGreaterThanOrEqual(43.9);
+    }
+  });
 });

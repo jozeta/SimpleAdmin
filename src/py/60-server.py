@@ -6,12 +6,17 @@ import json
 import math
 import os
 import re
+import select
 import signal
 import socket
+import socketserver
 import ssl
+import stat
+import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -29,8 +34,17 @@ HEADER_DEADLINE_S = 15.0
 # Absolute limit for reading a JSON request body once the headers are in.
 BODY_DEADLINE_S = 15.0
 MAX_CONNECTIONS = 64
+# Open connections from one address (IPv6: one /64), so one device on the network can't take
+# every slot. A browser with every section and eight terminals open uses about 16.
+MAX_CONNECTIONS_PER_ADDRESS = 24
 MAX_JSON_BODY = 64 * 1024
-WS_PUSH_INTERVAL_S = 2.0
+# The editor's save: 1 MiB of text, each byte at most 6 once JSON-escaped (\u0001), plus room.
+# a full list of saved commands, every character escaped (\uXXXX), with room for the JSON around it
+MAX_COMMANDS_JSON_BODY = COMMANDS_MAX * (COMMAND_NAME_MAX + COMMAND_TEXT_MAX) * 6 + 64 * 1024
+MAX_TEXT_JSON_BODY = 6 * MAX_TEXT_BYTES + 64 * 1024
+TEXT_BODY_DEADLINE_S = 60.0
+UPLOAD_STALL_S = 30.0  # an upload that sends nothing for this long is cut off
+_FAILED = object()     # a files call that has already answered with an error
 WS_POLL_S = 0.25
 WS_SEND_TIMEOUT_S = 2.0
 JSON_TYPE = "application/json; charset=utf-8"
@@ -39,10 +53,29 @@ BAD_HOST_TEXT = ("This address isn't allowed. Open one of the addresses SimpleAd
                  "when it started.")
 
 # Paths that belong to one FEATURES switch; the rest are always on.
-FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard"}
+FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard", "/api/hardware": "dashboard",
+                 "/api/security": "security", "/ws/terminal": "terminal", "/ws/logs": "logs",
+                 "/api/terminal/commands": "terminal", "/api/power": "power"}
+WS_PATHS = ("/ws/stats", "/ws/terminal", "/ws/logs")
+# ?auto=1 on these: a page refreshing itself, not activity
+AUTO_REFRESH_PATHS = ("/api/processes", "/api/processes/ports", "/api/updates",
+                      "/api/updates/job", "/api/security")
+# READ_ONLY: the only POSTs answered, an allow-list so that a route added later is refused. They
+# sign in or out, keep the server running, stop it, end sessions (all reduce access), or refresh
+# the package tools' lists (what reading the waiting updates needs), or stop a running file
+# search (it only stops work: searching is reading).
+READ_ONLY_POSTS = ("/api/login", "/api/logout", "/api/keepalive", "/api/stop",
+                   "/api/sessions/end", "/api/updates/check", "/api/files/search/cancel")
+READ_ONLY_WS = ("/ws/stats", "/ws/logs")  # the terminal is off
+READ_ONLY_TEXT = "SimpleAdmin runs in read-only mode (READ_ONLY in its settings)."
+TERMINAL_SEND_TIMEOUT_S = 30.0  # a slow phone link may take a while to take a burst of output
+TERMINAL_GRACE_S = 2.0          # SIGHUP, then SIGKILL after this long
+TERMINAL_CUT_S = 1.0            # logout or stop: a terminal socket still open after this is cut
+TERMINAL_FRAMES_PER_TURN = 64   # frames read before the session and stop checks run again
 
+USERS_ACTIONS = ("groups", "password", "lock", "delete")
 _USERS_ACTION_RE = re.compile(
-    r"^/api/users/([a-z_][a-z0-9_-]{0,31})/(groups|password|lock|delete)$")
+    r"^/api/users/([a-z_][a-z0-9_-]{0,31})/(%s)$" % "|".join(USERS_ACTIONS))
 USERS_NOT_ELEVATED_TEXT = "Run SimpleAdmin as administrator / root to manage users."
 USERS_NEEDS_HTTPS_TEXT = "Passwords can only be sent over HTTPS."
 USERS_NOT_SUPPORTED_TEXT = "Managing users is not supported on this system."
@@ -50,10 +83,67 @@ USERS_NOT_SUPPORTED_TEXT = "Managing users is not supported on this system."
 _print_lock = threading.Lock()
 
 
+_log_file = None
+
+
+def set_log_file(path):
+    """Also write every console line to this file (LOG_FILE), or stop with None."""
+    global _log_file
+    with _print_lock:
+        _log_file = path
+
+
+def _joined(folder, name):
+    """A folder and a name as one path, for log lines."""
+    return (folder.rstrip("/") + "/" + name) if folder else name
+
+
+def _search_id(value):
+    """A page's id for its search: up to 64 letters, digits, - and _."""
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{0,64}", value):
+        raise _BadRequest(400, "bad_request", "id is up to 64 letters, digits, - and _.")
+    return value
+
+
 def say(line):
-    """One console line; safe from any thread."""
+    """One console line, and the same line with the date and time in LOG_FILE if set; safe from
+    any thread. A log file that can't be written is reported once and then left alone."""
+    global _log_file
     with _print_lock:
         print(line, flush=True)
+        activity_record.add(line)  # the Logs section's "SimpleAdmin" source
+        if _log_file is None:
+            return
+        # Written under the lock, so a slow disk holds up other log lines for that moment. Never
+        # through a link (a planted /tmp link can't send root's log into a system file), only into
+        # a regular file of our own, which is kept readable by its owner only.
+        try:
+            # O_NONBLOCK: a FIFO planted at the path fails at once instead of waiting for a
+            # reader while this lock is held (regular files ignore the flag).
+            fd = os.open(str(_log_file), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK
+                         | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            try:
+                st = os.fstat(fd)
+                # One link only: a hard link planted in a shared folder would name a system file.
+                if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+                        or st.st_nlink != 1):
+                    raise OSError(errno.EPERM, "not a regular file of this account with one name")
+                if st.st_mode & 0o077:
+                    os.fchmod(fd, 0o600)
+            except OSError:
+                os.close(fd)
+                raise
+            with os.fdopen(fd, "a", encoding="utf-8") as f:
+                f.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), line))
+        except OSError as exc:
+            print("LOG_FILE %s can't be written (%s): writing to it stopped."
+                  % (_log_file, exc.strerror or exc), flush=True)
+            _log_file = None
+
+
+def _number(value):
+    """A whole float as an int in JSON (2, not 2.0)."""
+    return int(value) if float(value).is_integer() else value
 
 
 def _printable(text, limit=200):
@@ -71,7 +161,29 @@ def feature_for(path):
     """The FEATURES key that switches this path off, or None if it is always on."""
     if path == "/api/users" or path.startswith("/api/users/"):
         return "users"
+    if path == "/api/files/text":
+        return "editor"
+    if path == "/api/files" or path.startswith("/api/files/"):
+        return "files"
+    if path == "/api/processes" or path.startswith("/api/processes/"):
+        return "processes"
+    if path == "/api/services" or path.startswith("/api/services/"):
+        return "services"
+    if path == "/api/logs" or path.startswith("/api/logs/"):
+        return "logs"
+    if path == "/api/updates" or path.startswith("/api/updates/"):
+        return "updates"
     return FEATURE_PATHS.get(path)
+
+
+def features_for(path):
+    """Every FEATURES key that must be on for this path: the editor lives inside Files."""
+    feature = feature_for(path)
+    if feature is None:
+        return ()
+    if path == "/api/processes/start":
+        return ("processes", "terminal")  # running any command is as strong as the terminal
+    return ("files", "editor") if feature == "editor" else (feature,)
 
 
 def needs_https(https, client):
@@ -287,35 +399,97 @@ def origin_ok(origin, host_header, allowed, port, scheme):
                                    == _with_port(split_host(host_header), scheme))
 
 
-class RefusalLog:
-    """At most one "Refused connection" line per address per WINDOW seconds.
+REFUSED_TEXT = "Refused connection from %s (not in ALLOWED_NETWORKS)"
+OUTSIDE_ERROR_TEXT = OUTSIDE_ERROR_PREFIX + " (from %s)"
 
-    The next line for that address says how many refusals were not printed.
+
+class RefusalLog:
+    """At most one line of each wording per address per WINDOW seconds: refused connections,
+    failed and refused logins. Those come from people who aren't logged in, so a burst of them
+    must not flood the console, LOG_FILE or SimpleAdmin's record.
+
+    The next line for that address says how many were not printed. Each wording has its own
+    table, so refused connections from outside can't crowd out failed logins. An IPv6 network
+    (/64) gets PER_NET addresses of its own; past that, one machine may be taking address after
+    address, and the network is counted as one. A full table holds new addresses back to one
+    line a minute, which says so, rather than forgetting an address it is counting.
     """
 
     WINDOW = 60.0
     MAX_IPS = 1024
+    PER_NET = 4
+    FULL_TEXT = " (too many addresses at once: lines from new ones are held back to one a minute%s)"
 
     def __init__(self, now=time.monotonic):
         self._now = now
         self._lock = threading.Lock()
-        self._seen = {}  # ip -> [time of the last printed line, refusals since]
+        self._tables = {}  # text -> {"seen": {key: [time, count]}, "nets": {net: {ip: time}},
+        #                            "full": [time of the last held-back line, held back since]}
 
-    def note(self, ip):
+    @staticmethod
+    def _net(ip):
+        """(address without a scope, its /64) for IPv6, else (ip, None)."""
+        try:
+            addr = ipaddress.ip_address(ip.split("%", 1)[0])
+        except ValueError:
+            return ip, None
+        if addr.version == 6 and addr.ipv4_mapped is None:
+            return str(addr), str(ipaddress.ip_network("%s/64" % addr, strict=False))
+        return ip, None
+
+    def note(self, ip, text=REFUSED_TEXT):
+        """The line to print for this address (text with %s for it), or None to stay quiet."""
         with self._lock:
             now = self._now()
-            entry = self._seen.get(ip)
+            table = self._tables.setdefault(text, {"seen": {}, "nets": {}, "full": [None, 0],
+                                                   "pruned": {"seen": None, "nets": None}})
+            # Clearing out old entries walks a whole table: each at most once a minute, as it
+            # runs in the accept loop for every refused connection.
+            pruned = table["pruned"]
+
+            def may_prune(name):
+                if pruned[name] is not None and now - pruned[name] < self.WINDOW:
+                    return False
+                pruned[name] = now
+                return True
+            seen, nets = table["seen"], table["nets"]
+            shown, key = ip, ip
+            addr, net = self._net(ip)
+            if net is not None and net not in nets and len(nets) >= self.MAX_IPS \
+                    and may_prune("nets"):
+                for n in [n for n, m in nets.items()
+                          if all(now - t >= self.WINDOW for t in m.values())]:
+                    del nets[n]
+            if net is not None and net not in nets and len(nets) >= self.MAX_IPS:
+                key = shown = net  # no room to tell its devices apart
+            elif net is not None:
+                members = nets.setdefault(net, {})
+                for old in [a for a, t in members.items() if now - t >= self.WINDOW]:
+                    del members[old]
+                if addr in members or len(members) < self.PER_NET:
+                    members[addr] = now
+                    key = addr
+                else:
+                    key = shown = net
+            entry = seen.get(key)
             if entry and now - entry[0] < self.WINDOW:
                 entry[1] += 1
                 return None
             more = entry[1] if entry else 0
-            if entry is None and len(self._seen) >= self.MAX_IPS:
-                for key in [k for k, e in self._seen.items() if now - e[0] >= self.WINDOW]:
-                    del self._seen[key]
-                while len(self._seen) >= self.MAX_IPS:
-                    del self._seen[min(self._seen, key=lambda k: self._seen[k][0])]
-            self._seen[ip] = [now, 0]
-        line = "Refused connection from %s (not in ALLOWED_NETWORKS)" % ip
+            if entry is None and len(seen) >= self.MAX_IPS and may_prune("seen"):
+                for stale in [k for k, e in seen.items() if now - e[0] >= self.WINDOW]:
+                    del seen[stale]
+                for n in [n for n, m in nets.items() if not m]:
+                    del nets[n]
+            if entry is None and len(seen) >= self.MAX_IPS:
+                full = table["full"]
+                if full[0] is not None and now - full[0] < self.WINDOW:
+                    full[1] += 1
+                    return None
+                held, table["full"] = full[1], [now, 0]
+                return text % shown + self.FULL_TEXT % ("; %d not shown" % held if held else "")
+            seen[key] = [now, 0]
+        line = text % shown
         return line + (" (%d more)" % more if more else "")
 
 
@@ -447,8 +621,13 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True  # the client went away; nothing to report
         except Exception as exc:
             self.close_connection = True
-            say("Warning: internal error on %s %s: %s: %s" % (
-                method, _printable(self._path()), type(exc).__name__, _printable(exc)))
+            if self._session() is None:
+                # Someone not logged in could cause it again and again: once a minute per
+                # address, kept apart in the record (ActivityRecord.OUTSIDE).
+                self._say_once(OUTSIDE_ERROR_TEXT)
+            else:
+                say("Warning: internal error on %s %s: %s: %s" % (
+                    method, _printable(self._path()), type(exc).__name__, _printable(exc)))
             if not self._responded:
                 try:
                     self._error(500, "internal", "Something went wrong on the server.")
@@ -512,6 +691,14 @@ class Handler(BaseHTTPRequestHandler):
                     return value
         return None
 
+    def _activity(self):
+        """User activity: keeps the server running (IDLE_TIMEOUT_MINUTES) and this browser's
+        session (SESSION_TIMEOUT_MINUTES)."""
+        self.server.idle.touch()
+        token = self._token()
+        if token:
+            self.server.sessions.touch(token)
+
     def _session(self):
         """The valid session token, or None. Looking it up is not activity: _route counts a
         request only once it has passed every check (docs/api.md, "Activity rule")."""
@@ -520,7 +707,7 @@ class Handler(BaseHTTPRequestHandler):
             return token
         return None
 
-    def _read_json(self):
+    def _read_json(self, limit=MAX_JSON_BODY, deadline=BODY_DEADLINE_S):
         if self.headers.get("Transfer-Encoding"):
             raise _BadRequest(400, "bad_request", "Chunked request bodies are not supported.")
         try:
@@ -529,10 +716,10 @@ class Handler(BaseHTTPRequestHandler):
             raise _BadRequest(400, "bad_request", "Invalid Content-Length.") from None
         if length < 0:
             raise _BadRequest(400, "bad_request", "Invalid Content-Length.")
-        if length > MAX_JSON_BODY:
+        if length > limit:
             raise _BadRequest(413, "too_large", "The request body is too large.")
         key = self.server.conn_key()
-        self.server.watchdog.arm(key, self.connection, BODY_DEADLINE_S)
+        self.server.watchdog.arm(key, self.connection, deadline)
         try:
             raw = self.rfile.read(length) if length else b""
         finally:
@@ -544,7 +731,7 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         try:
             return json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):  # RecursionError: [[[[...
             raise _BadRequest(400, "bad_request", "The request body is not valid JSON.") from None
 
     def _cookie(self, token, max_age=None):
@@ -555,39 +742,32 @@ class Handler(BaseHTTPRequestHandler):
             parts.append("Secure")
         return ("Set-Cookie", "; ".join(parts))
 
-    def _stats(self):
+    def _stats(self, token=None):
         body = self.server.sample_stats()
         left = self.server.idle.remaining()
         body["idle_remaining_s"] = None if left is None else round(left, 1)
+        mine = self.server.sessions.remaining(token or self._token())
+        body["session_remaining_s"] = None if mine is None else round(mine, 1)
         return body
 
     # ---- routes
 
     def _route(self, method):
         path = self._path()
-        if method == "GET" and not path.startswith("/api/") and path != "/ws/stats":
+        if method == "GET" and not path.startswith("/api/") and path not in WS_PATHS:
             asset = ASSETS.get(path)
             if asset is None:
                 self._respond(404, b"404 Not Found\n", "text/plain; charset=utf-8")
             else:
                 self._respond(200, asset[1], asset[0])
             return
-        routes = {
-            ("GET", "/api/session"): self._api_session,
-            ("POST", "/api/login"): self._api_login,
-            ("POST", "/api/logout"): self._api_logout,
-            ("GET", "/api/system"): self._api_system,
-            ("GET", "/api/stats"): self._api_stats,
-            ("POST", "/api/keepalive"): self._api_keepalive,
-            ("POST", "/api/stop"): self._api_stop,
-            ("GET", "/ws/stats"): self._ws_stats,
-        }
-        action = users_action(path)
-        if path == "/api/users":
-            routes[("GET", path)] = self._api_users
-            routes[("POST", path)] = self._api_users_create
-        elif action is not None:
-            routes[("POST", path)] = self._api_users_action
+        if path.startswith("/api/") and self.server.stopping.is_set():
+            # A kept-alive connection can still bring a request after the sessions are cleared:
+            # "stopping", not "not logged in", so the page says it stopped.
+            self.close_connection = True
+            self._error(503, "stopping", "SimpleAdmin is stopping.")
+            return
+        routes = self._routes(path)
         handler = routes.get((method, path))
         if handler is None:
             if any(p == path for _, p in routes):
@@ -597,7 +777,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._respond(404, b"404 Not Found\n", "text/plain; charset=utf-8")
             return
-        if path in ("/api/session", "/api/login", "/ws/stats"):
+        if path in ("/api/session", "/api/login") or path in WS_PATHS:
             handler()
             return
         token = self._session()
@@ -607,12 +787,80 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and not self._post_checks_ok():
             self._error(403, "bad_origin", "The request did not come from this page.")
             return
+        if method == "POST" and self.server.settings.read_only and path not in READ_ONLY_POSTS:
+            self._error(403, "read_only_mode", READ_ONLY_TEXT)
+            return
         if not self._feature_on(path):
             return
         if feature_for(path) == "users" and not self._users_gate(method, path):
             return
-        self.server.idle.touch()  # only requests that pass every check count as activity
+        # Only requests that pass every check count as activity, and not a page's own refresh
+        # (auto=1 on these): an open page must not keep an idle server running.
+        if not (path in AUTO_REFRESH_PATHS and self._query().get("auto") == "1"):
+            self._activity()
         handler(token)
+
+    def _routes(self, path):
+        """The route table, (method, path) -> handler, with the users routes for this path."""
+        routes = {
+            ("GET", "/api/session"): self._api_session,
+            ("POST", "/api/login"): self._api_login,
+            ("POST", "/api/logout"): self._api_logout,
+            ("GET", "/api/system"): self._api_system,
+            ("GET", "/api/stats"): self._api_stats,
+            ("GET", "/api/hardware"): self._api_hardware,
+            ("GET", "/api/security"): self._api_security,
+            ("GET", "/api/files"): self._api_files_list,
+            ("GET", "/api/files/download"): self._api_files_download,
+            ("GET", "/api/files/text"): self._api_files_text,
+            ("POST", "/api/files/text"): self._api_files_save,
+            ("POST", "/api/files/upload"): self._api_files_upload,
+            ("POST", "/api/files/mkdir"): self._api_files_mkdir,
+            ("POST", "/api/files/rename"): self._api_files_rename,
+            ("POST", "/api/files/delete"): self._api_files_delete,
+            ("POST", "/api/files/new"): self._api_files_new,
+            ("POST", "/api/files/move"): self._api_files_move,
+            ("POST", "/api/files/copy"): self._api_files_copy,
+            ("GET", "/api/files/info"): self._api_files_info,
+            ("GET", "/api/files/search"): self._api_files_search,
+            ("POST", "/api/files/search/cancel"): self._api_files_search_cancel,
+            ("POST", "/api/files/chmod"): self._api_files_chmod,
+            ("POST", "/api/files/chown"): self._api_files_chown,
+            ("GET", "/api/processes"): self._api_processes,
+            ("POST", "/api/processes/end"): self._api_processes_end,
+            ("POST", "/api/processes/start"): self._api_processes_start,
+            ("GET", "/api/processes/ports"): self._api_processes_ports,
+            ("GET", "/api/processes/info"): self._api_processes_info,
+            ("GET", "/api/services"): self._api_services,
+            ("GET", "/api/services/info"): self._api_services_info,
+            ("GET", "/api/services/scheduled"): self._api_services_scheduled,
+            ("POST", "/api/services/action"): self._api_services_action,
+            ("GET", "/api/updates"): self._api_updates,
+            ("POST", "/api/updates/check"): self._api_updates_check,
+            ("POST", "/api/updates/install"): self._api_updates_install,
+            ("GET", "/api/updates/job"): self._api_updates_job,
+            ("GET", "/api/power"): self._api_power,
+            ("POST", "/api/power"): self._api_power_request,
+            ("GET", "/api/logs"): self._api_logs,
+            ("GET", "/api/logs/summary"): self._api_logs_summary,
+            ("GET", "/api/logs/files"): self._api_logs_files,
+            ("POST", "/api/keepalive"): self._api_keepalive,
+            ("POST", "/api/stop"): self._api_stop,
+            ("GET", "/api/sessions"): self._api_sessions,
+            ("POST", "/api/sessions/end"): self._api_sessions_end,
+            ("GET", "/api/terminal/commands"): self._api_terminal_commands,
+            ("POST", "/api/terminal/commands"): self._api_terminal_commands_save,
+            ("GET", "/ws/stats"): self._ws_stats,
+            ("GET", "/ws/terminal"): self._ws_terminal,
+            ("GET", "/ws/logs"): self._ws_logs,
+        }
+        action = users_action(path)
+        if path == "/api/users":
+            routes[("GET", path)] = self._api_users
+            routes[("POST", path)] = self._api_users_create
+        elif action is not None:
+            routes[("POST", path)] = self._api_users_action
+        return routes
 
     def _users_gate(self, method, path):
         """The checks every users route passes before its body is read; False once answered."""
@@ -634,8 +882,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _feature_on(self, path):
         """False, after answering 403 feature_off, if FEATURES turns this path's feature off."""
-        feature = feature_for(path)
-        if feature is None or self.server.settings.features.get(feature, True):
+        features = self.server.settings.features
+        if all(features.get(f, True) for f in features_for(path)):
             return True
         self._error(403, "feature_off", FEATURE_OFF_TEXT)
         return False
@@ -653,23 +901,35 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(password, str):
             raise _BadRequest(400, "bad_request", "Send the password as {\"password\": ...}.")
         ip = self.client_address[0]
-        wait = self.server.limiter.attempt(ip)
+        wait, ticket = self.server.limiter.attempt_ticket(ip)
         if wait > 0:
             retry = max(1, int(math.ceil(wait)))
+            self._say_once("Login refused: too many attempts (from %s)")
             self._json(429, {"error": "too_many_attempts", "retry_after": retry,
                              "message": "Too many attempts. Try again in %d seconds." % retry},
                        headers=[("Retry-After", str(retry))])
             return
         if not passwords_match(password, self.server.settings.password):
+            self._say_once("Login failed: wrong password (from %s)")
             self._error(401, "wrong_password", "Wrong password.")
             return
-        self.server.limiter.succeeded(ip)
+        self.server.limiter.succeeded(ip, ticket)
         self.server.idle.touch()
-        token = self.server.sessions.create()
+        token = self.server.sessions.create(self._client_ip(),
+                                            browser_label(self.headers.get("User-Agent")))
+        say("Logged in (from %s)" % _printable(self._client_ip()))
         self._json(200, {"ok": True}, headers=[self._cookie(token)])
+
+    def _say_once(self, text):
+        """A line about someone not logged in, at most once a minute per address (RefusalLog)."""
+        line = self.server.refusals.note(_printable(self._client_ip()), text)
+        if line:
+            say(line)
 
     def _api_logout(self, token):
         self.server.sessions.drop(token)
+        self.server.cut_terminals(token)
+        say("Logged out (from %s)" % _printable(self._client_ip()))
         self._respond(204, headers=[self._cookie("", max_age=0)])
 
     def _api_system(self, token):
@@ -679,10 +939,433 @@ class Handler(BaseHTTPRequestHandler):
         timeout = self.server.settings.idle_timeout_s
         body["version"] = __version__
         body["idle_timeout_s"] = int(timeout) if float(timeout).is_integer() else timeout
+        settings = self.server.settings
+        body["session_timeout_s"] = _number(settings.session_timeout_s)
+        body["refresh"] = {"dashboard_s": _number(settings.dashboard_refresh_s),
+                           "processes_s": _number(settings.processes_refresh_s)}
+        body["read_only"] = settings.read_only
         self._json(200, body)
 
     def _api_stats(self, token):
         self._json(200, self._stats())
+
+    def _api_hardware(self, token):
+        refresh = self._query().get("refresh") == "1"
+        self._json(200, self.server.hardware.get(refresh=refresh))
+
+    def _api_security(self, token):
+        body = dict(self.server.security.get())
+        if self.server.settings.features.get("updates", True):
+            # fresh on every look: the checks are cached, the updates check runs on its own
+            updates = self.server.updates.state()
+            body["checks"] = list(body["checks"]) + [self.server.updates.summary_check()]
+            body["updates"] = {"checking": updates["checking"],
+                               "checked_at": updates["checked_at"]}
+        self._json(200, body)
+
+    def _api_updates(self, token):
+        self._json(200, self.server.updates.state())
+
+    def _api_updates_check(self, token):
+        self._json(202, self.server.updates.check())
+
+    def _api_updates_install(self, token):
+        body = self._read_json()
+        if not isinstance(body, dict) or not isinstance(body.get("source"), str):
+            raise _BadRequest(400, "bad_request",
+                              "Send {\"source\": ..., \"ids\": [...]} (ids empty for all).")
+        try:
+            job = self.server.updates.install(body["source"], body.get("ids", []),
+                                              who=_printable(self._client_ip()))
+        except UpdatesError as exc:
+            self._error(exc.status, exc.code, str(exc))
+            return
+        self._json(202, {"job": job})
+
+    def _api_updates_job(self, token):
+        raw = self._query().get("since", "0")
+        if not re.fullmatch(r"[0-9]{1,12}", raw):
+            raise _BadRequest(400, "bad_request", "since is the number of the last line seen.")
+        self._json(200, self.server.updates.job_since(int(raw)))
+
+    # ---- files (52-files.py does the work; these turn requests into calls)
+
+    def _query(self):
+        """The query string as {name: value}; a repeated name is refused."""
+        raw = getattr(self, "path", "").partition("?")[2]
+        try:
+            pairs = urllib.parse.parse_qsl(raw, keep_blank_values=True, strict_parsing=bool(raw),
+                                           errors="strict")
+        except (ValueError, UnicodeDecodeError):
+            raise _BadRequest(400, "bad_request", "The query string is malformed.") from None
+        out = {}
+        for name, value in pairs:
+            if name in out:
+                raise _BadRequest(400, "bad_request", "%s is given twice." % _printable(name))
+            out[name] = value
+        return out
+
+    def _files_call(self, fn, *args):
+        try:
+            return fn(*args)
+        except FilesError as exc:
+            self._error(exc.status, exc.code, str(exc))
+            return _FAILED
+        except OSError as exc:
+            if self._responded:
+                raise
+            err = files_os_error(exc)
+            self._error(err.status, err.code, str(err))
+            return _FAILED
+
+    def _body_fields(self, *names, **read):
+        body = self._read_json(**read)
+        if not isinstance(body, dict) or not all(isinstance(body.get(n), str) for n in names):
+            raise _BadRequest(400, "bad_request", "Send %s as text." % ", ".join(names))
+        return body
+
+    def _api_files_list(self, token):
+        result = self._files_call(self.server.files.listing, self._query().get("path", ""))
+        if result is not _FAILED:
+            self._json(200, result)
+
+    def _api_files_download(self, token):
+        opened = self._files_call(self.server.files.open_download,
+                                  self._query().get("path", ""))
+        if opened is _FAILED:
+            return
+        f, size, name = opened
+        with f:
+            self.send_response(200)
+            for header, value in SECURITY_HEADERS:
+                self.send_header(header, value)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", attachment_header(name))
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            self._responded = True
+            left = size
+            key = self.server.conn_key()
+            watchdog = self.server.watchdog
+            while left > 0:
+                chunk = f.read(min(left, CHUNK))
+                if not chunk:  # the file shrank while sending: the length can't be kept
+                    self.close_connection = True
+                    break
+                # A reader that takes UPLOAD_STALL_S over one chunk is cut off; progress counts
+                # as activity (see the upload).
+                self._activity()
+                watchdog.disarm(key)
+                watchdog.arm(key, self.connection, UPLOAD_STALL_S)
+                try:
+                    self.wfile.write(chunk)
+                finally:
+                    watchdog.disarm(key)
+                left -= len(chunk)
+
+    def _api_files_text(self, token):
+        result = self._files_call(self.server.files.read_text, self._query().get("path", ""))
+        if result is not _FAILED:
+            self._json(200, result)
+
+    def _api_files_save(self, token):
+        body = self._body_fields("path", "text", limit=MAX_TEXT_JSON_BODY,
+                                 deadline=TEXT_BODY_DEADLINE_S)
+        result = self._files_call(self.server.files.write_text, body["path"], body["text"],
+                                  body.get("expect"))
+        if result is not _FAILED:
+            self._file_said("Saved %s", body["path"])
+            self._json(200, result)
+
+    def _api_files_mkdir(self, token):
+        body = self._body_fields("path", "name")
+        if self._files_call(self.server.files.mkdir, body["path"], body["name"]) is not _FAILED:
+            self._file_said("Created folder %s", _joined(body["path"], body["name"]))
+            self._respond(201)
+
+    def _api_files_rename(self, token):
+        body = self._body_fields("path", "name")
+        if self._files_call(self.server.files.rename, body["path"], body["name"]) is not _FAILED:
+            self._file_said("Renamed %s to %s", body["path"], body["name"])
+            self._respond(204)
+
+    def _api_files_delete(self, token):
+        body = self._body_fields("path")
+        if self._files_call(self.server.files.delete, body["path"]) is not _FAILED:
+            self._file_said("Deleted %s", body["path"])
+            self._respond(204)
+
+    def _api_files_new(self, token):
+        body = self._body_fields("path", "name")
+        if self._files_call(self.server.files.new_file, body["path"], body["name"]) \
+                is not _FAILED:
+            self._file_said("Created file %s", _joined(body["path"], body["name"]))
+            self._respond(201)
+
+    def _file_said(self, text, *paths):
+        """One line in the console and SimpleAdmin's record for a change in Files."""
+        say((text % tuple(_printable(p, 200) for p in paths))
+            + " (from %s)" % _printable(self._client_ip()))
+
+    def _api_logs(self, token):
+        self._logs_call(lambda q: (activity_record if q["source"] == "simpleadmin"
+                                   else self.server.logs).search(q))
+
+    def _api_logs_summary(self, token):
+        # A page's newer count stops its older one: it only wants the newest. The owner is the
+        # login and the page's own id, so two tabs don't stop each other's counts.
+        view = self._query().get("view", "")
+        owner = (token, view if re.fullmatch(r"[A-Za-z0-9]{1,32}", view) else "")
+        self._logs_call(lambda q: activity_record.summary(q) if q["source"] == "simpleadmin"
+                        else self.server.logs.summary(q, owner=owner))
+
+    def _api_logs_files(self, token):
+        self._json(200, self.server.logs.files())
+
+    def _logs_call(self, run):
+        try:
+            q = parse_log_query(self._query())
+            result = run(q)
+        except LogsError as exc:
+            self._error(exc.status, exc.code, exc.message)
+            return
+        except OSError as exc:
+            self._error(502, "failed", "The log couldn't be read: %s." % (
+                _printable(exc.strerror or exc, 200)))
+            return
+        self._json(200, result)
+
+    def _process_call(self, fn, *args):
+        try:
+            return fn(*args)
+        except ProcessError as exc:
+            self._error(exc.status, exc.code, str(exc))
+        except subprocess.TimeoutExpired:
+            self._error(503, "busy", "The system took too long to answer. Try again.")
+        return _FAILED
+
+    def _api_processes(self, token):
+        result = self._process_call(self.server.processes.listing)
+        if result is not _FAILED:
+            files_on = self.server.settings.features.get("files", True)
+            for row in result["processes"]:
+                row["files_path"] = self.server.files_path(row["path"]) if files_on else None
+            self._json(200, result)
+
+    def _api_processes_ports(self, token):
+        result = self._process_call(self.server.processes.ports)
+        if result is not _FAILED:
+            self._json(200, result)
+
+    def _api_processes_info(self, token):
+        q = self._query()
+        result = self._process_call(self.server.processes.info, q.get("pid"), q.get("start"))
+        if result is not _FAILED:
+            here = result.pop("cwd_here")
+            files_on = self.server.settings.features.get("files", True)
+            result["cwd_files_path"] = self.server.files_path(here) if files_on else None
+            self._json(200, result)
+
+    def _api_processes_end(self, token):
+        body = self._read_json()
+        if not isinstance(body, dict):
+            raise _BadRequest(400, "bad_request", "Send pid, start and force.")
+        if self._process_call(self.server.processes.end, body.get("pid"), body.get("start"),
+                              body.get("force")) is not _FAILED:
+            say("Process %d %s (from %s)" % (body["pid"], "force-ended" if body["force"]
+                                              else "asked to end", _printable(self._client_ip())))
+            self._respond(204)
+
+    def _service_call(self, fn, *args):
+        try:
+            return fn(*args)
+        except ServiceError as exc:
+            self._error(exc.status, exc.code, exc.message)
+        return _FAILED
+
+    def _api_power(self, token):
+        self._json(200, self.server.power.status())
+
+    def _api_power_request(self, token):
+        body = self._read_json()
+        action = body.get("action") if isinstance(body, dict) else None
+        try:
+            result = self.server.power.request(action)
+        except PowerError as exc:
+            self._error(exc.status, exc.code, exc.message)
+            return
+        say("%s requested (from %s)" % ("Restart" if action == "restart" else "Shutdown",
+                                        _printable(self._client_ip())))
+        self._json(202, result)
+
+    def _api_services(self, token):
+        result = self._service_call(self.server.services.listing)
+        if result is not _FAILED:
+            self._json(200, result)
+
+    def _api_services_info(self, token):
+        result = self._service_call(self.server.services.info, self._query().get("id", ""))
+        if result is not _FAILED:
+            self._json(200, result)
+
+    def _api_services_scheduled(self, token):
+        body = self.server.scheduled.listing()
+        for task in body["tasks"]:
+            task["files_path"] = self.server.files_path(task["file"])
+        self._json(200, body)
+
+    def _api_services_action(self, token):
+        body = self._read_json()
+        if not isinstance(body, dict):
+            raise _BadRequest(400, "bad_request", "Send id and action.")
+        service_id, action = body.get("id"), body.get("action")
+        try:
+            result = self.server.services.action(service_id, action)
+        except ServiceError as exc:
+            if exc.code == "failed":  # it ran: who asked is logged either way
+                say("Service %s couldn't be %s: %s (from %s)" % (
+                    _printable(service_id, 120), {"start": "started", "stop": "stopped",
+                                                  "restart": "restarted"}[action],
+                    _printable(exc.message, 200), _printable(self._client_ip())))
+            self._error(exc.status, exc.code, exc.message)
+            result = _FAILED
+        if result is not _FAILED:
+            done = {"start": "started", "stop": "stopped", "restart": "restarted"}[action]
+            say("Service %s %s (from %s)" % (_printable(service_id, 120), done,
+                                              _printable(self._client_ip())))
+            self._json(200, {"service": result})
+
+    def _api_processes_start(self, token):
+        body = self._read_json()
+        if not isinstance(body, dict) or not isinstance(body.get("command"), str):
+            raise _BadRequest(400, "bad_request", "Send command as text.")
+        pid = self._process_call(self.server.processes.start, body["command"])
+        if pid is not _FAILED:
+            program = _printable(body["command"].split(None, 1)[0], 80)
+            say("Started %s as process %d (from %s)" % (program, pid,
+                                                        _printable(self._client_ip())))
+            self._json(201, {"pid": pid})
+
+    def _move_or_copy_fields(self):
+        body = self._body_fields("from", "to")
+        if body.get("name") is not None and not isinstance(body.get("name"), str):
+            raise _BadRequest(400, "bad_request", "Send name as text, or leave it out.")
+        return body["from"], body["to"], body.get("name") or None
+
+    def _api_files_move(self, token):
+        src, to, name = self._move_or_copy_fields()
+        if self._files_call(self.server.files.move, src, to, name) is not _FAILED:
+            self._file_said("Moved %s to %s", src, _joined(to, name) if name else to)
+            self._respond(204)
+
+    def _api_files_copy(self, token):
+        src, to, name = self._move_or_copy_fields()
+        # each file copied counts as activity, so a long copy isn't cut off by the idle timeout
+        result = self._files_call(self.server.files.copy, src, to, name, self._activity)
+        if result is not _FAILED:
+            left_out = result.get("hard_links", 0)
+            self._file_said("Copied %s to %s" + (" (%d hard-linked file%s left out)" % (
+                left_out, "" if left_out == 1 else "s") if left_out else ""),
+                src, _joined(to, name) if name else to)
+            self._json(201, {"hard_links": left_out})
+
+    def _api_files_info(self, token):
+        result = self._files_call(self.server.files.info, self._query().get("path", ""))
+        if result is not _FAILED:
+            self._json(200, result)
+
+    def _api_files_search(self, token):
+        query = self._query()
+        content = query.get("content", "0")
+        if content not in ("0", "1"):
+            raise _BadRequest(400, "bad_request", "content is 0 or 1.")
+        search_id = _search_id(query.get("id", ""))
+        # One search per session (a new one stops the last), and a few sessions at most.
+        cancel = self.server.searches.start(token, search_id)
+        if cancel is None:
+            self._error(429, "busy", "Too many searches are running. Try again in a moment.")
+            return
+        try:
+            result = self._files_call(self.server.files.search, query.get("path", ""),
+                                      query.get("q", ""), content == "1", cancel)
+        finally:
+            self.server.searches.done(token, cancel)
+        if result is not _FAILED:
+            self._json(200, result)
+
+    def _api_files_search_cancel(self, token):
+        """The page stopped waiting for its search (Cancel, another folder, leaving Files): stop
+        it on the server too. Only the search with this id, so a late cancel spares a newer one."""
+        body = self._body_fields("id")
+        self.server.searches.cancel(token, _search_id(body["id"]))
+        self._respond(204)
+
+    def _change_fields(self, *names):
+        body = self._body_fields("path", *names)
+        recursive = body.get("recursive", False)
+        if not isinstance(recursive, bool):
+            raise _BadRequest(400, "bad_request", "Send recursive as true or false.")
+        return body, recursive
+
+    def _api_files_chmod(self, token):
+        body, recursive = self._change_fields("mode")
+        result = self._files_call(self.server.files.chmod, body["path"], body["mode"], recursive)
+        if result is not _FAILED:
+            self._file_said("Changed permissions of %s to %s" + (" (with everything in it)"
+                                                                 if recursive else ""),
+                            body["path"], body["mode"])
+            self._json(200, result)
+
+    def _api_files_chown(self, token):
+        if not self.server.is_elevated():
+            self._error(403, "not_elevated", CHOWN_NOT_ELEVATED_TEXT)
+            return
+        body, recursive = self._change_fields("owner", "group")
+        result = self._files_call(self.server.files.chown, body["path"], body["owner"],
+                                  body["group"], recursive)
+        if result is not _FAILED:
+            self._file_said("Changed owner of %s to %s:%s" + (" (with everything in it)"
+                                                              if recursive else ""),
+                            body["path"], body["owner"], body["group"])
+            self._json(200, result)
+
+    def _api_files_upload(self, token):
+        query = self._query()
+        if self.headers.get("Transfer-Encoding"):
+            raise _BadRequest(400, "bad_request", "Chunked uploads are not supported.")
+        try:
+            length = int(self.headers.get("Content-Length") or "")
+        except ValueError:
+            raise _BadRequest(411, "length_required", "Send a Content-Length.") from None
+        if length < 0:
+            raise _BadRequest(400, "bad_request", "Invalid Content-Length.")
+        key = self.server.conn_key()
+        watchdog = self.server.watchdog
+
+        def read(n):
+            # A stall of UPLOAD_STALL_S cuts the connection; steady progress never does, and
+            # counts as activity, so a long upload isn't stopped by the idle timeout.
+            self._activity()
+            watchdog.disarm(key)
+            watchdog.arm(key, self.connection, UPLOAD_STALL_S)
+            try:
+                return self.rfile.read(n)
+            finally:
+                watchdog.disarm(key)
+        try:
+            done = self._files_call(self.server.files.upload, query.get("path", ""),
+                                    query.get("name", ""), length, read,
+                                    query.get("overwrite") == "1")
+        except (OSError, ValueError):
+            self.close_connection = True
+            raise
+        if done is _FAILED:
+            self.close_connection = True  # the body may be partly unread
+            return
+        self._body_read = True
+        self._file_said("Uploaded %s", _joined(query.get("path", ""), query.get("name", "")))
+        self._respond(201)
 
     def _api_users(self, token):
         accounts = self.server.get_accounts()
@@ -718,26 +1401,72 @@ class Handler(BaseHTTPRequestHandler):
         name, action = users_action(self._path())
         self._users_change(name, action)
 
+    def _api_sessions(self, token):
+        self._json(200, {"sessions": self.server.sessions.listing(current=token)})
+
+    def _api_sessions_end(self, token):
+        """End one session by id, every other one, or all. Each one's terminals are cut; its log
+        follows and stats stream notice within a quarter of a second."""
+        body = self._read_json()
+        keys = set(body) if isinstance(body, dict) else set()
+        ok = (keys == {"id"} and isinstance(body["id"], str) and body["id"]) or \
+             (keys == {"others"} and body["others"] is True) or \
+             (keys == {"all"} and body["all"] is True)
+        if not ok:
+            raise _BadRequest(400, "bad_request",
+                              'Send {"id": ...}, {"others": true} or {"all": true}.')
+        sessions = self.server.sessions
+        if "id" in keys:
+            row = next((r for r in sessions.listing(current=token) if r["id"] == body["id"]), None)
+            found = sessions.end(body["id"])
+            if found is None:
+                self._error(404, "not_found", "That session has already ended.")
+                return
+            ended = [found]
+            what = "its own session" if found == token else "the session of %s from %s" % (
+                row["browser"], _printable(row["ip"])) if row else "a session"
+        elif "others" in keys:
+            ended = sessions.end_others(token)
+            what = "%d other session%s" % (len(ended), "" if len(ended) == 1 else "s")
+        else:
+            ended = sessions.end_all()
+            what = "every session"
+        for gone in ended:
+            self.server.cut_terminals(gone)
+        say("Signed out %s (by %s)" % (what, _printable(self._client_ip())))
+        if token in ended:
+            self._respond(204, headers=[self._cookie("", max_age=0)])
+        else:
+            self._json(200, {"ended": len(ended)})
+
     def _api_keepalive(self, token):
         self._respond(204)
 
     def _api_stop(self, token):
+        busy = self.server.updates.busy_reason()
+        if busy:
+            self._error(409, "busy", busy + " SimpleAdmin can stop when they're done.")
+            return
         self.close_connection = True
         self._respond(202)
         self.server.request_stop()
 
     # ---- WebSocket
 
-    def _ws_stats(self):
+    def _ws_checks(self):
+        """The session token if this upgrade request passes the checks, else None (answered)."""
         token = self._session()
         if token is None:
             self._error(401, "not_logged_in", "Log in first.")
-            return
+            return None
         if not self._origin_ok():
             self._error(403, "bad_origin", "The request did not come from this page.")
-            return
+            return None
+        if self.server.settings.read_only and self._path() not in READ_ONLY_WS:
+            self._error(403, "read_only_mode", READ_ONLY_TEXT)
+            return None
         if not self._feature_on(self._path()):
-            return
+            return None
         key = self.headers.get("Sec-WebSocket-Key", "")
         upgrade = self.headers.get("Upgrade", "").lower() == "websocket"
         connection = "upgrade" in self.headers.get("Connection", "").lower()
@@ -748,21 +1477,35 @@ class Handler(BaseHTTPRequestHandler):
         version_ok = self.headers.get("Sec-WebSocket-Version") == "13"
         if not (upgrade and connection and key_ok and version_ok):
             self._error(400, "bad_request", "Expected a WebSocket upgrade.")
-            return
+            return None
+        return token
+
+    def _ws_accept(self):
         self.close_connection = True
+        key = self.headers.get("Sec-WebSocket-Key", "")
         self._respond(101, headers=[("Upgrade", "websocket"), ("Connection", "Upgrade"),
                                     ("Sec-WebSocket-Accept", ws_accept_key(key))])
+
+    def _ws_run(self, loop, *args):
+        """Run a WebSocket loop, counted so that stopping waits for it to close."""
         with self.server.ws_tracker:
             self.server.ws_count += 1
         try:
-            self._ws_loop(self.connection, token)
+            loop(*args)
         finally:
             with self.server.ws_tracker:
                 self.server.ws_count -= 1
                 self.server.ws_tracker.notify_all()
 
-    def _ws_send(self, sock, payload, opcode):
-        sock.settimeout(WS_SEND_TIMEOUT_S)
+    def _ws_stats(self):
+        token = self._ws_checks()
+        if token is None:
+            return
+        self._ws_accept()
+        self._ws_run(self._ws_loop, self.connection, token)
+
+    def _ws_send(self, sock, payload, opcode, timeout=WS_SEND_TIMEOUT_S):
+        sock.settimeout(timeout)
         sock.sendall(encode_frame(payload, opcode))
 
     def _ws_close(self, sock, code):
@@ -783,8 +1526,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             now = time.monotonic()
             if now >= next_push:
-                self._ws_send(sock, json.dumps(self._stats()).encode("utf-8"), WS_TEXT)
-                next_push = now + WS_PUSH_INTERVAL_S
+                self._ws_send(sock, json.dumps(self._stats(token)).encode("utf-8"), WS_TEXT)
+                next_push = now + self.server.settings.dashboard_refresh_s
             sock.settimeout(max(0.01, min(WS_POLL_S, next_push - time.monotonic())))
             try:
                 opcode, payload = read_frame(reader)
@@ -803,6 +1546,249 @@ class Handler(BaseHTTPRequestHandler):
             if opcode == WS_PING:
                 self._ws_send(sock, payload, WS_PONG)
             # Pongs and data frames from the client are ignored in this version.
+
+    def _ws_logs(self):
+        """New log entries as they come: {type: start} first, then {type: entries} batches
+        every LOG_FOLLOW_EVERY_S while there are any. A background stream: not activity."""
+        token = self._ws_checks()
+        if token is None:
+            return
+        # The search's own problems are sent in the stream ({type: error}, then close code
+        # 4000 + the HTTP status): a page can't read the status of a refused upgrade.
+        self._ws_accept()
+        sock = self.connection
+        try:
+            q = parse_log_query(self._query())
+            follow = self.server.logs.follow(q, record=activity_record)
+        except (LogsError, _BadRequest, OSError) as exc:
+            if isinstance(exc, (LogsError, _BadRequest)):
+                status, code, message = exc.status, exc.code, getattr(exc, "message", str(exc))
+            else:
+                status, code, message = 502, "failed", "The log couldn't be read: %s." % (
+                    _printable(exc.strerror or exc, 200))
+            try:
+                self._ws_send(sock, json.dumps({"type": "error", "error": code,
+                                                "message": message}).encode("utf-8"), WS_TEXT)
+            except OSError:
+                return
+            self._ws_close(sock, 4000 + status)
+            return
+        # The tool is ended inside the counted part, so that stopping waits for it.
+        self._ws_run(self._logs_session, sock, token, follow)
+
+    def _logs_session(self, sock, token, follow):
+        try:
+            self._logs_loop(sock, token, follow)
+        finally:
+            follow.close()
+
+    def _logs_loop(self, sock, token, follow):
+        reader = SocketReader(sock)
+        try:
+            self._ws_send(sock, json.dumps(dict(follow.info, type="start")).encode("utf-8"),
+                          WS_TEXT)
+            next_push = time.monotonic() + LOG_FOLLOW_EVERY_S
+            while True:
+                if self.server.stopping.is_set():
+                    self._ws_close(sock, 1001)
+                    return
+                if not self.server.sessions.valid(token):
+                    self._ws_close(sock, 1008)
+                    return
+                now = time.monotonic()
+                if now >= next_push:
+                    next_push = now + LOG_FOLLOW_EVERY_S
+                    batch = follow.take()  # a regular expression can take up to 2 s here
+                    if not self.server.sessions.valid(token):
+                        self._ws_close(sock, 1008)
+                        return
+                    if batch["entries"] or batch["dropped"]:
+                        self._ws_send(sock, json.dumps(dict(batch, type="entries"))
+                                      .encode("utf-8"), WS_TEXT)
+                    if follow.failed:
+                        # what came before the log stopped is sent first
+                        for rest in follow.drain():
+                            if self.server.stopping.is_set():
+                                self._ws_close(sock, 1001)
+                                return
+                            if not self.server.sessions.valid(token):
+                                self._ws_close(sock, 1008)
+                                return
+                            self._ws_send(sock, json.dumps(dict(rest, type="entries"))
+                                          .encode("utf-8"), WS_TEXT)
+                        self._ws_send(sock, json.dumps({"type": "error", "error": "failed",
+                                                        "message": follow.failed})
+                                      .encode("utf-8"), WS_TEXT)
+                        self._ws_close(sock, 1011)
+                        return
+                sock.settimeout(max(0.01, min(WS_POLL_S, next_push - time.monotonic())))
+                try:
+                    opcode, payload = read_frame(reader)
+                except socket.timeout:
+                    reader.rewind()
+                    continue
+                except WebSocketError as exc:
+                    self._ws_close(sock, exc.code)
+                    return
+                reader.commit()
+                if opcode == WS_CLOSE:
+                    self._ws_close(sock, 1000)
+                    return
+                if opcode == WS_PING:
+                    self._ws_send(sock, payload, WS_PONG)
+                # Anything else from the page is ignored: pausing happens in the page.
+        except (ConnectionError, OSError):
+            return
+
+    def _api_terminal_commands(self, token):
+        self._json(200, self.server.commands.read())
+
+    def _api_terminal_commands_save(self, token):
+        body = self._read_json(limit=MAX_COMMANDS_JSON_BODY)
+        if not (isinstance(body, dict) and set(body) == {"version", "commands"}
+                and type(body["version"]) is int):
+            raise _BadRequest(400, "bad_request",
+                              'Send {"version": N, "commands": [...]} with the version you read.')
+        try:
+            saved = self.server.commands.replace(body["version"], body["commands"])
+        except TerminalError as exc:
+            self._error(exc.status, exc.code, exc.message)
+            return
+        say("Saved terminal commands changed: %d now (from %s)"
+            % (len(saved["commands"]), _printable(self._client_ip())))
+        self._json(200, saved)
+
+    def _ws_terminal(self):
+        token = self._ws_checks()
+        if token is None:
+            return
+        try:
+            cols, rows = terminal_size(self._query())
+            shell = terminal_shell(self.server.settings.shell)
+        except TerminalError as exc:
+            self._error(exc.status, exc.code, exc.message)
+            return
+        if not self.server.terminal_slot(+1):
+            self._error(503, "busy", "%d terminals are open already: close one first."
+                        % self.server.settings.max_terminals)
+            return
+        client = _printable(self._client_ip())
+        try:
+            home = os.path.expanduser("~")
+            try:
+                session = PtySession(shell, cols, rows, home, terminal_env(os.environ, home))
+            except OSError as exc:
+                self._error(500, "no_shell", "The shell couldn't be started: %s"
+                            % _printable(exc.strerror or exc))
+                return
+            self._ws_accept()
+            say("Terminal opened (from %s)" % client)
+            # The shell is ended inside the counted part, so that stopping waits for it.
+            self._ws_run(self._terminal_session, self.connection, token, session, client)
+        finally:
+            self.server.terminal_slot(-1)
+
+    def _terminal_session(self, sock, token, session, client):
+        self.server.terminal_register(token, sock)
+        try:
+            self._terminal_loop(sock, token, session)
+        finally:
+            self.server.terminal_unregister(token, sock)
+            session.close(grace=TERMINAL_GRACE_S)
+            say("Terminal closed (from %s)" % client)
+
+    def _terminal_loop(self, sock, token, session):
+        """Shell output -> binary frames; binary frames -> shell input (activity); text frames
+        -> control. Ends when the shell exits, the page goes, the session ends or the server
+        stops."""
+        reader = SocketReader(sock)
+        last_data = None  # opcode of the last data frame, for continuation frames
+        backlog = False   # frames already received but not read yet (the per-turn limit)
+        while True:
+            if self.server.stopping.is_set():
+                self._ws_close(sock, 1001)
+                return
+            if not self.server.sessions.valid(token):
+                self._ws_close(sock, 1008)
+                return
+            waiting = [session.fd] if session.pending else []
+            try:
+                readable, writable, _ = select.select([sock, session.fd], waiting, [],
+                                                      0 if backlog else WS_POLL_S)
+            except (OSError, ValueError):
+                return
+            if backlog and sock not in readable:
+                # Read already: in SocketReader's buffer or TLS's, which select can't see.
+                readable.append(sock)
+            if writable:
+                session.flush()
+            if session.fd in readable:
+                data = session.read()
+                if data is None:
+                    self._terminal_exit(sock, session)
+                    return
+                if data:
+                    self._ws_send(sock, data, WS_BINARY, TERMINAL_SEND_TIMEOUT_S)
+            elif session.poll() is not None and not readable:
+                self._terminal_exit(sock, session)
+                return
+            if sock not in readable:
+                continue
+            # Every frame that has arrived (TLS may hold several already decrypted), up to a
+            # limit, so a client that never pauses can't keep the checks above from running.
+            sock.settimeout(0.02)
+            backlog = False
+            for _ in range(TERMINAL_FRAMES_PER_TURN):
+                try:
+                    opcode, payload = read_frame(reader)
+                except socket.timeout:
+                    reader.rewind()
+                    break
+                except WebSocketError as exc:
+                    self._ws_close(sock, exc.code)
+                    return
+                except (ConnectionError, OSError):
+                    return
+                reader.commit()
+                if opcode == 0x0:
+                    opcode = last_data
+                if opcode == WS_BINARY:
+                    last_data = WS_BINARY
+                    # Typing is activity; output never is, nor the page terminal's own answers
+                    # to queries in the output (they would let printed text keep the server up).
+                    if not is_terminal_report(payload):
+                        self._activity()
+                    try:
+                        session.write(payload)
+                    except OverflowError:
+                        self._ws_close(sock, 1009)
+                        return
+                elif opcode == WS_TEXT:
+                    last_data = WS_TEXT
+                    try:
+                        msg = parse_control(payload.decode("utf-8"))
+                    except ValueError:  # includes bad UTF-8 and bad JSON
+                        self._ws_close(sock, 1003)
+                        return
+                    if msg is not None:
+                        session.resize(msg["cols"], msg["rows"])
+                elif opcode == WS_CLOSE:
+                    self._ws_close(sock, 1000)
+                    return
+                elif opcode == WS_PING:
+                    self._ws_send(sock, payload, WS_PONG)
+            else:
+                backlog = True  # the limit, not a pause: the rest is read on the next turn
+
+    def _terminal_exit(self, sock, session):
+        """The shell has ended: say how, then close normally."""
+        code = session.close(grace=TERMINAL_GRACE_S)
+        try:
+            self._ws_send(sock, json.dumps({"type": "exit", "code": code}).encode("utf-8"),
+                          WS_TEXT)
+        except OSError:
+            return
+        self._ws_close(sock, 1000)
 
 
 def _is_unspecified(bind):
@@ -828,6 +1814,7 @@ class Server(ThreadingHTTPServer):
         self._accounts_factory = accounts_factory or \
             (lambda: make_accounts(state_dir=settings.state_dir))
         self._accounts = None
+        self.commands = CommandStore(settings.state_dir)
         self._accounts_made = False
         self._accounts_lock = threading.Lock()
         self._users_lock = threading.Lock()
@@ -840,7 +1827,7 @@ class Server(ThreadingHTTPServer):
         self.ips = list(ips)
         self.addresses = interface_addresses()  # for the reachability indicator only
         self.allowed_hosts = allowed_hosts(host_names, host_ips)
-        self.sessions = Sessions()
+        self.sessions = Sessions(timeout_s=settings.session_timeout_s)
         self.limiter = LoginLimiter()
         self.refusals = RefusalLog()
         self.watchdog = Watchdog()
@@ -848,18 +1835,43 @@ class Server(ThreadingHTTPServer):
         self.stop_requested = threading.Event()
         self.ws_tracker = threading.Condition()
         self.ws_count = 0
+        self._terminals = 0
+        self._terminal_socks = {}  # session token -> its open terminal sockets
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self._per_address = {}  # _limiter_key -> open connections (taken in verify_request)
+        self._per_address_lock = threading.Lock()
         self._local = threading.local()
         self._sampler = StatsSampler()
         self._sample_lock = threading.Lock()
+        self.hardware = Hardware(lambda: collect_hardware(self.is_elevated()))
+        self.security = ChecksCache(self._security_checks)
+        self.files = FileArea(settings.file_root)
+        self.searches = SearchSlots()
+        self.processes = Processes(elevated=self.is_elevated)
+        self.services = Services(elevated=self.is_elevated)
+        self.scheduled = Scheduled(elevated=self.is_elevated)
+        self.updates = Updates(elevated=self.is_elevated,
+                               power_pending=lambda: self.power.pending())
+        self.power = Power(elevated=self.is_elevated, busy=self.updates.busy_reason)
+        self._real_paths = {}  # program path -> resolved path, for files_path()
+        self.logs = Logs(elevated=self.is_elevated)
         self.address_family = socket.AF_INET6 if ":" in settings.bind else socket.AF_INET
         super().__init__((settings.bind, settings.port), Handler)
+
+    def _security_checks(self):
+        reach = reachability(self.settings, self.addresses, getattr(self, "listener", None),
+                             self.ips)
+        return security_checks(self.settings, reach)
 
     def server_bind(self):
         if self.address_family == socket.AF_INET6 and _is_unspecified(self.settings.bind):
             # every spelling of "::" is dual-stack, whatever the OS default is
             self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-        super().server_bind()
+        # not HTTPServer.server_bind: its getfqdn looks up this computer's name with no time
+        # limit (for 0.0.0.0), which can hang the start-up; the name read at start does instead
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = self.hostname
+        self.server_port = self.server_address[1]
         self.listener = listener_of(self.socket)
 
     def server_close(self):
@@ -868,8 +1880,10 @@ class Server(ThreadingHTTPServer):
 
     def sample_stats(self):
         gpu = self._sampler.gpu()  # before the lock: a cold GPU reader can take a few seconds
+        sensors = self._sampler.sensors()  # likewise, the first sensors reading
         with self._sample_lock:
             body = self._sampler.sample_base()
+        body["sensors"] = sensors
         body["gpu_pct"] = gpu
         return body
 
@@ -899,6 +1913,19 @@ class Server(ThreadingHTTPServer):
                 found = None
             return found or {"name": wanted}, warning
 
+    def files_path(self, program):
+        """Where Files finds a process's program (relative to FILE_ROOT), or None when it is
+        outside FILE_ROOT or unknown. Resolved paths are remembered: the list refreshes often."""
+        if not program:
+            return None
+        real = self._real_paths.get(program)
+        if real is None:
+            if len(self._real_paths) > 4096:
+                self._real_paths.clear()
+            real = self._real_paths[program] = os.path.realpath(program)
+        # files.root is the root as the system names it (case, Unicode form), as programs are
+        return files_path_of(real, self.files.root)
+
     def is_elevated(self):
         return self._euid() == 0
 
@@ -921,20 +1948,39 @@ class Server(ThreadingHTTPServer):
             if line:
                 say(line)
             return False
-        return self._slots.acquire(blocking=False)  # full: the connection is closed at once
+        # Full (for this address or for everyone): the connection is closed at once.
+        key = _limiter_key(ip)
+        with self._per_address_lock:
+            if self._per_address.get(key, 0) >= MAX_CONNECTIONS_PER_ADDRESS:
+                return False
+            if not self._slots.acquire(blocking=False):
+                return False
+            self._per_address[key] = self._per_address.get(key, 0) + 1
+        return True
+
+    def release_slot(self, client_address):
+        """Give back the slots verify_request took for this connection."""
+        key = _limiter_key(client_address[0])
+        with self._per_address_lock:
+            left = self._per_address.get(key, 0) - 1
+            if left > 0:
+                self._per_address[key] = left
+            else:
+                self._per_address.pop(key, None)
+            self._slots.release()
 
     def process_request(self, request, client_address):
         try:
             super().process_request(request, client_address)
         except BaseException:
-            self._slots.release()  # no thread was started to release it
+            self.release_slot(client_address)  # no thread was started to release it
             raise
 
     def process_request_thread(self, request, client_address):
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self._slots.release()
+            self.release_slot(client_address)
 
     def finish_request(self, request, client_address):
         """Runs in the connection's own thread: the TLS handshake happens here."""
@@ -965,6 +2011,47 @@ class Server(ThreadingHTTPServer):
         if isinstance(exc, (OSError, ssl.SSLError)):
             return
         say("Warning: connection error: %s: %s" % (type(exc).__name__, _printable(exc)))
+
+    def terminal_slot(self, change):
+        """Take (+1) or give back (-1) one of the MAX_TERMINALS places; False when none is free."""
+        with self.ws_tracker:
+            if change > 0 and self._terminals >= self.settings.max_terminals:
+                return False
+            self._terminals += change
+            return True
+
+    def terminal_register(self, token, sock):
+        with self.ws_tracker:
+            self._terminal_socks.setdefault(token, set()).add(sock)
+
+    def terminal_unregister(self, token, sock):
+        with self.ws_tracker:
+            socks = self._terminal_socks.get(token, set())
+            socks.discard(sock)
+            if not socks:
+                self._terminal_socks.pop(token, None)
+
+    def cut_terminals(self, token=None, after=TERMINAL_CUT_S):
+        """Logout (one session's) or stop (all): a terminal normally notices within a quarter of
+        a second and closes with its code; one stuck sending to a slow client is cut after
+        `after` seconds, which ends its loop and its shell."""
+        def cut():
+            with self.ws_tracker:
+                if token is None:
+                    socks = [s for group in self._terminal_socks.values() for s in group]
+                else:
+                    socks = list(self._terminal_socks.get(token, ()))
+            for sock in socks:
+                try:
+                    # The TCP socket only: SSLSocket.shutdown would drop its TLS state while the
+                    # handler thread may still be sending, and the next piece would go out
+                    # unencrypted. A plain shutdown makes that send fail instead.
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        timer = threading.Timer(after, cut)
+        timer.daemon = True
+        timer.start()
 
     def wait_for_websockets(self, timeout):
         deadline = time.monotonic() + timeout
@@ -1009,7 +2096,20 @@ def _server_names(settings, hostname, ips):
     addresses = ["127.0.0.1", "::1"] + list(ips)
     if settings.bind and not _is_unspecified(settings.bind):  # "" is the IPv4 wildcard
         addresses.append(settings.bind)
+    for host in settings.extra_hosts:  # validated in load_settings: a name or an address
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            names.append(host)
+        else:
+            addresses.append(host)
     return names, addresses
+
+
+def _extra_urls(settings, scheme):
+    """Console URLs for the EXTRA_HOSTS entries."""
+    return ["%s://%s:%d" % (scheme, _url_host(host), settings.port)
+            for host in settings.extra_hosts]
 
 
 def _certificate_inputs(settings, hostname):
@@ -1042,6 +2142,7 @@ def main(argv):
     try:
         try:
             settings = load_settings(globals())
+            set_log_file(settings.log_file)
             if settings.password == "":
                 say("Warning: PASSWORD is empty. Anyone on the allowed networks can log in.")
             hostname = socket.gethostname()
@@ -1064,15 +2165,24 @@ def main(argv):
         idle.touch()  # the idle clock starts when the server is listening
         for ip in _listen_addresses(server.listener, ips):
             say("Listening on %s://%s:%d" % (server.scheme, _url_host(ip), settings.port))
+        for url in _extra_urls(settings, server.scheme):
+            say("Also answers at %s" % url)
         if cert:
             say("Certificate fingerprint (SHA-256): %s" % cert.fingerprint_sha256)
         say("Ctrl+C to stop")
         while not stop.wait(0.25):
-            if idle.expired():
+            if server.updates.holds_idle():
+                idle.touch()  # the idle timeout waits for an install (4 h at most)
+            elif idle.expired():
                 break
+        busy = server.updates.busy_reason()
+        if busy:
+            say("Warning: %s They go on without SimpleAdmin; their output isn't shown." % busy)
         server.stopping.set()
+        server.cut_terminals()
         server.shutdown()
-        server.wait_for_websockets(1.0)
+        # Long enough for a terminal's shell to get its SIGKILL if it ignores the hang-up.
+        server.wait_for_websockets(TERMINAL_CUT_S + TERMINAL_GRACE_S + 1.0)
         server.sessions.clear()
         server.server_close()
         say("SimpleAdmin stopped.")

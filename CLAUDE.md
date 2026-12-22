@@ -15,10 +15,14 @@ and a text editor, processes, a real terminal, services, logs, updates (view and
 power. The full design, with goals, non-goals and every decision, is in
 `docs/superpowers/specs/2026-12-17-simpleadmin-design.md`. Read it before changing behaviour.
 
-Status: milestone 0.2 (foundation and dashboard) in progress: the Python server, its API and the
-web UI (login, shell, live dashboard) work; the Users section (macOS and Linux) is built ahead of
-schedule (milestone 0.7); the Windows server (C# core in `src/cs`, PowerShell host in `src/ps`) passes the contract
-suite on Windows PowerShell 5.1 and PowerShell 7, without the users backend. Milestones: 0.2 foundation and
+Status: on the Python server (macOS and Linux), the dashboard (0.2), Files with the editor and
+Processes (0.3), the Terminal (0.4), Services and Logs step 1 (search) (0.5) are built, and Users
+and Security ahead of schedule (0.7), and Logs steps 2 (overview, ready-made searches, files in /var/log) and 3
+(follow over `WS /ws/logs`, the search in the page address), per
+`docs/superpowers/specs/2026-12-21-logs-design.md`, and 0.6 (Power, and Updates: listing and
+installing, per `docs/superpowers/specs/2026-12-21-updates-and-power-design.md`). 1.0 polish (steady tests, threat model, screenshots of every section, a responsive and an
+accessibility review) is done on the Python server; tagging 1.0 waits for the Windows server. The Windows server (C# core in `src/cs`, PowerShell host in `src/ps`) is on this
+branch, unmerged: it runs sign-in and the dashboard, and gets each section's Windows backend in turn. Milestones: 0.2 foundation and
 dashboard → 0.3 files and processes → 0.4 terminal → 0.5 services and logs → 0.6 updates and power →
 1.0 polish.
 
@@ -52,6 +56,12 @@ $env:SA_SERVER='ps'; python -m unittest tests.contract.test_api          # contr
 
 - Run Pester under both `powershell` (5.1, C# 5 compiler) and `pwsh`.
 - Planned: CI on Ubuntu, macOS and Windows.
+
+- CI (`.github/workflows/ci.yml`): lint, `build.py --check` and unit tests on Ubuntu and macOS with
+  Python 3.9 and 3.13; the contract suite (`SA_SERVER=py`) on Ubuntu and macOS; ESLint and Playwright
+  on Ubuntu. `security.yml`: Semgrep, gitleaks, npm audit, dependency review.
+- Planned with the Windows server's merge: Pester 5, PSScriptAnalyzer and the contract suite against
+  `dist/simpleadmin.ps1` (`SA_SERVER=ps`, Windows PowerShell 5.1 and PowerShell 7) as Windows CI jobs.
 - `python3 build.py --check` fails if `dist/` is out of date.
 
 ## Layout
@@ -60,11 +70,30 @@ $env:SA_SERVER='ps'; python -m unittest tests.contract.test_api          # contr
 src/ui/            the one web app (index.html, JS modules, CSS, icons), plain JS, no framework
 src/templates/     head.py / head.ps1: shebang, param block and the config block
 src/py/NN-*.py     macOS/Linux backend, in numbered parts joined in order by build.py
-                   (45-accounts, 46-accounts-linux, 47-accounts-macos: users and groups)
+                   (45-accounts, 46-accounts-linux, 47-accounts-macos: users and groups;
+                   48-checks: the Security section's read-only checks; 49-hardware: temperatures
+                   and fans for the stats (10 s cache) and /api/hardware (60 s cache; smartctl
+                   only as root and only a root-owned copy in root-owned system folders); 52-files: Files and the
+                   editor, every change through a checked folder descriptor (also search,
+                   chmod and chown: never through a link; as root never a hard-linked file); 54-processes: the
+                   process list, ending and starting, never through a shell; 55-updates:
+                   the waiting updates per package tool, checked in the background only when
+                   asked (POST /api/updates/check), and installed as one job at a time whose
+                   output goes to an unlinked file, so it survives the page and SimpleAdmin;
+                   56-terminal: the
+                   shell in a pseudo-terminal for WS /ws/terminal, and the saved commands
+                   (STATE_DIR/terminal-commands.json, whole-list replace with a version); 57-power: restart and shut
+                   down, run a second after the answer; 58-services: systemd units
+                   and launchd jobs, ids checked against the listing before any tool runs;
+                   58b-scheduled: Services' Scheduled view, read-only: systemd timers, cron and
+                   launchd jobs with a schedule, cron in plain words for the simple cases;
+                   59-logs: journald, the macOS unified log, syslog files and SimpleAdmin's own
+                   record, searched newest first with a 20 s cap, and counted for the overview)
 src/ps/NN-*.ps1    Windows backend: system actions in PowerShell
 src/cs/NN-*.cs     Windows network core (TLS, HTTP, WebSockets, ConPTY), compiled at start via Add-Type
-vendor/            lada-glass/2.6.0/, xterm-<version>/  (self-hosted, never a CDN)
-build.py           stdlib-only build that writes dist/
+vendor/            lada-glass/2.6.0/, xterm-6.0.0/ (patched for the CSP: see its PATCHES.md)
+                   (self-hosted, never a CDN)
+build.py           stdlib-only build that writes dist/ (with dist/SHA256SUMS)
 dist/              the two shipped files, committed, regenerated by build.py, never edited by hand
 docs/api.md        the API contract both backends implement
 tests/
@@ -80,13 +109,22 @@ tests/
 - **Both backends implement the same API** (`docs/api.md`). A change to one needs the same change to
   the other, and the contract suite must pass for both.
   Exception: the Windows users backend is not built until the Windows server exists
-  (contract tests skip for `ps`; ends when Windows lands, decided 2026-12-18).
+  (contract tests skip for `ps`; ends when Windows lands, decided 2026-12-18). The same holds
+  for the Security section's Windows checks (`/api/security`) and the Windows files backend
+  (`/api/files*`); contract tests skip for `ps`.
   `/api/system` `reach` is not part of that exception: it is in the Windows server's first cut
   (the contract test asserts it for both backends).
 - **Config block** at the top of each dist file: `PASSWORD` (plain text, no strength rules, on the
-  user's decision), `PORT` 8443, `BIND`, `HTTPS` true, `FILE_ROOT` home, `IDLE_TIMEOUT_MINUTES` 30,
-  `ALLOWED_NETWORKS` private, `SHELL`, `FEATURES`, `STATE_DIR`. Keep it in sync with the README's
-  Configuration table.
+  user's decision; empty refuses to start), `ALLOW_EMPTY_PASSWORD` False (True = start with an
+  empty password, with the warning; optional, decided 2026-12-22), `PORT` 8443, `BIND`, `HTTPS` true, `FILE_ROOT` `/` (Windows `%SystemDrive%\`), `IDLE_TIMEOUT_MINUTES` 30,
+  `ALLOWED_NETWORKS` private, `SHELL`, `FEATURES`, `EXTRA_HOSTS` empty (macOS/Linux so far),
+  `STATE_DIR`, `SESSION_TIMEOUT_MINUTES` 30, `READ_ONLY` False (Python head only so far),
+  `DASHBOARD_REFRESH_SECONDS` 2, `PROCESSES_REFRESH_SECONDS` 3, `MAX_TERMINALS` 8, `LOG_FILE` empty
+  (the last six are optional: older config files without them get the defaults; the Windows
+  server reads them once merged). `READ_ONLY` is enforced by an allow-list of POST routes in
+  `_route` (`READ_ONLY_POSTS`): a new POST route is refused in read-only mode unless added there.
+  The block is grouped under `# ---- Signing in ----` style headings. Keep it in sync with the
+  README's Configuration table.
 - **Security model** (this is remote code execution by design; keep every layer):
   - allow-list of private networks, checked first
   - self-signed HTTPS that refuses to start rather than fall back to HTTP
@@ -118,7 +156,7 @@ tests/
   sanitizer, never `innerHTML`; no `eval`; no third-party requests (self-host libraries in `vendor/`).
 - Keep CI (`.github/workflows/ci.yml`) green; record user-visible changes under "Unreleased" in
   `CHANGELOG.md`.
-- The version lives in `VERSION` (0.2.0) and is embedded into both dist files by `build.py`. The UI
+- The version lives in `VERSION` (0.8.0) and is embedded into both dist files by `build.py`. The UI
   footer/About shows it. Bump it on every push that changes the app (patch: fixes, minor: features
   and milestones, major: breaking changes), and in the same commit move "Unreleased" under the new
   version and update the README's version and "What's new".

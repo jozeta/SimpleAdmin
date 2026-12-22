@@ -169,7 +169,10 @@ class Client:
         if cookies and self.cookies:
             hdrs["Cookie"] = "; ".join("{}={}".format(*kv) for kv in self.cookies.items())
         data = None
-        if body is not None:
+        if isinstance(body, bytes):  # a raw upload
+            data = body
+            hdrs["Content-Type"] = "application/octet-stream"
+        elif body is not None:
             data = json.dumps(body).encode("utf-8")
             hdrs["Content-Type"] = "application/json; charset=utf-8"
         hdrs.update(headers or {})
@@ -207,13 +210,20 @@ class Client:
 class WebSocket:
     """Minimal test-only client: masked text frames, close, ping replies."""
 
-    def __init__(self, running: Running, path: str, *, origin="default", cookies=None):
+    def __init__(self, running: Running, path: str, *, origin="default", cookies=None,
+                 rcvbuf=None):
         self.status = None
         self.headers = []
         self.close_code = None
         if origin == "default":
             origin = running.base_url
-        raw = socket.create_connection((running.host, running.port), timeout=10)
+        if rcvbuf:  # a small window, to play a slow client whose server-side sends block
+            raw = socket.socket(socket.AF_INET6 if ":" in running.host else socket.AF_INET)
+            raw.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+            raw.settimeout(10)
+            raw.connect((running.host, running.port))
+        else:
+            raw = socket.create_connection((running.host, running.port), timeout=10)
         sock = raw
         try:
             if running.scheme == "https":
@@ -286,6 +296,40 @@ class WebSocket:
 
     def send_text(self, text: str):
         self._send_frame(0x1, text.encode("utf-8"))
+
+    def send_binary(self, data: bytes):
+        self._send_frame(0x2, data)
+
+    def recv_message(self, timeout=5.0):
+        """Next data message as ("text", str) or ("binary", bytes); errors as recv_text."""
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"no websocket message within {timeout:.1f} s")
+            self.sock.settimeout(remaining)
+            try:
+                b1, b2 = self._read(2)
+                length = b2 & 0x7F
+                if length == 126:
+                    length = struct.unpack(">H", self._read(2))[0]
+                elif length == 127:
+                    length = struct.unpack(">Q", self._read(8))[0]
+                payload = self._read(length)
+            except socket.timeout:
+                raise TimeoutError(f"no websocket message within {timeout:.1f} s") from None
+            opcode = b1 & 0x0F
+            if opcode == 0x1:
+                return "text", payload.decode("utf-8")
+            if opcode == 0x2:
+                return "binary", payload
+            if opcode == 0x8:
+                self.closed = True
+                if len(payload) >= 2:
+                    self.close_code = struct.unpack(">H", payload[:2])[0]
+                raise ConnectionError("websocket closed by server")
+            if opcode == 0x9:
+                self._send_frame(0xA, payload)
 
     def recv_text(self, timeout=5.0):
         """Next text message; raises TimeoutError if none arrives, ConnectionError on close."""
@@ -386,8 +430,10 @@ class Running:
     def client(self) -> Client:
         return Client(self)
 
-    def ws(self, path, *, client: Client | None = None, origin="default") -> WebSocket:
-        return WebSocket(self, path, origin=origin, cookies=client.cookies if client else None)
+    def ws(self, path, *, client: Client | None = None, origin="default",
+           rcvbuf=None) -> WebSocket:
+        return WebSocket(self, path, origin=origin, cookies=client.cookies if client else None,
+                         rcvbuf=rcvbuf)
 
     def wait_exit(self, timeout):
         """Return the exit code, or None if the process is still running after ``timeout`` s."""
@@ -488,6 +534,19 @@ def start_server(kind: str = "py", overrides: dict | None = None, *, env: dict |
     return _start_once(kind, overrides, env=env, expect=expect)
 
 
+def _stack_dump(running) -> str:
+    """The output of a Python server that hangs, with where each of its threads is: SIGABRT makes
+    faulthandler (PYTHONFAULTHANDLER) print the stacks before the process ends."""
+    if running.kind == "py" and running.proc.poll() is None:
+        running.proc.send_signal(signal.SIGABRT)
+        try:
+            running.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            pass
+        running._reader.join(2)
+    return running.output()
+
+
 def _start_once(kind, overrides, *, env, expect) -> Running:
     if kind not in DIST:
         raise ValueError("kind must be 'py' or 'ps'")
@@ -505,7 +564,9 @@ def _start_once(kind, overrides, *, env, expect) -> Running:
         text = rewrite_config(source, kind, settings)
         script.write_bytes(text.encode("utf-8-sig" if kind == "ps" else "utf-8"))
         full_env = dict(os.environ)
-        full_env.update({"PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"})
+        full_env.update({"PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1",
+                         # a start-up that hangs is dumped on SIGABRT (see _stack_dump)
+                         "PYTHONFAULTHANDLER": "1"})
         full_env.update(env or {})
         proc = subprocess.Popen(
             _command(kind, script), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -528,10 +589,12 @@ def _start_once(kind, overrides, *, env, expect) -> Running:
             return running
         match = running.wait_for(LISTEN_RE.pattern, START_TIMEOUT)
         if not match:
+            waited = time.monotonic() - started
+            code = proc.poll()
             raise HarnessError(
-                f"server did not print 'Listening on' after {time.monotonic() - started:.1f} s "
-                f"(limit {START_TIMEOUT:.0f} s, exit code {proc.poll()})\n"
-                f"--- output ---\n{running.output()}"
+                f"server did not print 'Listening on' after {waited:.1f} s "
+                f"(limit {START_TIMEOUT:.0f} s, exit code {code})\n"
+                f"--- output ---\n{_stack_dump(running) if code is None else running.output()}"
             )
         running.scheme = match.group(1)
         if running.scheme == "https":

@@ -1,4 +1,5 @@
-// Playwright fixtures: `server` starts a configured SimpleAdmin (the Python build) for one test
+// Playwright fixtures (`page` never lets the real updates check run, see NO_UPDATES_CHECK):
+// `server` starts a configured SimpleAdmin (the Python build) for one test
 // through the contract harness and stops it afterwards; `serverSettings` overrides its settings
 // (test.use({ serverSettings: { IDLE_TIMEOUT_MINUTES: 2.1 } })). `cspErrors` collects console
 // messages about Content Security Policy or Trusted Types violations.
@@ -23,7 +24,8 @@ function startServer(settings) {
       if (!line) return;
       clearTimeout(timer);
       const info = JSON.parse(line);
-      resolve({ ...info, stop: () => new Promise((done) => {
+      // harness_pid: a process of this user that lives as long as the test
+      resolve({ ...info, harness_pid: proc.pid, stop: () => new Promise((done) => {
         if (proc.exitCode !== null) return done();
         // The harness stops the server when stdin closes; kill it if it hasn't exited 5 s later.
         const killer = setTimeout(() => proc.kill("SIGKILL"), 5000);
@@ -35,8 +37,18 @@ function startServer(settings) {
   });
 }
 
+// An updates check would run the computer's real package tools (brew update, softwareupdate):
+// every page gets a stand-in that answers "never checked", which a test can route over.
+export const NO_UPDATES_CHECK = { checking: false, checked_at: null, elevated: false, sources: [], restart_needed: false };
+
 export const test = base.extend({
   serverSettings: [{}, { option: true }],
+  page: async ({ page }, use) => {
+    await page.route("**/api/updates/check", (route) => route.fulfill({ status: 202, json: NO_UPDATES_CHECK }));
+    // nor a real install: a test that installs fakes the answer itself
+    await page.route("**/api/updates/install", (route) => route.fulfill({ status: 409, json: { error: "not_checked", message: "Check for updates first." } }));
+    await use(page);
+  },
   server: async ({ serverSettings }, use) => {
     const server = await startServer(serverSettings);
     await use(server);
@@ -60,3 +72,14 @@ export async function login(page, server) {
 }
 
 export { expect };
+
+// route.fetch() for a test that changes a real answer. Playwright's client can reuse a kept-alive
+// connection the server has just closed and get ECONNRESET: that request is sent once more.
+export async function fetchReal(route) {
+  try {
+    return await route.fetch();
+  } catch (err) {
+    if (!/ECONNRESET|socket hang up/.test(String(err && err.message))) throw err;
+    return route.fetch();
+  }
+}

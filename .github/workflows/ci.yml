@@ -17,6 +17,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python-version: ["3.9", "3.13"]
+        # Ubuntu 26.04 (ubuntu-latest) has no Python 3.9, the oldest one supported: 24.04 has it
+        exclude:
+          - os: ubuntu-latest
+            python-version: "3.9"
+        include:
+          - os: ubuntu-24.04
+            python-version: "3.9"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -32,3 +39,47 @@ jobs:
         run: python3 build.py --check
       - name: Run tests
         run: python3 -m unittest discover -s tests -t .
+
+  contract:
+    # The API contract suite against the built macOS/Linux server (dist/simpleadmin.py).
+    # The Windows server joins with SA_SERVER=ps once it is on main.
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: The server starts (its output, when it doesn't)
+        timeout-minutes: 2
+        run: python3 -c "from tests.contract import harness; r = harness.start_server('py'); print('listening on port', r.port); r.stop()"
+      - name: Contract suite
+        env:
+          SA_SERVER: py
+        run: python3 -m unittest -v tests.contract.test_api  # -v: a hang shows which test
+
+  ui:
+    # ESLint (with no-unsanitized) and the Playwright browser tests.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Install dev tools
+        run: npm ci
+      - name: ESLint
+        run: npx eslint src/ui
+      - name: Install the test browser
+        run: npx playwright install --with-deps chromium
+      - name: Browser tests
+        run: npx playwright test

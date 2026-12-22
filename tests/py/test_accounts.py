@@ -19,7 +19,7 @@ class ValidationTests(unittest.TestCase):
     def test_validate_full_name(self):
         self.assertEqual(sa.validate_full_name("Åsa Öberg"), "Åsa Öberg")
         self.assertEqual(sa.validate_full_name("a" * 64), "a" * 64)
-        for bad in ("a" * 65, "a:b", "a,b", "a\nb"):
+        for bad in ("a" * 65, "a:b", "a,b", "a\nb", "a\u2028b", "a\u2029b", "a\x85b"):
             with self.assertRaises(sa.AccountError) as cm:
                 sa.validate_full_name(bad)
             self.assertEqual(cm.exception.status, 400)

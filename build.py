@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Assemble dist/simpleadmin.py and dist/simpleadmin.ps1 from src/ and vendor/.
+"""Assemble dist/simpleadmin.py and dist/simpleadmin.ps1 from src/ and vendor/, and
+dist/SHA256SUMS with their SHA-256 checksums.
 
 Usage: python3 build.py [--check]
   --check   build in memory and exit 1 if dist/ differs (nothing is written)
@@ -9,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import sys
 from pathlib import Path
 
@@ -23,7 +25,7 @@ CONTENT_TYPES = {
     ".woff2": "font/woff2",
 }
 # Vendored files that are documentation, not served assets.
-NOT_SERVED = {"VERSION", "CHANGELOG.md"}
+NOT_SERVED = {"VERSION", "CHANGELOG.md", "LICENSE", "PATCHES.md"}
 CHUNK = 76
 
 
@@ -137,6 +139,15 @@ def assemble_powershell(root: Path) -> str:
     return out
 
 
+def checksums(files: dict[Path, str]) -> str:
+    """SHA256SUMS for the built files, in sha256sum's format (hash, two spaces, name), so that
+    `shasum -a 256 -c SHA256SUMS` checks a download before its settings are edited."""
+    return "".join(
+        f"{hashlib.sha256(text.encode('utf-8')).hexdigest()}  {path.name}\n"
+        for path, text in files.items()
+    )
+
+
 def main(argv: list[str] | None = None, root: Path | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build the single-file SimpleAdmin scripts.")
     parser.add_argument("--check", action="store_true", help="exit 1 if dist/ is out of date")
@@ -146,6 +157,7 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
         root / "dist" / "simpleadmin.py": assemble_python(root),
         root / "dist" / "simpleadmin.ps1": assemble_powershell(root),
     }
+    targets[root / "dist" / "SHA256SUMS"] = checksums(targets)
     if args.check:
         stale = [
             p.name

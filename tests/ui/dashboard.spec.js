@@ -1,4 +1,4 @@
-import { test, expect, login } from "./fixtures.js";
+import { test, expect, login, fetchReal } from "./fixtures.js";
 
 test("login then dashboard shows three charts and system card", async ({ page, server }) => {
   await login(page, server);
@@ -44,6 +44,10 @@ test("Stop shows the stopped state", async ({ page, server }) => {
 
 test("server going away shows the stopped state", async ({ page, server }) => {
   await login(page, server);
+  // Nothing listens on the port any more. Another test's server may bind the freed port at once and
+  // answer "not logged in", so the page's check after the socket closes is refused here, as it would
+  // be with the port closed.
+  await page.route("**/api/session", (route) => route.abort("connectionrefused"));
   await server.stop();
   await expect(page.getByText("SimpleAdmin has stopped. Start it again on the machine, then reload this page.")).toBeVisible({ timeout: 8000 });
 });
@@ -94,7 +98,7 @@ test("percentage graphs keep a 0-100 % axis however quiet the machine is", async
 // Pass the real /api/system through with `reach` replaced (undefined removes it).
 async function rewriteReach(page, reach) {
   await page.route("**/api/system", async (route) => {
-    const response = await route.fetch();
+    const response = await fetchReal(route);
     const body = await response.json();
     if (reach === undefined) delete body.reach; else body.reach = reach;
     await route.fulfill({ response, json: body });
@@ -165,3 +169,36 @@ for (const scheme of ["light", "dark"]) {
     await page.locator(".sa-system").screenshot({ path: `test-results/reach-exposed-${scheme}-375.png` });
   });
 }
+
+test.describe("24-hour clock in a 12-hour locale", () => {
+  test.use({ locale: "en-US" });
+  test("the live line shows HH:MM:SS without AM/PM", async ({ page, server }) => {
+    await login(page, server);
+    const live = page.getByText(/^Live, updated /);
+    await expect(live).toBeVisible({ timeout: 4000 });
+    await expect(live).toHaveText(/^Live, updated \d{2}:\d{2}:\d{2}$/);
+  });
+});
+
+test("a time chart always labels its newest point, so the right-hand time never blinks", async ({ page, server }) => {
+  await login(page, server);
+  const lastLabels = await page.evaluate(() => {
+    const el = document.createElement("div");
+    el.style.width = "400px";
+    document.body.append(el);
+    const t0 = Date.UTC(2026, 11, 20, 12, 0, 0);
+    const fmt = (ms) => new Date(ms).toISOString().slice(11, 19);
+    const window_ = (start) => Array.from({ length: 30 }, (_, i) => [t0 + (start + i) * 2000, 50]);
+    const chart = LadaGlass.chart.line(el, { label: "t", series: [{ name: "A", points: window_(0) }], x: { type: "time", format: fmt } });
+    const out = [];
+    for (let k = 0; k < 6; k++) {
+      chart.update({ series: [{ name: "A", points: window_(k) }] });
+      const ticks = [...el.querySelectorAll(".lg-chart-xtick")].map((t) => t.textContent);
+      out.push({ want: fmt(t0 + (k + 29) * 2000), last: ticks[ticks.length - 1] });
+    }
+    chart.destroy();
+    el.remove();
+    return out;
+  });
+  for (const { want, last } of lastLabels) expect(last).toBe(want);
+});

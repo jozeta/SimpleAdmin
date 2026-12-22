@@ -35,15 +35,16 @@ class BuildTests(unittest.TestCase):
         self.assertIn(END, before_import)
         block = _block(out)
         self.assertIn('PASSWORD = ""', block)
-        self.assertNotIn("will not start without one", block)
-        self.assertIn("If it is empty, anyone on the allowed networks can log in", block)
+        self.assertIn("ALLOW_EMPTY_PASSWORD = False", block)
+        self.assertLess(block.index('PASSWORD = ""'), block.index("ALLOW_EMPTY_PASSWORD = False"))
+        self.assertIn("won't start with an empty password", block)
         self.assertIn("PORT = 8443", block)
 
     def test_powershell_config_uses_single_quotes(self) -> None:
         block = _block(build.assemble_powershell(ROOT))
         self.assertIn("$PASSWORD = ''", block)
-        self.assertNotIn("will not start without one", block)
-        self.assertIn("If it is empty, anyone on the allowed networks can log in", block)
+        self.assertIn("$ALLOW_EMPTY_PASSWORD = $false", block)
+        self.assertIn("won't start with an empty password", block)
         self.assertIn("double any '", block)
 
     def test_version_embedded(self) -> None:
@@ -56,6 +57,18 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(assets["/"][0], "text/html; charset=utf-8")
         self.assertIn("/assets/vendor/lada-glass/2.6.0/lada-glass.css", assets)
         self.assertIsInstance(assets["/"][1], bytes)
+
+    def test_vendored_xterm_has_no_inline_styles(self) -> None:
+        # The CSP is style-src 'self': the vendored xterm is patched (see its PATCHES.md).
+        js = (ROOT / "vendor" / "xterm-6.0.0" / "xterm.js").read_text(encoding="utf-8")
+        self.assertNotIn('createElement("style")', js)
+        self.assertNotIn('setAttribute("style"', js)
+        self.assertEqual(js.count("__saStyle("), 4)  # the helper and its three uses
+        assets = build.collect_assets(ROOT)
+        self.assertIn("/assets/vendor/xterm-6.0.0/xterm.js", assets)
+        self.assertIn("/assets/vendor/xterm-6.0.0/addon-fit.js", assets)
+        self.assertIn("/assets/vendor/xterm-6.0.0/xterm.css", assets)
+        self.assertFalse(any(u.endswith(("/LICENSE", "/PATCHES.md")) for u in assets))
 
     def test_powershell_here_string_guard(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -99,6 +112,33 @@ class BuildTests(unittest.TestCase):
             (root / "dist" / "simpleadmin.py").write_text("# edited\n")
             self.assertEqual(build.main(["--check"], root=root), 1)
 
+    def test_checksums_file(self) -> None:
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _copy_project(root)
+            self.assertEqual(build.main([], root=root), 0)
+            dist = root / "dist"
+            lines = (dist / "SHA256SUMS").read_text().splitlines()
+            want = [
+                f"{hashlib.sha256((dist / name).read_bytes()).hexdigest()}  {name}"
+                for name in ("simpleadmin.py", "simpleadmin.ps1")
+            ]
+            self.assertEqual(lines, want)
+            self.assertTrue((dist / "SHA256SUMS").read_bytes().endswith(b"\n"))
+            self.assertNotIn(b"\r", (dist / "SHA256SUMS").read_bytes())
+            (dist / "SHA256SUMS").write_text("0" * 64 + "  simpleadmin.py\n")
+            self.assertEqual(build.main(["--check"], root=root), 1)
+            (dist / "SHA256SUMS").unlink()
+            self.assertEqual(build.main(["--check"], root=root), 1)
+
+    def test_committed_checksums_match_dist(self) -> None:
+        import hashlib
+        dist = ROOT / "dist"
+        for line in (dist / "SHA256SUMS").read_text().splitlines():
+            digest, name = line.split("  ", 1)
+            self.assertEqual(hashlib.sha256((dist / name).read_bytes()).hexdigest(), digest, name)
+
     def test_cli_version(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp) / "simpleadmin.py"
@@ -115,3 +155,40 @@ class BuildTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PartNamesTests(unittest.TestCase):
+    """The parts are joined into one namespace: a top-level name defined in two parts would let
+    the later one silently replace the earlier."""
+
+    def test_no_top_level_name_is_defined_twice(self):
+        seen = {}
+        clashes = []
+        for part in sorted((ROOT / "src" / "py").glob("*.py")):
+            for m in re.finditer(r"^(?:def|class) ([A-Za-z_]\w*)", part.read_text(), re.M):
+                name = m.group(1)
+                if name in seen and seen[name] != part.name:
+                    clashes.append(f"{name}: {seen[name]} and {part.name}")
+                seen.setdefault(name, part.name)
+        self.assertEqual(clashes, [])
+
+
+class SharedNamespaceTests(unittest.TestCase):
+    """build.py joins src/py/NN-*.py into one module: a name defined twice silently replaces
+    the first one, and every caller of the first then gets the second."""
+
+    def test_no_part_redefines_another_parts_top_level_name(self):
+        import ast
+        seen = {}
+        for part in sorted((ROOT / "src" / "py").glob("*.py")):
+            for node in ast.parse(part.read_text(encoding="utf-8")).body:
+                if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                    names = [node.name]
+                elif isinstance(node, ast.Assign):
+                    names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+                else:
+                    continue
+                for name in names:
+                    if name in seen and seen[name] != part.name:
+                        self.fail(f"{name} is defined in {seen[name]} and {part.name}")
+                    seen.setdefault(name, part.name)

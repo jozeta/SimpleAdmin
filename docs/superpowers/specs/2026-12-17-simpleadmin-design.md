@@ -68,8 +68,8 @@ services for one OS, or bare scripts with little or no login.
   PowerShell 5.1 (Windows 10 1809+ / Server 2019+, for ConPTY); should also run in PowerShell 7 on
   Windows. PowerShell is not used on macOS/Linux.
 - **Password:** stored in plain text in the config block, as the user wants to edit it there. No
-  rules on length or strength: it is the user's call. If it is empty the console prints a warning,
-  and that is all.
+  rules on length or strength: it is the user's call. If it is empty SimpleAdmin refuses to start
+  unless `ALLOW_EMPTY_PASSWORD` is true; then the console prints a warning (decided 2026-12-22).
 - **Privileges:** runs as whoever starts it. Actions that need admin/root (shutdown, restart,
   other users' processes, most services, updates) show a clear "run as administrator/root to use
   this" message instead of failing silently. The UI shows whether it runs elevated.
@@ -133,11 +133,12 @@ The first lines of each dist file, clearly marked, with a comment on every setti
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `PASSWORD` | `""` | Login password, plain text |
+| `PASSWORD` | `""` | Login password, plain text; empty refuses to start |
+| `ALLOW_EMPTY_PASSWORD` | `false` | Start with an empty password anyway (with a warning), decided 2026-12-22 |
 | `PORT` | `8443` | Port to listen on |
 | `BIND` | `"0.0.0.0"` | Address to listen on |
 | `HTTPS` | `true` | Self-signed HTTPS (see below) |
-| `FILE_ROOT` | the user's home folder | Where the file browser starts and is confined to |
+| `FILE_ROOT` | `/` (Windows: `%SystemDrive%\`), decided 2026-12-20; empty = the home folder | Where the file browser starts and is confined to |
 | `IDLE_TIMEOUT_MINUTES` | `30` | Stop the server after this long with no activity; `0` = never |
 | `ALLOWED_NETWORKS` | `["private"]` | Who may connect: `private` = loopback, RFC 1918, link-local, IPv6 ULA; or explicit CIDRs |
 | `SHELL` | `""` | Terminal shell; empty = the user's login shell / `powershell.exe` |
@@ -289,7 +290,8 @@ Each one ends usable, tested and released as a minor version:
 - Default port 8443, HTTPS on by default, and refusing to start rather than falling back to HTTP.
 - Windows networking core written in C# compiled at run time with `Add-Type`, PowerShell for system
   actions.
-- `FILE_ROOT` defaults to the home folder and confines the file browser (the terminal is not
+- `FILE_ROOT` defaults to the whole disk (`/` on macOS and Linux, `%SystemDrive%\` on Windows, on
+  the owner's decision 2026-12-20; see SECURITY.md) and confines the file browser (the terminal is not
   confined).
 - `FEATURES` toggles in the config, all on by default.
 - `dist/` committed to the repo, and the two files attached to each GitHub Release.
