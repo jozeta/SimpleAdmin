@@ -1236,8 +1236,16 @@ class Handler(BaseHTTPRequestHandler):
         content = query.get("content", "0")
         if content not in ("0", "1"):
             raise _BadRequest(400, "bad_request", "content is 0 or 1.")
-        result = self._files_call(self.server.files.search, query.get("path", ""),
-                                  query.get("q", ""), content == "1")
+        # One search per session (a new one stops the last), and a few sessions at most.
+        cancel = self.server.searches.start(token)
+        if cancel is None:
+            self._error(429, "busy", "Too many searches are running. Try again in a moment.")
+            return
+        try:
+            result = self._files_call(self.server.files.search, query.get("path", ""),
+                                      query.get("q", ""), content == "1", cancel)
+        finally:
+            self.server.searches.done(token, cancel)
         if result is not _FAILED:
             self._json(200, result)
 
@@ -1764,6 +1772,7 @@ class Server(ThreadingHTTPServer):
         self._sample_lock = threading.Lock()
         self.security = ChecksCache(self._security_checks)
         self.files = FileArea(settings.file_root)
+        self.searches = SearchSlots()
         self.processes = Processes(elevated=self.is_elevated)
         self.services = Services(elevated=self.is_elevated)
         self.updates = Updates(elevated=self.is_elevated,

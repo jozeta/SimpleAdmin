@@ -1,6 +1,7 @@
 """File search (src/py/52-files.py, FileArea.search): names and contents below a folder, never
 through a link, never out of the root, with result, depth and time limits."""
 import os
+import threading
 import unittest
 from unittest import mock
 
@@ -17,6 +18,7 @@ class SearchTests(Tree):
         self.assertEqual(self.paths(body), ["docs/Report-A.TXT"])
         self.assertEqual(body["truncated"], False)
         self.assertIsNone(body["reason"])
+        self.assertEqual(body["skipped"], 0)
         hit = body["results"][0]
         self.assertEqual(hit["kind"], "file")
         self.assertEqual(hit["size"], 1)
@@ -119,19 +121,56 @@ class SearchTests(Tree):
         self.assertEqual(self.paths(self.area.search("", "found", False)),
                          ["d/d/d/d/d/found.txt"])
 
-    def test_does_not_cross_onto_another_disk(self):
-        real_fstat = os.fstat
-        here = os.stat(self.root)
+    def other_disk(self, name="deep"):
+        """Mocks: the folder name looks like a disk mounted there (another st_dev)."""
+        real_fstat, real_stat = os.fstat, os.stat
+        other = os.stat(self.root).st_dev + 12345
+
+        def moved(st):
+            return os.stat_result((st.st_mode, st.st_ino, other) + tuple(st)[3:])
 
         def fstat(fd):
             st = real_fstat(fd)
-            path = sa.fd_path(fd) or ""
-            if path.endswith(os.sep + "deep"):
-                return os.stat_result((st.st_mode, st.st_ino, here.st_dev + 1) + tuple(st)[3:])
-            return st
+            return moved(st) if (sa.fd_path(fd) or "").endswith(os.sep + name) else st
+
+        def stat_(path, *a, **kw):
+            st = real_stat(path, *a, **kw)
+            return moved(st) if path == name and kw.get("dir_fd") is not None else st
+        return other, mock.patch.object(sa.os, "fstat", side_effect=fstat), \
+            mock.patch.object(sa.os, "stat", side_effect=stat_)
+
+    def test_skips_network_and_system_disks_and_says_how_many(self):
         self.write("docs/deep/inner.txt", "")
-        with mock.patch.object(sa.os, "fstat", side_effect=fstat):
-            self.assertEqual(self.paths(self.area.search("", "inner", False)), [])
+        other, p1, p2 = self.other_disk()
+        for kind in ("nfs", "cifs", "proc", "sysfs", "devfs", "smbfs"):
+            with p1, p2, mock.patch.object(sa, "_mount_types", return_value={other: kind}):
+                body = self.area.search("", "inner", False)
+            self.assertEqual(self.paths(body), [], kind)
+            self.assertEqual(body["skipped"], 1, kind)
+
+    def test_searches_other_local_disks_such_as_subvolumes(self):
+        self.write("docs/deep/inner.txt", "")
+        other, p1, p2 = self.other_disk()
+        for types in ({other: "btrfs"}, {other: "apfs"}, {}):  # {}: a btrfs subvolume not mounted
+            with p1, p2, mock.patch.object(sa, "_mount_types", return_value=types):
+                body = self.area.search("", "inner", False)
+            self.assertEqual(self.paths(body), ["docs/deep/inner.txt"], types)
+            self.assertEqual(body["skipped"], 0)
+
+    def test_a_cancelled_search_stops(self):
+        cancel = threading.Event()
+        cancel.set()
+        body = self.area.search("", "a", False, cancel)
+        self.assertEqual((body["truncated"], body["reason"]), (True, "cancelled"))
+        self.assertEqual(body["results"], [])
+
+    def test_a_huge_folder_is_read_only_in_part(self):
+        for i in range(5):
+            self.write(f"many{i}.txt", "")
+        with mock.patch.object(sa, "MAX_SEARCH_FOLDER_ENTRIES", 3):
+            body = self.area.search("", "many", False)
+        self.assertLessEqual(len(body["results"]), 3)
+        self.assertEqual((body["truncated"], body["reason"]), (True, "limit"))
 
     def test_unreadable_folders_are_skipped(self):
         if os.geteuid() == 0:
@@ -141,6 +180,21 @@ class SearchTests(Tree):
         self.addCleanup(os.chmod, os.path.join(self.root, "docs", "deep"), 0o755)
         body = self.area.search("", "x", False)
         self.assertNotIn("docs/deep/x.txt", self.paths(body))
+
+
+class SearchSlotTests(unittest.TestCase):
+    def test_one_search_per_session_and_a_global_cap(self):
+        slots = sa.SearchSlots(limit=2)
+        first = slots.start("s1")
+        again = slots.start("s1")  # the same session again: the first one is told to stop
+        self.assertTrue(first.is_set())
+        self.assertFalse(again.is_set())
+        self.assertIsNotNone(slots.start("s2"))
+        self.assertIsNone(slots.start("s3"))  # two sessions already searching: busy
+        slots.done("s1", first)  # the stopped one finishing doesn't free the new one's place
+        self.assertIsNone(slots.start("s3"))
+        slots.done("s1", again)
+        self.assertIsNotNone(slots.start("s3"))
 
 
 if __name__ == "__main__":

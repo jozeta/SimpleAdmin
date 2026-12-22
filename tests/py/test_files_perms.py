@@ -4,6 +4,7 @@ import grp
 import os
 import pwd
 import stat
+import sys
 import unittest
 from unittest import mock
 
@@ -68,8 +69,10 @@ class ChmodTests(Tree):
         result = self.area.chmod("docs", "0700", True)
         # docs, a.txt, deep, x.txt changed; the link and the FIFO skipped
         self.assertEqual(result, {"changed": 4, "skipped": 2, "hard_links": 0})
-        for rel in ("docs", "docs/a.txt", "docs/deep", "docs/deep/x.txt"):
+        for rel in ("docs", "docs/deep"):
             self.assertEqual(mode(os.path.join(self.root, rel)), 0o700, rel)
+        for rel in ("docs/a.txt", "docs/deep/x.txt"):  # files without execute stay without
+            self.assertEqual(mode(os.path.join(self.root, rel)), 0o600, rel)
         self.assertEqual(mode(os.path.join(self.outside, "secret.txt")), before)
 
     def test_recursive_can_take_away_its_own_way_in(self):
@@ -86,7 +89,7 @@ class ChmodTests(Tree):
         self.write("docs/deep/x.txt", "x")
         os.chmod(os.path.join(self.root, "docs", "deep"), 0)
         self.area.chmod("docs", "0750", True)
-        self.assertEqual(mode(os.path.join(self.root, "docs", "deep", "x.txt")), 0o750)
+        self.assertEqual(mode(os.path.join(self.root, "docs", "deep", "x.txt")), 0o640)
 
     def test_recursive_keeps_each_items_own_special_bits(self):
         self.write("docs/deep/x.txt", "x")
@@ -106,6 +109,72 @@ class ChmodTests(Tree):
         self.assertEqual(mode(os.path.join(self.root, "docs", "deep")), 0o700)
         self.assertNotEqual(mode(os.path.join(self.root, "docs", "deep", "d2", "d3")), 0o700)
         self.assertGreaterEqual(result["skipped"], 1)
+
+    def test_recursive_files_keep_execute_only_where_they_had_it(self):
+        self.write("docs/run.sh", "#!/bin/sh\n")
+        os.chmod(os.path.join(self.root, "docs", "run.sh"), 0o700)
+        os.chmod(os.path.join(self.root, "docs", "a.txt"), 0o666)
+        self.area.chmod("docs", "0751", True)
+        self.assertEqual(mode(os.path.join(self.root, "docs")), 0o751)
+        self.assertEqual(mode(os.path.join(self.root, "docs", "deep")), 0o751)
+        self.assertEqual(mode(os.path.join(self.root, "docs", "run.sh")), 0o751)
+        self.assertEqual(mode(os.path.join(self.root, "docs", "a.txt")), 0o640)
+        self.area.chmod("docs/a.txt", "0755", False)  # the top item: exactly as chosen
+        self.assertEqual(mode(os.path.join(self.root, "docs", "a.txt")), 0o755)
+
+    def test_errors_inside_are_skipped_and_the_walk_goes_on(self):
+        self.write("docs/b.txt", "b")
+        self.write("docs/deep/x.txt", "x")
+        real_stat, real_open = os.stat, os.open
+
+        def stat_(path, *a, **kw):
+            if path == "a.txt" and kw.get("dir_fd") is not None:
+                raise OSError(5, "Input/output error")
+            return real_stat(path, *a, **kw)
+
+        def open_(path, flags, *a, **kw):
+            if path == "deep" and kw.get("dir_fd") is not None and flags & sa._O_DIRECTORY:
+                raise OSError(40 if sys.platform.startswith("linux") else 62, "Too many links")
+            return real_open(path, flags, *a, **kw)
+        with mock.patch.object(sa.os, "stat", side_effect=stat_), \
+                mock.patch.object(sa.os, "open", side_effect=open_):
+            result = self.area.chmod("docs", "0700", True)
+        self.assertEqual(result["skipped"], 2)  # a.txt (stat failed), deep (open failed)
+        self.assertEqual(mode(os.path.join(self.root, "docs", "b.txt")), 0o600)
+        self.assertEqual(mode(os.path.join(self.root, "docs")), 0o700)
+
+    def test_as_root_a_folder_that_wont_open_is_never_changed_by_name(self):
+        self.write("docs/deep/x.txt", "x")
+        os.chmod(os.path.join(self.root, "docs", "deep"), 0o755)
+        real_open = os.open
+
+        def open_(path, flags, *a, **kw):
+            if path == "deep" and kw.get("dir_fd") is not None and flags & sa._O_DIRECTORY:
+                raise PermissionError(13, "Permission denied")
+            return real_open(path, flags, *a, **kw)
+        with mock.patch.object(sa.os, "geteuid", return_value=0), \
+                mock.patch.object(sa.os, "open", side_effect=open_), \
+                mock.patch.object(sa, "_chmod_entry") as by_name:
+            result = self.area.chmod("docs", "0700", True)
+        by_name.assert_not_called()
+        self.assertEqual(mode(os.path.join(self.root, "docs", "deep")), 0o755)
+        self.assertGreaterEqual(result["skipped"], 1)
+
+    def test_recursive_never_crosses_onto_another_disk(self):
+        self.write("docs/deep/x.txt", "x")
+        os.chmod(os.path.join(self.root, "docs", "deep"), 0o755)
+        real_stat = os.stat
+
+        def stat_(path, *a, **kw):
+            st = real_stat(path, *a, **kw)
+            if path == "deep" and kw.get("dir_fd") is not None:
+                return os.stat_result((st.st_mode, st.st_ino, st.st_dev + 1) + tuple(st)[3:])
+            return st
+        with mock.patch.object(sa.os, "stat", side_effect=stat_):
+            result = self.area.chmod("docs", "0700", True)
+        self.assertEqual(mode(os.path.join(self.root, "docs", "deep")), 0o755)
+        self.assertEqual(mode(os.path.join(self.root, "docs", "deep", "x.txt")), 0o644)
+        self.assertEqual(result["skipped"], 1)
 
     def test_a_file_with_recursive_is_just_the_file(self):
         self.assertEqual(self.area.chmod("docs/a.txt", "0600", True), counts(1))

@@ -566,7 +566,7 @@ class FilesTests(ContractCase):
         resp = client.get(self.q("/api/files/search", path="", q="A.TXT", content="0"))
         self.assertEqual(resp.status, 200)
         body = resp.json()
-        self.assertEqual(set(body), {"results", "truncated", "reason"})
+        self.assertEqual(set(body), {"results", "truncated", "reason", "skipped"})
         self.assertEqual((body["truncated"], body["reason"]), (False, None))
         self.assertEqual([r["path"] for r in body["results"]], ["docs/a.txt"])
         self.assertEqual(set(body["results"][0]),

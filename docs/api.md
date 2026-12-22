@@ -115,7 +115,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/files/move` `{from, to, name?}` | as above | `204`; `409 exists`; `400 into_itself`; `400 other_disk` |
 | `POST /api/files/copy` `{from, to, name?}` | as above | `201`; `409 exists`; `400 into_itself`; `400 too_deep`; `400 too_many`; `409 busy`; `507 no_space` |
 | `GET /api/files/info?path=` | session; `files` on | `{name, path, type, size, items, partial, mtime, ctime, created, mode, mode_octal, owner, group, link_inside, system}` |
-| `GET /api/files/search?path=&q=&content=0\|1` | session; `files` on | `{results:[{path, kind, size, mtime, line, snippet}], truncated, reason}` (see "Search") |
+| `GET /api/files/search?path=&q=&content=0\|1` | session; `files` on | `{results:[{path, kind, size, mtime, line, snippet}], truncated, reason, skipped}`; `429 busy` (see "Search") |
 | `POST /api/files/chmod` `{path, mode, recursive}` | session + origin + header; `files` on | `200 {changed, skipped, hard_links}`; `400 bad_mode`; `400 special_bits`; `400 is_link`; `409 hard_link`; `400 too_many` |
 | `POST /api/files/chown` `{path, owner, group, recursive}` | as above; root only | `200 {changed, skipped, hard_links}`; `403 not_elevated`; `400 unknown_user`; `400 unknown_group`; `400 is_link`; `409 hard_link` |
 | `GET /api/files/text?path=` | session; `files` and `editor` on | `{text, mtime_ns, size}`; `413 too_large` over 1 MiB; `415 not_text` |
@@ -382,12 +382,18 @@ any part of the name. `q` is 1–200 characters on one line, not only spaces (`4
 look like text (no NUL in the first 8 KiB) holding `q` as plain text, case-insensitive: `line` is
 the first matching line's number (from 1) and `snippet` that line, trimmed, at most 200 characters
 around the match; both are `null` for a name match. `kind` is `dir`, `file`, `link` or `other` as in
-a listing, `size` 0 except for files. The walk goes through descriptors, never follows a link, never
-crosses onto another disk (so `/proc`, `/sys` and network mounts are skipped when searching from
-`/`), skips folders it can't read, and goes at most 32 folders down. Contents are never read on a
-pseudo filesystem. Results come folder by folder, each folder's entries by name before its
-subfolders. It stops at 500 results (`truncated: true, reason: "limit"`) or after 20 s
-(`reason: "time"`); otherwise `truncated` is `false` and `reason` `null`. Hidden entries are
+a listing, `size` 0 except for files. The walk goes through descriptors, never follows a link,
+skips folders it can't read, and goes at most 32 folders down. It goes onto other local disks
+mounted below the folder (a btrfs subvolume, a ZFS dataset, a USB disk) but not onto system or
+network ones (`/proc`, `/sys`, `/dev`, NFS, SMB, AFP, WebDAV, sshfs and the like, told by the
+mount table: `/proc/self/mountinfo` on Linux, `mount` on macOS); `skipped` counts the folders left
+out that way. Contents are never read on a pseudo filesystem. Results come folder by folder, each
+folder's entries by name before its subfolders. At most 100 000 entries of one folder are read (the
+clock is checked as they are). It stops at 500 results or with a folder read only in part
+(`truncated: true, reason: "limit"`), after 20 s (`reason: "time"`), or when the same session
+starts another search (`reason: "cancelled"`, to a page that has stopped listening); otherwise
+`truncated` is `false` and `reason` `null`. One session runs one search at a time (a new one stops
+the last) and at most 4 sessions search at once; a fifth gets `429 busy`. Hidden entries are
 included (the web app filters them as the listing does).
 
 Permissions and owner: `chmod` sets the permission bits of `path` from `mode`, 3 or 4 octal digits
@@ -399,9 +405,14 @@ may clear setuid and setgid on a chown, as `chown` does. Only files and folders 
 (`400 not_a_file`); a link is refused (`400 is_link`), never followed, and the top folder can't be
 changed (`400 bad_path`). `recursive: true` (a JSON boolean; default `false`) on a folder also
 changes everything in it, contents before the folder itself, so a mode that takes away the way in
-still reaches everything; each item keeps its own special bits. Links, devices, FIFOs and sockets
-inside are skipped, as is what can't be changed (another account's file) and what lies over 64
-levels down; a folder that can't be opened even after its own change counts as one skipped. A tree
+still reaches everything; each item keeps its own special bits. For `chmod` the item itself and
+every folder inside get the mode exactly; a file inside gets its read and write bits, and its
+execute bits only if it already had an execute bit (like `chmod`'s `X`). Links, devices, FIFOs,
+sockets and anything on another disk mounted inside are skipped, as is what can't be changed
+(another account's file, a read error, an entry swapped for a link meanwhile) and what lies over
+64 levels down; the walk goes on and the counts come back. Without root, a folder that can't be
+opened is changed by name first (which may open it), and counts as one skipped if it still can't
+be; as root nothing is ever changed by name, so such a folder is skipped. A tree
 of over 100 000 items (counted in at most 30 s) is refused first (`400 too_many`). Running as root,
 a regular file with other names (hard links, `st_nlink > 1`) may be a system file linked into a
 user's folder: it is refused at the top (`409 hard_link`) and skipped inside, counted in both
