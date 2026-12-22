@@ -54,6 +54,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
+      - name: The server starts (its output, when it doesn't)
+        timeout-minutes: 2
+        run: python3 -c "from tests.contract import harness; r = harness.start_server('py'); print('listening on port', r.port); r.stop()"
       - name: Contract suite
         env:
           SA_SERVER: py
