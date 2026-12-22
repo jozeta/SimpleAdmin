@@ -32,6 +32,12 @@ namespace SimpleAdmin
             return (other[full] & mask) == (bytes[full] & mask);
         }
 
+        // Whether every address of this network is in the other one.
+        public bool IsWithin(Network other)
+        {
+            return prefix >= other.prefix && other.Contains(new IPAddress(bytes));
+        }
+
         public override string ToString()
         {
             return new IPAddress(bytes) + "/" + prefix.ToString(CultureInfo.InvariantCulture);

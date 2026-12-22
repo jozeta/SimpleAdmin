@@ -83,6 +83,64 @@ Describe 'Host and Origin rules' {
     }
 }
 
+Describe 'Reachability' {
+    BeforeAll {
+        # "reachable url internet" for a listener on $On ('dual ::' for an IPv6 socket that also takes IPv4).
+        function Get-Reach([string[]]$Nets, $Addresses, [string]$On, [string[]]$Shown = @(), [string]$Scheme = 'https') {
+            $dual = $On.StartsWith('dual ')
+            $address = [Net.IPAddress]::Parse($On.Replace('dual ', ''))
+            $listener = [SimpleAdmin.Listener]::new($address, $dual)
+            $known = $null
+            if ($null -ne $Addresses) { $known = [string[]]@($Addresses) }
+            $r = [SimpleAdmin.Reachability]::Of([SimpleAdmin.Net]::ParseNetworks($Nets), $known, $listener, $Shown, $Scheme, 8443)
+            "$($r['lan']['reachable']) $($r['lan']['url']) $($r['internet'])"
+        }
+        $script:unread = $null
+    }
+    It '<name>' -ForEach @(
+        @{ name = 'the default allow-list blocks the internet'; nets = 'private'; on = '0.0.0.0'; ips = '192.168.0.195'; want = 'True https://192.168.0.195:8443 blocked' }
+        @{ name = 'a public IPv6 address with a private allow-list is blocked'; nets = 'private'; on = 'dual ::'; ips = '192.168.0.195', '2a01:4f8::1'; want = 'True https://192.168.0.195:8443 blocked' }
+        @{ name = 'an open allow-list with a public IPv4 address is exposed'; nets = '0.0.0.0/0'; on = '0.0.0.0'; ips = '203.0.113.7'; want = 'True https://203.0.113.7:8443 exposed' }
+        @{ name = 'an open allow-list with a public IPv6 address is exposed'; nets = '::/0'; on = '::'; ips = '2a01:4f8::1'; want = 'True https://[2a01:4f8::1]:8443 exposed' }
+        @{ name = 'an open allow-list without a public address needs a port forward'; nets = '0.0.0.0/0'; on = '0.0.0.0'; ips = '192.168.0.195'; want = 'True https://192.168.0.195:8443 port_forward_only' }
+        @{ name = 'a carrier NAT address is reachable by other customers'; nets = '0.0.0.0/0'; on = '0.0.0.0'; ips = '100.64.3.4'; want = 'True https://100.64.3.4:8443 exposed' }
+        @{ name = 'a carrier NAT address outside the allow-list is not exposed'; nets = '8.0.0.0/8'; on = '0.0.0.0'; ips = '100.64.3.4'; want = 'False  port_forward_only' }
+        @{ name = 'admitting carrier NAT is not private only'; nets = '100.64.0.0/10'; on = '0.0.0.0'; ips = '192.168.0.5'; want = 'False  port_forward_only' }
+        @{ name = 'a listener on 127.0.0.2 is only this computer'; nets = '0.0.0.0/0', '::/0'; on = '127.0.0.2'; ips = '192.168.0.195'; want = 'False  blocked' }
+        @{ name = 'a listener on ::1 is only this computer'; nets = '0.0.0.0/0', '::/0'; on = '::1'; ips = '192.168.0.195'; want = 'False  blocked' }
+        @{ name = 'a loopback-only allow-list is only this computer'; nets = '127.0.0.1/32'; on = '0.0.0.0'; ips = '192.168.0.195'; want = 'False  blocked' }
+        @{ name = 'a specific address is the URL'; nets = 'private'; on = '10.0.0.5'; ips = '192.168.0.195', '10.0.0.5'; want = 'True https://10.0.0.5:8443 blocked' }
+        @{ name = 'a specific address outside the allow-list is not reachable'; nets = '192.168.0.0/16'; on = '10.0.0.5'; ips = '192.168.0.5', '10.0.0.5'; want = 'False  blocked' }
+        @{ name = 'a specific public address is exposed'; nets = '0.0.0.0/0'; on = '203.0.113.7'; ips = '192.168.0.5'; want = 'True https://203.0.113.7:8443 exposed' }
+        @{ name = 'a specific private address hides the public one'; nets = '0.0.0.0/0'; on = '192.168.0.5'; ips = '192.168.0.5', '203.0.113.9'; want = 'True https://192.168.0.5:8443 port_forward_only' }
+        @{ name = 'a mapped listener address is IPv4'; nets = '0.0.0.0/0'; on = '::ffff:203.0.113.7'; ips = '192.168.0.5'; want = 'True https://203.0.113.7:8443 exposed' }
+        @{ name = 'no usable address: reachable, without a URL'; nets = 'private'; on = 'dual ::'; ips = 'fe80::1'; want = 'True  blocked' }
+        @{ name = 'IPv4 comes before IPv6 in the URL'; nets = 'private'; on = 'dual ::'; ips = 'fd00::5', '192.168.0.9', 'fe80::1'; want = 'True https://192.168.0.9:8443 blocked' }
+        @{ name = 'an IPv6-only listener serves only IPv6'; nets = '0.0.0.0/0'; on = '::'; ips = '203.0.113.7', 'fd00::5'; want = 'False  port_forward_only' }
+        @{ name = 'an IPv4 listener ignores IPv6 addresses'; nets = '0.0.0.0/0', '::/0'; on = '0.0.0.0'; ips = '192.168.0.5', '2a01:4f8::1'; want = 'True https://192.168.0.5:8443 port_forward_only' }
+        @{ name = 'an unseen IPv6 address is not assumed'; nets = '::/0'; on = 'dual ::'; ips = '192.168.0.5'; want = 'False  port_forward_only' }
+        @{ name = 'mapped allow-list networks never admit anyone'; nets = 'private', '::ffff:0:0/96'; on = 'dual ::'; ips = '203.0.113.7'; want = 'False  blocked' }
+        @{ name = 'mapped interface addresses are unwrapped'; nets = '0.0.0.0/0'; on = 'dual ::'; ips = '::ffff:203.0.113.7'; want = 'True https://203.0.113.7:8443 exposed' }
+        @{ name = 'the URL is an address inside the allow-list'; nets = '10.0.0.0/8'; on = '0.0.0.0'; ips = '192.168.0.5', '10.0.0.5'; want = 'True https://10.0.0.5:8443 blocked' }
+        @{ name = 'multicast and reserved addresses are not public'; nets = '0.0.0.0/0'; on = '0.0.0.0'; ips = '224.0.0.5', '240.0.0.1'; want = 'True https://224.0.0.5:8443 port_forward_only' }
+    ) {
+        Get-Reach $nets $ips $on | Should -BeExactly $want
+    }
+    It 'prefers an address the page shows, and says http without HTTPS' {
+        Get-Reach 'private' @('192.168.0.5', '192.168.0.9') '0.0.0.0' @('192.168.0.9') 'http' | Should -BeExactly 'True http://192.168.0.9:8443 blocked'
+    }
+    It 'assumes the worst when the addresses can''t be read' {
+        Get-Reach '0.0.0.0/0' $unread '0.0.0.0' @('192.168.0.9') | Should -BeExactly 'True https://192.168.0.9:8443 exposed'
+        Get-Reach '10.0.0.0/8' $unread '0.0.0.0' @('192.168.0.9') | Should -BeExactly 'True  blocked'
+        Get-Reach '0.0.0.0/0' $unread '127.0.0.1' | Should -BeExactly 'False  blocked'
+    }
+    It 'reads every address of this computer but loopback' {
+        $found = [SimpleAdmin.Addresses]::OfInterfaces()
+        $want = @(Get-NetIPAddress | ForEach-Object { ($_.IPAddress -split '%')[0] } | Where-Object { $_ -notmatch '^127\.' -and $_ -ne '::1' } | Sort-Object -Unique)
+        @($found | Sort-Object -Unique) -join ' ' | Should -BeExactly ($want -join ' ')
+    }
+}
+
 Describe 'ConnectionSlots' {
     It 'takes 24 connections from one address, an IPv6 /64 counting as one' {
         $slots = [SimpleAdmin.ConnectionSlots]::new()

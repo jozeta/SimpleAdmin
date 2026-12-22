@@ -303,6 +303,8 @@ namespace SimpleAdmin
         public readonly IdleTracker Idle;
 
         Socket listener;
+        Listener listening;
+        string[] interfaceAddresses;  // read once at start, for the reachability indicator
         volatile bool stopping;
         readonly ManualResetEvent stopRequested = new ManualResetEvent(false);
         readonly ConnectionSlots slots = new ConnectionSlots();
@@ -346,6 +348,8 @@ namespace SimpleAdmin
                     throw new ServerStartException("Port " + o.Port + " can't be used: another program holds it or Windows reserves it. Change PORT in the settings at the top of this file.");
                 throw new ServerStartException("Could not listen on " + o.Bind + " port " + o.Port + " (" + e.Message + ").");
             }
+            listening = Listener.Of(socket);
+            interfaceAddresses = Addresses.OfInterfaces();
             listener = socket;
             Idle.Touch();  // the idle clock starts when the server is listening
             Thread accept = new Thread(AcceptLoop);
@@ -877,7 +881,8 @@ namespace SimpleAdmin
                 features[name] = !o.Features.TryGetValue(name, out on) || on;
             }
             return Obj("hostname", o.Hostname, "os", Get(info, "os"), "os_version", Get(info, "os_version"),
-                "uptime_s", Get(info, "uptime_s"), "ips", o.Ips, "elevated", Get(info, "elevated"),
+                "uptime_s", Get(info, "uptime_s"), "ips", o.Ips,
+                "reach", Reachability.Of(o.Networks, interfaceAddresses, listening, o.Ips, scheme, o.Port), "elevated", Get(info, "elevated"),
                 "features", features, "version", o.Version, "idle_timeout_s", Number(o.IdleTimeoutSeconds),
                 "session_timeout_s", Number(o.SessionTimeoutSeconds),
                 "refresh", Obj("dashboard_s", Number(o.DashboardRefreshSeconds), "processes_s", Number(o.ProcessesRefreshSeconds)),

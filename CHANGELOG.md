@@ -16,6 +16,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Windows: the console (and `LOG_FILE`) says who logged in and out, and which addresses failed to, at most once a minute per address.
 - Windows (security): one device on the network can no longer take every connection: at most 24 from one address (IPv6: one /64), within the overall 64.
 - Windows (security): the login back-off is the one of the macOS/Linux server since 0.8.0: a few devices failing to log in can no longer hold everyone else back (past 60 failures in 15 minutes, addresses with fewer than 2 failures of their own share one try every 20 s), no 15 minutes hold more than 217 failed attempts however many addresses are used, and someone who logged in within the hour can mistype once.
+- Windows: the dashboard's system card says whether other devices on the local network, and the internet, can reach SimpleAdmin, as on macOS and Linux.
 - The repository keeps LF line endings (`.gitattributes`), so a Windows checkout builds the same `dist/` files.
 
 ## 0.8.0 (2026-12-22)

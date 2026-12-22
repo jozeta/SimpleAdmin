@@ -171,7 +171,8 @@ listening socket, not from the `BIND` text: its family, its bound address (an IP
 counts as IPv4) and whether an IPv6 socket is dual-stack. Every IPv6 unspecified spelling of `BIND`
 (`::`, `::0`, `0::0`) is bound dual-stack; a host name is judged by the address it resolved to. The
 address set is every address on every interface, read once at start-up (macOS: `ifconfig -a`;
-Linux: `ip -o addr show`, else `/proc/net/if_inet6` plus `ifconfig -a`); it is used only here, not
+Linux: `ip -o addr show`, else `/proc/net/if_inet6` plus `ifconfig -a`; Windows: the network
+interfaces' unicast addresses); it is used only here, not
 for `ips` or the certificate names. The served addresses are the bound address when it is specific;
 otherwise the non-loopback addresses of the set (IPv4-mapped ones unwrapped) of the served families:
 IPv4 for an IPv4 socket (or `::ffff:0.0.0.0`), IPv6 for an IPv6-only socket, both for a dual-stack
@@ -195,8 +196,7 @@ interface addresses can't be read, the answer gives the benefit of the doubt: `l
 used for `ips` is not put in the certificate names. The server works this out from its own socket,
 settings and addresses; it sends no request to any outside host. It sees direct connections only: a
 tunnel (cloudflared, ngrok), a reverse proxy, or a router port forward that rewrites the client
-address can expose SimpleAdmin without it showing here. (The Windows server will
-implement it when it is built.) `idle_timeout_s` is `IDLE_TIMEOUT_MINUTES * 60` (default 1800; 0 = never).
+address can expose SimpleAdmin without it showing here. `idle_timeout_s` is `IDLE_TIMEOUT_MINUTES * 60` (default 1800; 0 = never).
 `IDLE_TIMEOUT_MINUTES` accepts fractions, so `idle_timeout_s` is a number that need not be a whole
 one (it is sent as an integer when it is whole). `refresh` is `DASHBOARD_REFRESH_SECONDS` (how
 often `WS /ws/stats` pushes a frame, default 2) and `PROCESSES_REFRESH_SECONDS` (how often the

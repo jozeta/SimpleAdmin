@@ -9,6 +9,7 @@ namespace SimpleAdmin
     using System.Management.Automation;
     using System.Management.Automation.Runspaces;
     using System.Net;
+    using System.Net.NetworkInformation;
     using System.Net.Sockets;
     using System.Threading;
 
@@ -200,6 +201,22 @@ namespace SimpleAdmin
             if (address == null || IPAddress.IsLoopback(address) || address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any)) return;
             string text = Net.Normalize(address).ToString();
             if (!found.Contains(text)) found.Add(text);
+        }
+
+        // Every non-loopback address on every interface, or null when no full list can be read. Used
+        // only for the reachability indicator: it can hold temporary IPv6 addresses, so it must
+        // never feed the certificate names.
+        public static string[] OfInterfaces()
+        {
+            List<string> found = new List<string>();
+            try
+            {
+                foreach (NetworkInterface card in NetworkInterface.GetAllNetworkInterfaces())
+                    foreach (UnicastIPAddressInformation info in card.GetIPProperties().UnicastAddresses) Add(found, info.Address);
+            }
+            catch (Exception) { return null; }
+            // Nothing but loopback is no evidence of a complete list: assume the worst instead.
+            return found.Count > 0 ? found.ToArray() : null;
         }
 
         // The addresses for the "Listening on" lines: the LAN addresses when bound to all of
