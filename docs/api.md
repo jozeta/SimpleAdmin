@@ -927,11 +927,12 @@ installed or a request is pending. SimpleAdmin isn't a service, so it doesn't st
 
 ## Terminal
 
-Implemented by the Python server (macOS and Linux); the Windows server gets it with ConPTY (contract
-tests skip for `ps` until then). `WS /ws/terminal` starts `SHELL` from the settings, or the
+Implemented by both servers. `WS /ws/terminal` starts `SHELL` from the settings, or the
 account's login shell (`/bin/sh` if it has none), as a login shell in a new pseudo-terminal of
 `cols` × `rows` (default 80 × 24), in the home folder, with `TERM=xterm-256color`,
-`COLORTERM=truecolor` and a UTF-8 locale.
+`COLORTERM=truecolor` and a UTF-8 locale. On Windows it is `SHELL` (a path, or a program in `PATH`)
+or Windows PowerShell, in a pseudo-console (ConPTY; `501 not_supported` before Windows 10 version
+1809), in the user's folder, with the environment a new window gets rather than SimpleAdmin's own.
 
 - Client → server: **binary** frames are input bytes (each one is activity for the idle timeout,
   except the terminal's own answers to queries in the output, such as a cursor-position report);
@@ -946,14 +947,16 @@ account's login shell (`/bin/sh` if it has none), as a login shell in a new pseu
   stuck sending to a slow client is cut a second later. Closing the socket ends the shell: SIGHUP
   to it and to the program in the foreground, SIGKILL after 2 s to either if still there, and
   stopping waits for that. Programs the user detached (`nohup`, `disown`, a background job) keep
-  running, as after closing an SSH session.
+  running, as after closing an SSH session. On Windows the console is closed, which ends the
+  programs in it, and a shell still there after 2 s is ended by force; programs with a window of
+  their own keep running. Its `code` is never negative.
 - At most 8 terminals are open at once (`503 busy` before the upgrade).
 
 ### Saved commands
 
-Implemented by the Python server (macOS and Linux); the Windows server follows (contract tests skip
-for `ps`). The Terminal's saved commands, one list for everyone who signs in, kept in
-`STATE_DIR/terminal-commands.json` (mode 0600, the folder 0700; written to a temporary file and
+Implemented by both servers. The Terminal's saved commands, one list for everyone who signs in, kept in
+`STATE_DIR/terminal-commands.json` (mode 0600, the folder 0700; on Windows the file is
+for the account alone; written to a temporary file and
 renamed over the old one, never through a link). Feature `terminal`; the `POST` is refused in
 read-only mode like every change.
 

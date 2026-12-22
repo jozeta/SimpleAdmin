@@ -51,6 +51,9 @@ namespace SimpleAdmin
         public double SessionTimeoutSeconds = 1800;
         public double DashboardRefreshSeconds = 2;
         public double ProcessesRefreshSeconds = 3;
+        public string Shell = "";
+        public int MaxTerminals = 8;
+        public string StateDir = "";
         public Network[] Networks = new Network[0];
         public string Version = "";
         public string Hostname = "";
@@ -271,7 +274,7 @@ namespace SimpleAdmin
         }
     }
 
-    public sealed class Server
+    public sealed partial class Server
     {
         const int MaxHead = 64 * 1024;
         const int MaxHeaders = 100;
@@ -290,7 +293,7 @@ namespace SimpleAdmin
         const string FeatureOffText = "This feature is turned off in the settings (FEATURES).";
         const string ReadOnlyText = "SimpleAdmin runs in read-only mode (READ_ONLY in its settings).";
         // The sections with a Windows backend: the others are reported off, so the menu hides them.
-        static readonly HashSet<string> Built = new HashSet<string>(StringComparer.Ordinal) { "dashboard", "processes", "services", "power" };
+        static readonly HashSet<string> Built = new HashSet<string>(StringComparer.Ordinal) { "dashboard", "processes", "terminal", "services", "power" };
         // ?auto=1 on these: a page refreshing itself, not activity
         static readonly HashSet<string> AutoRefreshPaths = new HashSet<string>(StringComparer.Ordinal) {
             "/api/processes", "/api/processes/ports", "/api/updates", "/api/updates/job", "/api/security" };
@@ -314,6 +317,7 @@ namespace SimpleAdmin
         readonly GpuReader gpu;
         readonly Processes processes = new Processes();
         readonly Power power;
+        readonly CommandStore commands;
         public readonly Sessions Sessions;
         public readonly IdleTracker Idle;
 
@@ -335,6 +339,7 @@ namespace SimpleAdmin
             Idle = new IdleTracker(options.IdleTimeoutSeconds);
             Sessions = new Sessions(options.SessionTimeoutSeconds);
             gpu = new GpuReader(actions);
+            commands = new CommandStore(options.StateDir);
             power = new Power(delegate () { return null; });
         }
 
@@ -382,14 +387,17 @@ namespace SimpleAdmin
             return stopRequested.WaitOne(milliseconds) || Idle.Expired();
         }
 
-        // Stops listening, lets open WebSockets send their close (at most 1 s), then ends every
-        // connection and session.
+        // Stops listening, lets open WebSockets send their close (at most 1 s, with terminals open
+        // long enough to end their shells), then ends every connection and session.
         public void Stop()
         {
             stopping = true;
             stopRequested.Set();
             if (listener != null) { try { listener.Close(); } catch (Exception) { } }
-            DateTime until = DateTime.UtcNow.AddSeconds(1);
+            CutTerminals(null);
+            bool shells;
+            lock (terminalGate) { shells = terminals.Count > 0; }
+            DateTime until = DateTime.UtcNow.AddMilliseconds(shells ? TerminalCutMs + TerminalGraceMs + 1000 : 1000);
             while (Interlocked.CompareExchange(ref wsCount, 0, 0) > 0 && DateTime.UtcNow < until) Thread.Sleep(20);
             Sessions.Clear();
             List<Connection> all;
@@ -723,7 +731,9 @@ namespace SimpleAdmin
             return new string[] { "Set-Cookie", value };
         }
 
-        object ReadJson(Connection c, Request r)
+        object ReadJson(Connection c, Request r) { return ReadJson(c, r, MaxJsonBody); }
+
+        object ReadJson(Connection c, Request r, int limit)
         {
             if (!string.IsNullOrEmpty(r.Header("Transfer-Encoding")))
                 throw new BadRequestException(400, "bad_request", "Chunked request bodies are not supported.");
@@ -732,7 +742,7 @@ namespace SimpleAdmin
             if (string.IsNullOrEmpty(text)) text = "0";
             if (!long.TryParse(text.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out length) || length < 0)
                 throw new BadRequestException(400, "bad_request", "Invalid Content-Length.");
-            if (length > MaxJsonBody) throw new BadRequestException(413, "too_large", "The request body is too large.");
+            if (length > limit) throw new BadRequestException(413, "too_large", "The request body is too large.");
             byte[] raw;
             c.Arm(BodyDeadlineMs);
             try { raw = c.Reader.ReadExact((int)length); }
@@ -751,6 +761,7 @@ namespace SimpleAdmin
             if (path == "/api/processes" || path.StartsWith("/api/processes/", StringComparison.Ordinal)) return "processes";
             if (path == "/api/services" || path.StartsWith("/api/services/", StringComparison.Ordinal)) return "services";
             if (path == "/api/power") return "power";
+            if (path == "/ws/terminal" || path.StartsWith("/api/terminal/", StringComparison.Ordinal)) return "terminal";
             return null;
         }
 
@@ -766,7 +777,7 @@ namespace SimpleAdmin
         // Routes the page asks for whatever the features say, without a Windows backend yet.
         static bool NotBuilt(string path)
         {
-            return path == "/api/security" || path == "/api/hardware" || path == "/api/terminal/commands"
+            return path == "/api/security" || path == "/api/hardware"
                 || path.StartsWith("/api/files/", StringComparison.Ordinal) || path.StartsWith("/api/updates/", StringComparison.Ordinal);
         }
 
@@ -785,7 +796,7 @@ namespace SimpleAdmin
         {
             string path = r.Path;
             string method = r.Method;
-            if (method == "GET" && !r.IsApi && path != "/ws/stats")
+            if (method == "GET" && !r.IsApi && path != "/ws/stats" && path != "/ws/terminal")
             {
                 Asset asset;
                 if (o.Assets.TryGetValue(path, out asset)) Respond(c, r, 200, asset.Body, asset.ContentType, null);
@@ -795,12 +806,12 @@ namespace SimpleAdmin
             string allowed;  // the methods this path answers
             switch (path)
             {
-                case "/api/session": case "/api/system": case "/api/stats": case "/ws/stats":
+                case "/api/session": case "/api/system": case "/api/stats": case "/ws/stats": case "/ws/terminal":
                 case "/api/security": case "/api/hardware": case "/api/sessions":
                 case "/api/processes": case "/api/processes/ports": case "/api/processes/info":
                 case "/api/services": case "/api/services/info": case "/api/services/scheduled":
                     allowed = "GET"; break;
-                case "/api/power": allowed = "GET POST"; break;
+                case "/api/power": case "/api/terminal/commands": allowed = "GET POST"; break;
                 case "/api/login": case "/api/logout": case "/api/keepalive": case "/api/stop":
                 case "/api/sessions/end": case "/api/processes/end": case "/api/processes/start":
                 case "/api/services/action": allowed = "POST"; break;
@@ -821,6 +832,7 @@ namespace SimpleAdmin
             if (path == "/api/session") { ApiSession(c, r); return; }
             if (path == "/api/login") { ApiLogin(c, r); return; }
             if (path == "/ws/stats") { WsStats(c, r); return; }
+            if (path == "/ws/terminal") { WsTerminal(c, r); return; }
             string token = Session(r);
             if (token == null) { SendJsonError(c, r, 401, "not_logged_in", "Log in first."); return; }
             if (method == "POST" && !PostChecksOk(r))
@@ -854,6 +866,7 @@ namespace SimpleAdmin
             {
                 case "/api/logout":
                     Sessions.Drop(token);
+                    CutTerminals(token);
                     Log.Say("Logged out (from " + r.Ip + ")");
                     Respond(c, r, 204, null, null, Cookie("", true));
                     break;
@@ -872,6 +885,7 @@ namespace SimpleAdmin
                 case "/api/sessions": SendJson(c, r, 200, Obj("sessions", Sessions.Listing(token)), null); break;
                 case "/api/sessions/end": EndSessions(c, r, token); break;
                 case "/api/power": ApiPower(c, r); break;
+                case "/api/terminal/commands": ApiCommands(c, r); break;
                 case "/api/keepalive": Respond(c, r, 204, null, null, null); break;
                 case "/api/stop":
                     r.Close = true;
@@ -987,6 +1001,7 @@ namespace SimpleAdmin
                 if (found == token) what = "its own session";
                 ended = new string[] { found };
             }
+            foreach (string gone in ended) CutTerminals(gone);
             Log.Say("Signed out " + what + " (by " + r.Ip + ")");
             if (Array.IndexOf(ended, token) >= 0) Respond(c, r, 204, null, null, Cookie("", true));
             else SendJson(c, r, 200, Obj("ended", ended.Length), null);
@@ -1158,12 +1173,14 @@ namespace SimpleAdmin
 
         // ---- WebSocket
 
-        void WsStats(Connection c, Request r)
+        // The session token if this upgrade request passes the checks, else null (answered).
+        string WsChecks(Connection c, Request r)
         {
             string token = Session(r);
-            if (token == null) { SendJsonError(c, r, 401, "not_logged_in", "Log in first."); return; }
-            if (!OriginOk(r)) { SendJsonError(c, r, 403, "bad_origin", "The request did not come from this page."); return; }
-            if (!FeatureOn(c, r)) return;
+            if (token == null) { SendJsonError(c, r, 401, "not_logged_in", "Log in first."); return null; }
+            if (!OriginOk(r)) { SendJsonError(c, r, 403, "bad_origin", "The request did not come from this page."); return null; }
+            if (o.ReadOnly && r.Path == "/ws/terminal") { SendJsonError(c, r, 403, "read_only_mode", ReadOnlyText); return null; }
+            if (!FeatureOn(c, r)) return null;
             string key = r.Header("Sec-WebSocket-Key") ?? "";
             bool upgrade = (r.Header("Upgrade") ?? "").ToLowerInvariant() == "websocket";
             bool connection = (r.Header("Connection") ?? "").ToLowerInvariant().Contains("upgrade");
@@ -1171,11 +1188,23 @@ namespace SimpleAdmin
             if (!(upgrade && connection && WebSocket.KeyOk(key) && version))
             {
                 SendJsonError(c, r, 400, "bad_request", "Expected a WebSocket upgrade.");
-                return;
+                return null;
             }
+            return token;
+        }
+
+        void WsAccept(Connection c, Request r)
+        {
             r.Close = true;
             Respond(c, r, 101, null, null, new string[] {
-                "Upgrade", "websocket", "Connection", "Upgrade", "Sec-WebSocket-Accept", WebSocket.AcceptKey(key) });
+                "Upgrade", "websocket", "Connection", "Upgrade", "Sec-WebSocket-Accept", WebSocket.AcceptKey(r.Header("Sec-WebSocket-Key") ?? "") });
+        }
+
+        void WsStats(Connection c, Request r)
+        {
+            string token = WsChecks(c, r);
+            if (token == null) return;
+            WsAccept(c, r);
             Interlocked.Increment(ref wsCount);
             try { WsLoop(c, token); }
             finally { Interlocked.Decrement(ref wsCount); }
@@ -1197,10 +1226,7 @@ namespace SimpleAdmin
         void WsLoop(Connection c, string token)
         {
             c.Socket.SendTimeout = WsSendTimeoutMs;
-            byte[] buffer = c.Reader.TakeBuffered();
-            int length = buffer.Length;
-            byte[] chunk = new byte[16384];
-            IAsyncResult pending = null;
+            WebSocketInput input = new WebSocketInput(c);
             double nextPush = 0;
             while (true)
             {
@@ -1218,27 +1244,15 @@ namespace SimpleAdmin
                 while (true)
                 {
                     WebSocketFrame frame;
-                    try { frame = WebSocket.TryReadFrame(buffer, 0, length); }
+                    try { frame = input.Next(); }
                     catch (WebSocketProtocolException e) { WsClose(c, e.Code); return; }
                     if (frame == null) break;
-                    Buffer.BlockCopy(buffer, frame.Length, buffer, 0, length - frame.Length);
-                    length -= frame.Length;
                     if (frame.Opcode == WebSocket.Close) { WsClose(c, 1000); return; }
                     if (frame.Opcode == WebSocket.Ping) WsSend(c, frame.Payload, WebSocket.Pong);
                     // Pongs and data frames from the client are ignored in this version.
                 }
-                if (pending == null) pending = c.Stream.BeginRead(chunk, 0, chunk.Length, null, null);
                 double waitSeconds = Math.Max(0.01, Math.Min(WsPollSeconds, nextPush - Clock.Monotonic()));
-                if (pending.AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(waitSeconds)))
-                {
-                    int read = c.Stream.EndRead(pending);
-                    pending = null;
-                    if (read <= 0) return;
-                    if (length + read > buffer.Length)
-                        Array.Resize(ref buffer, Math.Max(length + read, Math.Min(buffer.Length * 2 + 16384, WebSocket.MaxPayload + 16384)));
-                    Buffer.BlockCopy(chunk, 0, buffer, length, read);
-                    length += read;
-                }
+                if (!input.Wait(TimeSpan.FromSeconds(waitSeconds), null)) return;
             }
         }
     }

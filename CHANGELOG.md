@@ -22,6 +22,7 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Windows: **Processes** works: the list with CPU, memory and command lines, the tree, ports, details with working folder and open files, ending a program and starting a command. End asks a program's window to close; a program without a window can only be ended by force.
 - Windows: **Services** works: every Windows service with its state, details, and Start, Stop and Restart (as administrator). A service that other running services need isn't stopped; they are named instead. **Scheduled** lists Task Scheduler's tasks with their schedule, next and last run and result.
 - Windows: **Power** works: restart and shut down, as administrator, after a confirmation.
+- Windows: the **Terminal** works: PowerShell (or the shell in `SHELL`) in the browser, with the saved commands. It needs Windows 10 version 1809 or later.
 - Windows: the **Sessions** dialog works: see who is signed in and sign out one, the others or all.
 - Windows: the `READ_ONLY` setting: everything can be seen, nothing changed.
 - The repository keeps LF line endings (`.gitattributes`), so a Windows checkout builds the same `dist/` files.

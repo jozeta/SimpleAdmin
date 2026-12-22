@@ -69,6 +69,9 @@ function Invoke-SaMain {
     $options.DashboardRefreshSeconds = $settings.DashboardRefreshSeconds
     $options.ProcessesRefreshSeconds = $settings.ProcessesRefreshSeconds
     $options.ReadOnly = $settings.ReadOnly
+    $options.Shell = $settings.Shell
+    $options.MaxTerminals = $settings.MaxTerminals
+    $options.StateDir = $settings.StateDir
     $options.Networks = $settings.Networks
     $options.Version = $SaVersion
     $options.Hostname = $hostname

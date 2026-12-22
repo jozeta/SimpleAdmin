@@ -454,7 +454,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
         ]),
       );
     } else if (sec.id === "terminal") {
-      if (!terminal) terminal = createTerminal();
+      if (!terminal) terminal = createTerminal({ os: system.os, osVersion: system.os_version });
       terminal.attach(page);
       const shown = terminal;
       view = { destroy: () => shown.detach() };

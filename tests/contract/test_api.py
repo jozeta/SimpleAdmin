@@ -1238,14 +1238,22 @@ if __name__ == "__main__":
     unittest.main()
 
 
-@unittest.skipIf(KIND == "ps", "Windows terminal (ConPTY) follows the Windows server (CLAUDE.md)")
+def typed(posix, windows):
+    """What to type, with its Enter: for a POSIX shell, or for Windows PowerShell."""
+    return (windows + "\r" if KIND == "ps" else posix + "\n").encode()
+
+
+SIZE = '"$([Console]::WindowHeight) $([Console]::WindowWidth)"; '
+SHELL_START_S = 30.0 if KIND == "ps" else 10.0  # PowerShell takes its time on a busy computer
+
+
 class TerminalTests(ContractCase):
     def open(self, running, client, query="?cols=90&rows=20"):
         ws = running.ws("/ws/terminal" + query, client=client)
         self.addCleanup(ws.close)
         return ws
 
-    def output_until(self, ws, marker, timeout=10.0):
+    def output_until(self, ws, marker, timeout=SHELL_START_S):
         out = b""
         deadline = time.monotonic() + timeout
         while marker not in out:
@@ -1258,13 +1266,13 @@ class TerminalTests(ContractCase):
         running, client = self.logged_in()
         ws = self.open(running, client)
         self.assertEqual(ws.status, 101)
-        ws.send_binary(b"stty size; echo T$((2+3))\n")
+        ws.send_binary(typed("stty size; echo T$((2+3))", SIZE + '"T$(2+3)"'))
         self.assertIn(b"20 90", self.output_until(ws, b"T5"))
         ws.send_text(json.dumps({"type": "resize", "cols": 77, "rows": 33}))
         ws.send_text(json.dumps({"type": "a-later-message"}))  # unknown types are ignored
-        ws.send_binary(b"stty size; echo U$((2+4))\n")
+        ws.send_binary(typed("stty size; echo U$((2+4))", SIZE + '"U$(2+4)"'))
         self.assertIn(b"33 77", self.output_until(ws, b"U6"))
-        ws.send_binary(b"exit 4\n")
+        ws.send_binary(typed("exit 4", "exit 4"))
         deadline = time.monotonic() + 10
         while True:
             kind, data = ws.recv_message(max(0.1, deadline - time.monotonic()))
@@ -1278,18 +1286,18 @@ class TerminalTests(ContractCase):
     def test_a_burst_of_many_frames_is_all_read(self):
         running, client = self.logged_in()
         ws = self.open(running, client)
-        line = "echo " + "x" * 80 + " M$((6*7))M\n"
+        line = typed("echo " + "x" * 80 + " M$((6*7))M", "echo " + "x" * 80 + ' "M$(6*7)M"')
         frames = b""
-        for ch in line.encode():  # one key per frame, more than the server reads in one turn
+        for ch in line:  # one key per frame, more than the server reads in one turn
             mask = os.urandom(4)
             frames += bytes([0x82, 0x81]) + mask + bytes([ch ^ mask[0]])
         ws.sock.sendall(frames)  # all at once, then nothing more
-        self.assertIn(b"M42M", self.output_until(ws, b"M42M", timeout=5))
+        self.assertIn(b"M42M", self.output_until(ws, b"M42M", timeout=SHELL_START_S / 2))
 
     def test_closed_after_logout(self):
         running, client = self.logged_in()
         ws = self.open(running, client)
-        ws.send_binary(b"echo READY\n")
+        ws.send_binary(typed("echo READY", "echo READY"))
         self.output_until(ws, b"READY")
         self.assertEqual(client.post("/api/logout").status, 204)
         with self.assertRaises(ConnectionError):
@@ -1338,8 +1346,9 @@ class TerminalTests(ContractCase):
         stats = running.ws("/ws/stats", client=client)
         self.addCleanup(stats.close)
         ws = self.open(running, client)
-        ws.send_binary(b"while :; do echo tick; sleep 0.2; done\n")
-        self.output_until(ws, b"tick")
+        ws.send_binary(typed("while :; do echo tick$((1+1)); sleep 0.2; done",
+                             'while (1) { "tick$(1+1)"; sleep -m 200 }'))
+        self.output_until(ws, b"tick2")
 
         def fresh():
             """The idle time left in the next stats push, not one queued earlier."""
@@ -1365,6 +1374,11 @@ class TerminalTests(ContractCase):
     def pids(self, pattern):
         # pgrep directly, not through a shell: the shell's own command line holds the pattern
         # too, and dash (Ubuntu's sh) doesn't replace itself with pgrep
+        if KIND == "ps":
+            script = ("Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "
+                      "$_.CommandLine -like '*%s*' } | ForEach-Object { $_.ProcessId }" % pattern)
+            return subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                                  capture_output=True, text=True).stdout.split()
         return subprocess.run(["pgrep", "-f", pattern], capture_output=True,
                               text=True).stdout.split()
 
@@ -1374,7 +1388,7 @@ class TerminalTests(ContractCase):
             time.sleep(0.1)
         left = self.pids(pattern)
         for pid in left:
-            os.kill(int(pid), signal.SIGKILL)
+            os.kill(int(pid), getattr(signal, "SIGKILL", signal.SIGTERM))
         return left == []
 
     def test_logout_ends_a_terminal_that_floods_output(self):
@@ -1382,27 +1396,31 @@ class TerminalTests(ContractCase):
         ws = running.ws("/ws/terminal?cols=90&rows=20", client=client, rcvbuf=4096)
         self.addCleanup(ws.close)
         marker = f"SAFLOOD{os.getpid()}"
-        ws.send_binary(f"echo G$((1+1))O; yes {marker}\n".encode())
+        flood = f"yes {marker}"
+        if KIND == "ps":
+            flood = f"for /l %i in (0,0,1) do @echo {marker}"
+        ws.send_binary(typed(f"echo G$((1+1))O; {flood}", f'"G$(1+1)O"; cmd /c "{flood}"'))
         self.output_until(ws, b"G2O")  # only in the output once the line runs, not in its echo
         time.sleep(4)  # stop reading: the server's sends block once the buffers are full
-        self.assertTrue(self.pids(f"yes {marker}"))
+        self.assertTrue(self.pids(flood))
         self.assertEqual(client.post("/api/logout").status, 204)
-        self.assertTrue(self.gone_within(f"yes {marker}", 6), "the shell outlived the logout")
+        self.assertTrue(self.gone_within(flood, 6), "the shell outlived the logout")
 
     def test_stopping_kills_a_shell_that_ignores_the_hang_up(self):
         running, client = self.logged_in()
         ws = self.open(running, client)
         marker = str(7500000 + os.getpid() % 100000)
-        ws.send_binary(f"trap '' HUP; echo G$((1+1))O; sleep {marker}\n".encode())
+        wait = f"ping -t -w {marker} 127.0.0.1" if KIND == "ps" else f"sleep {marker}"
+        ws.send_binary(typed(f"trap '' HUP; echo G$((1+1))O; {wait}", f'"G$(1+1)O"; {wait}'))
         self.output_until(ws, b"G2O")
-        time.sleep(0.3)
-        self.assertTrue(self.pids(f"sleep {marker}"))
+        time.sleep(1 if KIND == "ps" else 0.3)
+        wait = marker if KIND == "ps" else wait  # Windows writes the program as PING.EXE
+        self.assertTrue(self.pids(wait))
         self.assertEqual(client.post("/api/stop").status, 202)
         self.assertIsNotNone(running.wait_exit(8), "server still running after /api/stop")
-        self.assertTrue(self.gone_within(f"sleep {marker}", 1), "the shell outlived SimpleAdmin")
+        self.assertTrue(self.gone_within(wait, 1), "the shell outlived SimpleAdmin")
 
 
-@unittest.skipIf(KIND == "ps", "Windows saved commands follow the Windows server (design D)")
 class TerminalCommandsTests(ContractCase):
     def test_save_read_and_refuse_a_stale_list(self):
         running, client = self.logged_in()
@@ -1416,7 +1434,13 @@ class TerminalCommandsTests(ContractCase):
         resp = client.post("/api/terminal/commands", {"version": 0, "commands": []})
         self.assertEqual((resp.status, resp.json()["error"]), (409, "stale"))
         state = running.tmp / "state" / "terminal-commands.json"
-        self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o600)
+        if KIND == "ps":  # this account alone, nothing inherited
+            acl = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                  "[IO.File]::GetAccessControl('%s').Sddl" % state],
+                                 capture_output=True, text=True).stdout
+            self.assertRegex(acl, r"D:PA?I?\(A;;FA;;;[^)]*\)\s*$")
+        else:
+            self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o600)
 
     def test_refusals(self):
         _, client = self.logged_in()
@@ -1634,7 +1658,6 @@ class MoreSettingsContractTests(ContractCase):
         self.assertLess(time.monotonic() - start, 10)
 
 
-@unittest.skipIf(KIND == "ps", "Windows terminal (ConPTY) follows the Windows server (CLAUDE.md)")
 class TerminalSettingsTests(ContractCase):
     def test_max_terminals_and_the_log_file(self):
         log = Path(tempfile.mkdtemp()) / "sa.log"
@@ -1661,9 +1684,10 @@ class NotOnWindowsYetTests(ContractCase):
         _, client = self.logged_in()  # every feature on in the settings
         features = client.get("/api/system").json()["features"]
         self.assertEqual([name for name, on in features.items() if on],
-                         ["dashboard", "processes", "services", "power"])
-        self.assertEqual(set(features) - {"dashboard", "processes", "services", "power"},
-                         {"files", "editor", "terminal", "logs", "users",
+                         ["dashboard", "processes", "terminal", "services", "power"])
+        self.assertEqual(set(features) - {"dashboard", "processes", "terminal", "services",
+                                           "power"},
+                         {"files", "editor", "logs", "users",
                           "updates"})
 
     def test_a_command_can_be_started_before_the_terminal_is_built(self):
@@ -1954,8 +1978,6 @@ class ReadOnlyContractTests(ContractCase):
             self.assertEqual((path, resp.status, resp.json()["error"]),
                              (path, 403, "read_only_mode"))
         self.assertEqual(client.post("/api/keepalive", {}).status, 204)
-        if KIND == "ps":  # until the Windows terminal
-            return
         resp = client.get("/ws/terminal", headers=WS_UPGRADE)
         self.assertEqual((resp.status, resp.json()["error"]), (403, "read_only_mode"))
 
@@ -1987,7 +2009,6 @@ class SessionsContractTests(ContractCase):
         self.assertEqual(resp.status, 204)
         self.assertEqual(me.get("/api/system").status, 401)
 
-    @unittest.skipIf(KIND == "ps", "until the Windows terminal")
     def test_ending_a_session_closes_its_terminal(self):
         running, me = self.logged_in()
         other = running.client()

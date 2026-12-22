@@ -2,7 +2,7 @@
 // in xterm.js over /ws/terminal. Binary frames carry keystrokes and output, text frames control
 // (resize out, exit in). The shell lives as long as the page: switching sections only detaches the
 // terminal, and coming back shows it again with its scrollback.
-//   createTerminal() -> {attach(page), detach(), destroy()}
+//   createTerminal({os, osVersion}) -> {attach(page), detach(), destroy()}
 // Output only ever reaches the page through xterm, which draws text, never markup.
 import { noteActivity } from "./api.js";
 import { h, icon } from "./dom.js";
@@ -119,7 +119,7 @@ const ANSWERED_CSI = [
 ];
 const ANSWERED_OSC = [4, 10, 11, 12];
 
-export function createTerminal() {
+export function createTerminal({ os, osVersion } = {}) {
   let term = null;
   let fit = null;
   let ws = null;
@@ -340,6 +340,8 @@ export function createTerminal() {
         allowNonHttpProtocols: false,
       },
       theme: colours(view),
+      // Windows' pseudo-console redraws lines itself when the size changes.
+      ...(os === "Windows" ? { windowsPty: { backend: "conpty", buildNumber: Number((/build (\d+)/.exec(osVersion || "") || [])[1]) || 19045 } } : {}),
     });
     fit = new FitAddon();
     term.loadAddon(fit);
