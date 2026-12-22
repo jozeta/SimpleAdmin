@@ -1425,11 +1425,45 @@ def _same_place(where, real):
     return sys.platform == "darwin" and bool(where) and _fold(where) == _fold(real)
 
 
+# macOS's O_SEARCH (sys/fcntl.h: O_EXEC | O_DIRECTORY), in the kernel since macOS 13 (Darwin 22).
+# A Python built with an older SDK (such as python.org's 3.9) leaves os.O_SEARCH out anyway.
+_DARWIN_O_SEARCH = 0x40000000 | 0x00100000
+_darwin_search = []  # the value once found to work; a refusal or a passing error isn't kept
+
+
 def _search_flag():
     """The open flag for a folder that is only passed through (needs no list permission):
-    Linux O_PATH, macOS O_SEARCH; 0 where this Python has neither (a build made with a macOS
-    SDK older than 13), and then such folders are opened for reading."""
-    return getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0)
+    Linux O_PATH, macOS O_SEARCH (its known value when this Python leaves it out, on macOS 13 or
+    later once the kernel has opened "/" with it as a folder); 0 where neither works, and then
+    such folders are opened for reading. An error other than the kernel refusing the flag is
+    raised, not taken as a refusal."""
+    flag = getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0)
+    if flag or sys.platform != "darwin":
+        return flag
+    if _darwin_search:
+        return _darwin_search[0]
+    try:
+        darwin = int(os.uname().release.split(".")[0])
+    except (ValueError, IndexError):
+        return 0
+    if darwin < 22:  # older kernels ignore the O_EXEC bit, so a probe would pass without it
+        return 0
+    try:
+        fd = os.open("/", _DARWIN_O_SEARCH | os.O_NOFOLLOW)
+    except OSError as e:
+        if e.errno in (errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP):
+            return 0
+        raise
+    try:
+        if not stat.S_ISDIR(os.fstat(fd).st_mode):
+            return 0
+    finally:
+        os.close(fd)
+    _darwin_search.append(_DARWIN_O_SEARCH)
+    return _DARWIN_O_SEARCH
+
+
+_search_flag.cache_clear = _darwin_search.clear  # for the tests
 
 
 def _not_listable():

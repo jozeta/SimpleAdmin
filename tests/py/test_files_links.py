@@ -2,8 +2,10 @@
 a link on the way, a temp file never shows what it is being filled with, a root copy keeps the
 hard-link rule, the editor never saves through a link, and a file is opened only relative to a
 checked folder."""
+import contextlib
 import os
 import stat
+import sys
 import unittest
 from unittest import mock
 
@@ -335,12 +337,67 @@ class SearchOnlyFolderTests(Tree):
             self.assertEqual((f.read(), size), (b"known", 5))
 
 
+@contextlib.contextmanager
+def without_o_search():
+    """This Python as if built with an SDK older than macOS 13: no os.O_SEARCH."""
+    had = hasattr(sa.os, "O_SEARCH")
+    old = getattr(sa.os, "O_SEARCH", None)
+    if had:
+        delattr(sa.os, "O_SEARCH")
+    sa._search_flag.cache_clear()
+    try:
+        yield
+    finally:
+        if had:
+            sa.os.O_SEARCH = old
+        sa._search_flag.cache_clear()
+
+
 class SearchFlagTests(Tree):
-    """Folders on the way are opened for search only: Linux has O_PATH, macOS O_SEARCH (in every
-    Python built with a macOS 13 or later SDK). CI on Ubuntu and macOS proves it here."""
+    """Folders on the way are opened for search only: Linux has O_PATH, macOS O_SEARCH (from os,
+    or its known value where this Python's SDK left it out). CI on Ubuntu and macOS proves it."""
 
     def test_this_platform_can_open_a_folder_for_search_only(self):
         self.assertTrue(sa._search_flag())
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS only")
+    def test_a_python_built_with_an_older_macos_sdk_still_gets_o_search(self):
+        # python.org's 3.9 lacks os.O_SEARCH; the kernel has it (sys/fcntl.h: O_EXEC|O_DIRECTORY).
+        with without_o_search():
+            self.assertEqual(sa._search_flag(), 0x40100000)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS only")
+    def test_a_kernel_that_refuses_the_flag_falls_back_to_reading(self):
+        real_open = os.open
+
+        def refusing(path, flags, *a, **k):
+            if flags & 0x40000000:
+                raise OSError(22, "Invalid argument")
+            return real_open(path, flags, *a, **k)
+        with without_o_search(), mock.patch.object(sa.os, "open", refusing):
+            self.assertEqual(sa._search_flag(), 0)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS only")
+    def test_macos_12_and_older_get_no_o_search(self):
+        # their kernels predate O_EXEC and ignore the bit, so a probe on "/" would pass anyway
+        with without_o_search(), mock.patch.object(sa.os, "uname",
+                                                   return_value=mock.Mock(release="21.6.0")):
+            self.assertEqual(sa._search_flag(), 0)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS only")
+    def test_a_passing_error_is_not_remembered(self):
+        real_open = os.open
+        calls = []
+
+        def busy(path, flags, *a, **k):
+            if flags & 0x40000000 and not calls:
+                calls.append(1)
+                raise OSError(24, "Too many open files")
+            return real_open(path, flags, *a, **k)
+        with without_o_search(), mock.patch.object(sa.os, "open", busy):
+            with self.assertRaises(OSError):
+                sa._search_flag()
+            self.assertEqual(sa._search_flag(), 0x40100000)
 
     def test_without_it_an_unlistable_folder_is_refused_plainly(self):
         if os.geteuid() == 0:
