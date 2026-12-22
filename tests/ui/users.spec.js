@@ -1,6 +1,6 @@
 // Browser tests for the Users section. The /api/users routes are stubbed with page.route (the
 // real server still answers login and /api/system); every test records the changes it sends.
-import { test, expect, login } from "./fixtures.js";
+import { test, expect, login, fetchReal } from "./fixtures.js";
 
 const NEEDS_ADMIN = "This needs administrator rights. Start SimpleAdmin as administrator (Windows) or with sudo (macOS/Linux).";
 
@@ -442,7 +442,7 @@ test("New user is greyed after a failed load and says why", async ({ page, serve
 // Reports the given OS in /api/system (the rest comes from the real server).
 async function reportOs(page, os) {
   await page.route("**/api/system", async (route) => {
-    const response = await route.fetch();
+    const response = await fetchReal(route);
     const json = await response.json();
     await route.fulfill({ response, json: { ...json, os } });
   });

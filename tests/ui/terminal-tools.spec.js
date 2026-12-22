@@ -1,6 +1,6 @@
 // Browser tests for the Terminal's tools (design D): preferences and saved commands. The shell is a
 // stand-in (page.routeWebSocket) that records what the page sends; the commands API is the real one.
-import { test, expect, login } from "./fixtures.js";
+import { test, expect, login, fetchReal } from "./fixtures.js";
 
 // A stand-in for /ws/terminal: `sent` collects the input the page sends (binary frames, as text).
 async function fakeShell(page) {
@@ -321,7 +321,7 @@ test("a slow refresh from before a save doesn't bring back the old list", async 
   await page.route("**/api/terminal/commands", async (route) => {
     if (!hold || route.request().method() !== "GET") return route.fallback();
     hold = false;
-    const old = await route.fetch();
+    const old = await fetchReal(route);
     held();
     await released;
     await route.fulfill({ response: old });

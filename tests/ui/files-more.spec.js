@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { test, expect, login } from "./fixtures.js";
+import { test, expect, login, fetchReal } from "./fixtures.js";
 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "sa-files-more-"));
 const HOSTILE = "<img src=x onerror=alert(1)>.txt";
@@ -254,7 +254,7 @@ test.describe("review fixes", () => {
   test("a question asked is withdrawn when anything changes, so a later tick can't skip it", async ({ page, server }) => {
     // docs flagged as a system folder: Apply asks first
     await page.route("**/api/files/info?*", async (route) => {
-      const res = await route.fetch();
+      const res = await fetchReal(route);
       route.fulfill({ response: res, json: { ...(await res.json()), system: true } });
     });
     const sent = [];
@@ -279,7 +279,7 @@ test.describe("review fixes", () => {
 
   test("a group change sends only the group, so owners inside stay", async ({ page, server }) => {
     await page.route("**/api/system", async (route) => {
-      const res = await route.fetch();
+      const res = await fetchReal(route);
       route.fulfill({ response: res, json: { ...(await res.json()), elevated: true } });
     });
     const sent = [];

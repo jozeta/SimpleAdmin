@@ -523,6 +523,27 @@ class ReachabilityTests(unittest.TestCase):
                 mock.patch.object(sa.socket, "getaddrinfo", side_effect=OSError):
             self.assertEqual(sa.local_ips(), ["192.168.0.5", "2a01:4f8::1"])
 
+    def test_a_hostname_lookup_that_hangs_is_given_up(self):
+        # GitHub's macOS machines (and a Mac whose name doesn't resolve) never answer it: the
+        # start-up must not wait for it
+        release = sa.threading.Event()
+        self.addCleanup(release.set)
+
+        def hang(*args, **kwargs):
+            release.wait(30)
+            return [(sa.socket.AF_INET, 0, 0, "", ("10.9.9.9", 0))]
+        with mock.patch.object(sa, "HOSTNAME_LOOKUP_S", 0.2), \
+                mock.patch.object(sa.socket, "getaddrinfo", side_effect=hang):
+            start = sa.time.monotonic()
+            got = sa.local_ips(probe_ipv6=False)
+            self.assertLess(sa.time.monotonic() - start, 2)
+        self.assertNotIn("10.9.9.9", got)
+
+    def test_a_quick_hostname_lookup_adds_its_addresses(self):
+        answer = [(sa.socket.AF_INET, 0, 0, "", ("10.9.9.9", 0))]
+        with mock.patch.object(sa.socket, "getaddrinfo", return_value=answer):
+            self.assertIn("10.9.9.9", sa.local_ips(probe_ipv6=False))
+
     def test_listener_family_limits_what_is_exposed(self):
         # An IPv4 socket listens on IPv4 only, so a public IPv6 address is not exposed.
         r = sa.reachability(cfg(nets=["0.0.0.0/0", "::/0"]), ["192.168.0.5", "2a01:4f8::1"],

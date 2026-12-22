@@ -77,7 +77,7 @@ STATE_DIR = "~/.simpleadmin"
 # Version and embedded web assets. The two markers below are replaced by build.py.
 import base64  # noqa: F401  (used by the generated ASSETS block)
 
-__version__ = "0.7.1"
+__version__ = "0.7.2"
 
 ASSETS = {
     '/assets/app.css': (
@@ -21423,6 +21423,27 @@ class StatsSampler:
         return body
 
 
+# Looking up this computer's own name can hang (no network, a name no DNS server knows, GitHub's
+# macOS machines): the start-up waits this long for it, then goes on without those addresses.
+HOSTNAME_LOOKUP_S = 2.0
+
+
+def _hostname_addresses():
+    """The addresses this computer's name resolves to, or [] when that takes too long or fails.
+    The lookup runs in a daemon thread: one that never returns can't hold anything up."""
+    result = []
+
+    def look():
+        try:
+            result.extend(info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None))
+        except (OSError, UnicodeError):
+            pass
+    worker = threading.Thread(target=look, daemon=True)
+    worker.start()
+    worker.join(HOSTNAME_LOOKUP_S)
+    return [] if worker.is_alive() else list(result)
+
+
 def local_ips(probe_ipv6=True):
     """Non-loopback IPv4 and IPv6 addresses of this machine.
 
@@ -21449,11 +21470,8 @@ def local_ips(probe_ipv6=True):
                 add(sock.getsockname()[0])
         except OSError:
             pass
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None):
-            add(info[4][0])
-    except OSError:
-        pass
+    for ip in _hostname_addresses():
+        add(ip)
     return found
 
 
@@ -30924,6 +30942,7 @@ import re
 import select
 import signal
 import socket
+import socketserver
 import ssl
 import stat
 import subprocess
@@ -32767,7 +32786,11 @@ class Server(ThreadingHTTPServer):
         if self.address_family == socket.AF_INET6 and _is_unspecified(self.settings.bind):
             # every spelling of "::" is dual-stack, whatever the OS default is
             self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-        super().server_bind()
+        # not HTTPServer.server_bind: its getfqdn looks up this computer's name with no time
+        # limit (for 0.0.0.0), which can hang the start-up; the name read at start does instead
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = self.hostname
+        self.server_port = self.server_address[1]
         self.listener = listener_of(self.socket)
 
     def server_close(self):

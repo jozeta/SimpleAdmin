@@ -1,4 +1,4 @@
-import { test, expect, login } from "./fixtures.js";
+import { test, expect, login, fetchReal } from "./fixtures.js";
 
 test("login then dashboard shows three charts and system card", async ({ page, server }) => {
   await login(page, server);
@@ -98,7 +98,7 @@ test("percentage graphs keep a 0-100 % axis however quiet the machine is", async
 // Pass the real /api/system through with `reach` replaced (undefined removes it).
 async function rewriteReach(page, reach) {
   await page.route("**/api/system", async (route) => {
-    const response = await route.fetch();
+    const response = await fetchReal(route);
     const body = await response.json();
     if (reach === undefined) delete body.reach; else body.reach = reach;
     await route.fulfill({ response, json: body });

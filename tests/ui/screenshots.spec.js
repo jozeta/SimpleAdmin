@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { test, login } from "./fixtures.js";
+import { test, login, fetchReal } from "./fixtures.js";
 
 const USERS = {
   elevated: true,
@@ -48,7 +48,7 @@ const SENSORS = {
 };
 async function fakeMachine(page, system = {}) {
   await page.route("**/api/system", async (route) => {
-    const res = await route.fetch();
+    const res = await fetchReal(route);
     const body = { ...(await res.json()), hostname: "studio-server", os: "Linux", os_version: "Ubuntu 24.04.1 LTS", uptime_s: 12 * 86400 + 3 * 3600 + 41 * 60, elevated: true,
       ips: ["192.168.1.20", "fd00::20"], reach: { lan: { reachable: true, url: "https://192.168.1.20:8443" }, internet: "blocked" }, ...system };
     await route.fulfill({ response: res, json: body });
@@ -297,7 +297,7 @@ test.describe("sections", () => {
     await page.route("**/api/files/search?*", (route) => route.fulfill({ json: SEARCH }));
     // The real file's details, with a made-up owner in place of the account that runs the tests.
     await page.route("**/api/files/info?*", async (route) => {
-      const res = await route.fetch();
+      const res = await fetchReal(route);
       await route.fulfill({ response: res, json: { ...(await res.json()), owner: "anna", group: "anna" } });
     });
     await page.route("**/api/sessions", (route) => route.fulfill({ json: SESSIONS }));

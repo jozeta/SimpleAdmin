@@ -9,6 +9,7 @@ import re
 import select
 import signal
 import socket
+import socketserver
 import ssl
 import stat
 import subprocess
@@ -1852,7 +1853,11 @@ class Server(ThreadingHTTPServer):
         if self.address_family == socket.AF_INET6 and _is_unspecified(self.settings.bind):
             # every spelling of "::" is dual-stack, whatever the OS default is
             self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-        super().server_bind()
+        # not HTTPServer.server_bind: its getfqdn looks up this computer's name with no time
+        # limit (for 0.0.0.0), which can hang the start-up; the name read at start does instead
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = self.hostname
+        self.server_port = self.server_address[1]
         self.listener = listener_of(self.socket)
 
     def server_close(self):

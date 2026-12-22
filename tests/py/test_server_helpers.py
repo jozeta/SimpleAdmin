@@ -2,6 +2,7 @@ import ipaddress
 import socket
 import time
 import unittest
+from unittest import mock
 
 from tests.helpers import load_built_python
 
@@ -232,6 +233,14 @@ class ServerListenerTests(unittest.TestCase):
                            "host", ["127.0.0.1"])
         self.addCleanup(server.server_close)
         return server
+
+    def test_binding_never_looks_up_the_computers_name(self):
+        # http.server's server_bind asks getfqdn, which for 0.0.0.0 resolves this computer's own
+        # name with no time limit: a start-up could hang there
+        with mock.patch.object(sa.socket, "getfqdn", side_effect=AssertionError("looked up")):
+            server = self.serve("0.0.0.0")
+        self.assertEqual(server.server_name, "host")
+        self.assertEqual(server.server_port, server.server_address[1])
 
     def test_listener_reflects_ipv4_loopback_socket(self):
         server = self.serve("127.0.0.1")

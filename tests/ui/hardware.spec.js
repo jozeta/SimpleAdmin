@@ -1,5 +1,5 @@
 // The dashboard's Hardware and Temperatures cards (design E1 and E2).
-import { test, expect, login } from "./fixtures.js";
+import { test, expect, login, fetchReal } from "./fixtures.js";
 
 const HW = {
   cpu: { model: "Test CPU 9000", cores: 4, threads: 8 },
@@ -36,7 +36,7 @@ async function rewriteStats(page, change) {
 // The real /api/system with some fields replaced.
 async function rewriteSystem(page, change) {
   await page.route("**/api/system", async (route) => {
-    const res = await route.fetch();
+    const res = await fetchReal(route);
     route.fulfill({ response: res, json: { ...(await res.json()), ...change } });
   });
 }

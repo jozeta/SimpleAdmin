@@ -146,7 +146,7 @@ tests/
   sanitizer, never `innerHTML`; no `eval`; no third-party requests (self-host libraries in `vendor/`).
 - Keep CI (`.github/workflows/ci.yml`) green; record user-visible changes under "Unreleased" in
   `CHANGELOG.md`.
-- The version lives in `VERSION` (0.7.1) and is embedded into both dist files by `build.py`. The UI
+- The version lives in `VERSION` (0.7.2) and is embedded into both dist files by `build.py`. The UI
   footer/About shows it. Bump it on every push that changes the app (patch: fixes, minor: features
   and milestones, major: breaking changes), and in the same commit move "Unreleased" under the new
   version and update the README's version and "What's new".

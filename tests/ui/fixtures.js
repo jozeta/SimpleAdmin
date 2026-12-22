@@ -72,3 +72,14 @@ export async function login(page, server) {
 }
 
 export { expect };
+
+// route.fetch() for a test that changes a real answer. Playwright's client can reuse a kept-alive
+// connection the server has just closed and get ECONNRESET: that request is sent once more.
+export async function fetchReal(route) {
+  try {
+    return await route.fetch();
+  } catch (err) {
+    if (!/ECONNRESET|socket hang up/.test(String(err && err.message))) throw err;
+    return route.fetch();
+  }
+}

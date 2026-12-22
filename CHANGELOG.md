@@ -4,6 +4,11 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+## 0.7.2 (2026-12-22)
+
+- Fixed: SimpleAdmin could hang at start-up, before printing anything, where looking up the computer's own name never answers (no network, a name no DNS server knows). It now waits at most 2 seconds for it and starts without those addresses.
+- Tests: a reset connection in the browser tests is retried once, and the contract harness shows where a server that hangs at start-up is stuck.
+
 ## 0.7.1 (2026-12-22)
 
 - Fixed: on Linux, a process's details counted an open file that closed while they were read (for SimpleAdmin itself, the one used to read the list), so the total was one more than the files listed.
