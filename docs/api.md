@@ -1020,16 +1020,17 @@ The server calls the limiter before it compares the password, so parallel reques
   even the right password gets `429`.
 - A successful login resets the count for that address.
 - Global fallback: while more than 30 failures across all addresses lie within the last 15 minutes,
-  an address that already has 2 failures of its own waits at least 60 s. An address with fewer
-  (and one that logged in within the hour) may still try, so a few addresses guessing can't lock
-  the owner out. Past 60 failures in the window, an address with failures of its own waits at
-  least 60 s, and one without any may try only when a shared allowance has room: one try every
-  20 s across all such addresses, at most 3 saved up (otherwise the answer's `retry_after` is the
-  time to the next one, at most 20 s). Taking address after address so gets at most about
-  60 + 3 + 45 guesses per 15 minutes in all. The owner on a clean address gets a try within about
-  20 s, unless an attacker using fresh addresses takes each one first.
-- An address that logged in within the hour is exempt from the global waits (not from its own
-  back-off) until it has 3 failures since that login, so a typo doesn't lose the exemption.
+  an address that already has 2 failures of its own may try only with a try from one shared
+  allowance: one every 20 s, at most 3 saved up. Past 60 failures every address needs one. An
+  address inside its own back-off waits that first. `retry_after` is always the real time until
+  the address can try again (its own wait, or the next shared try, at most 20 s), never a wait
+  that renews for ever.
+- So the total of guesses is bounded, about 60 + 3 + 45 per 15 minutes however many addresses
+  are used. During a sustained attack from many addresses on the network the owner still gets
+  tries from the shared allowance, but an attacker taking fresh addresses competes for them: the
+  owner may be slowed down, never locked out for good.
+- An address that logged in within the hour is exempt from the global fallback (not from its own
+  back-off) until its first failure.
 
 ## Network allow-list
 

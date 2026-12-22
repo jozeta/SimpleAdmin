@@ -42,16 +42,14 @@ class LoginLimiter:
     """Login back-off. attempt() counts a try up front, so parallel requests can't beat it.
 
     Each key gets 4 free failures, then a wait of 30 s doubling to 900 s. When more than
-    GLOBAL_MAX failures land inside GLOBAL_WINDOW across all keys, a key with GLOBAL_ALLOWANCE
-    failures of its own waits >= 60 s. Keys with fewer (the owner, who hasn't been guessing) may
-    still try, so a few addresses on the network can't lock everyone out. Past GLOBAL_CEILING
-    failures, a key with failures of its own always waits, and a key without any may try only
-    with a token from one shared bucket (one every BUCKET_EVERY seconds, at most BUCKET_SIZE
-    saved). An attacker taking address after address (or pushing keys out of the table) so gets
-    at most GLOBAL_CEILING + BUCKET_SIZE + GLOBAL_WINDOW / BUCKET_EVERY guesses a window, and the
-    owner on a clean address waits at most BUCKET_EVERY, unless the attacker takes that token
-    first. A key that logged in within GOOD_TTL is exempt from the global waits until it has
-    GOOD_MISSES failures, so a typo doesn't lose that.
+    GLOBAL_MAX failures land inside GLOBAL_WINDOW across all keys, a key that has used its
+    GLOBAL_ALLOWANCE (2 failures) may try only with a token from one shared bucket (one every
+    BUCKET_EVERY seconds, at most BUCKET_SIZE saved); past GLOBAL_CEILING failures every key
+    needs one. A key inside its own back-off waits that first and takes no token. So guesses
+    are bounded (GLOBAL_CEILING + BUCKET_SIZE + GLOBAL_WINDOW / BUCKET_EVERY a window, whatever
+    the number of addresses), every wait is a real time that ends, and the owner is never
+    locked out for good, though an attacker taking tokens too can slow them. A key that logged
+    in within GOOD_TTL skips the bucket until its first failure.
     """
 
     FREE = 4
@@ -59,12 +57,10 @@ class LoginLimiter:
     CAP = 900.0
     GLOBAL_MAX = 30
     GLOBAL_WINDOW = 900.0
-    GLOBAL_WAIT = 60.0
     GLOBAL_ALLOWANCE = 2
     GLOBAL_CEILING = 2 * GLOBAL_MAX
     BUCKET_SIZE = 3
     BUCKET_EVERY = 20.0
-    GOOD_MISSES = 3
     DECAY = 900.0
     GOOD_TTL = 3600.0
     MAX_KEYS = 10000
@@ -74,7 +70,7 @@ class LoginLimiter:
         self._lock = threading.Lock()
         self._state = {}  # key -> [failures, blocked_until, last_failure]
         self._recent = []  # (timestamp, key) of recent failures, all keys
-        self._good = {}  # key -> [time of its last successful login, failures since]
+        self._good = {}  # key -> time of its last successful login
         self._bucket = [float(self.BUCKET_SIZE), now()]  # [tokens, when last counted]
 
     def _prune(self, now):
@@ -82,7 +78,7 @@ class LoginLimiter:
         for key in [k for k, e in self._state.items()
                     if now - max(e[1], e[2]) >= self.DECAY]:
             del self._state[key]
-        for key in [k for k, g in self._good.items() if now - g[0] >= self.GOOD_TTL]:
+        for key in [k for k, t in self._good.items() if now - t >= self.GOOD_TTL]:
             del self._good[key]
 
     def _token(self, now):
@@ -103,29 +99,21 @@ class LoginLimiter:
             self._prune(now)
             entry = self._state.get(key)
             wait = max(0.0, entry[1] - now) if entry else 0.0
-            recent = len(self._recent)
-            if key not in self._good:
-                if recent > self.GLOBAL_CEILING and entry is not None:
-                    return max(wait, self.GLOBAL_WAIT)
-                if recent > self.GLOBAL_MAX and entry is not None \
-                        and entry[0] >= self.GLOBAL_ALLOWANCE:
-                    return max(wait, self.GLOBAL_WAIT)
-                if recent > self.GLOBAL_CEILING:  # a clean key: the shared bucket
-                    token_wait = self._token(now)
-                    if token_wait > 0:
-                        return token_wait
             if wait > 0:
                 return wait
+            recent = len(self._recent)
+            if key not in self._good and (recent > self.GLOBAL_CEILING or (
+                    recent > self.GLOBAL_MAX and entry is not None
+                    and entry[0] >= self.GLOBAL_ALLOWANCE)):
+                token_wait = self._token(now)  # the shared bucket
+                if token_wait > 0:
+                    return token_wait
             if entry is None:
                 entry = self._state[key] = [0, 0.0, now]
             entry[0] += 1
             entry[2] = now
             self._recent.append((now, key))
-            good = self._good.get(key)
-            if good is not None:
-                good[1] += 1
-                if good[1] >= self.GOOD_MISSES:
-                    del self._good[key]
+            self._good.pop(key, None)
             over = entry[0] - self.FREE
             if over > 0:
                 exponent = min(over - 1, 16)
@@ -150,7 +138,7 @@ class LoginLimiter:
             self._state.pop(key, None)
             self._recent = [(t, k) for t, k in self._recent if k != key]
             if key in self._good or len(self._good) < self.MAX_KEYS:
-                self._good[key] = [self._now(), 0]
+                self._good[key] = self._now()
 
     def count(self, ip):
         with self._lock:

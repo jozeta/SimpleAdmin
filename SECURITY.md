@@ -115,14 +115,14 @@ The design limits who can reach the login, protects the session, and keeps each 
 ### Top risks
 
 1. **A weak or empty password** on a reachable machine. Anyone who can reach the login owns the
-   computer. Mitigations: the network allow-list, per-address and global login back-off (the
-   global one still lets an address with fewer than 2 failures of its own try, so a few addresses
-   guessing can't lock the owner out; past 60 failures in 15 minutes, a clean address may try only
-   with one shared try every 20 s, so many addresses get at most about 110 guesses in 15 minutes,
-   and the owner gets a try within about 20 s unless an attacker with fresh addresses takes each
-   one first; an address that logged in within the hour stays exempt until 3 failures), no start
-   with an empty password unless
-   `ALLOW_EMPTY_PASSWORD` is set (and then a start-up warning and a Security check), and the
+   computer. Mitigations: the network allow-list, per-address and global login back-off (past 30
+   failures in 15 minutes, an address past 2 failures of its own, and past 60 every address, may
+   try only with one shared try every 20 s, so guesses stay bounded at about 110 in 15 minutes
+   however many addresses are used; during a sustained attack the owner still gets shared tries,
+   but an attacker taking fresh addresses competes for them, so the owner may be slowed down,
+   never locked out for good; an address that signed in within the hour is exempt until its
+   first failure), no start with an empty password unless `ALLOW_EMPTY_PASSWORD` is set (and
+   then a start-up warning and a Security check), and the
    dashboard's reachability lines.
 2. **Exposure beyond the LAN.** An allow-list that admits public addresses, a router port forward, a
    tunnel (cloudflared, ngrok) or a reverse proxy. The dashboard warns about direct exposure it can
