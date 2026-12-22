@@ -8,7 +8,8 @@
 //   noteActivity(): the same for activity that isn't a request (keystrokes in the terminal).
 //   onActivity(fn): fn() runs after every successful authenticated HTTP request, because each one
 //     resets the server's idle timer (WebSocket traffic does not).
-//   onStopping(fn): fn() runs when any request is answered 503 stopping (SimpleAdmin is stopping).
+//   onStopping(fn): fn() runs when any request is answered 503 stopping (SimpleAdmin is stopping);
+//     when it returns true that request never settles (see below).
 
 export class ApiError extends Error {
   constructor(code, message, status, data) {
@@ -22,11 +23,15 @@ export class ApiError extends Error {
 
 let stoppingListener = null;
 // fn() runs when any request is answered 503 stopping: it reached SimpleAdmin while it stopped.
+// It returns true when the page has taken over (the Stopped screen, or an editor held for its
+// unsaved text): that request then never settles, so no view shows an error, a toast or a retry
+// for it. Otherwise (the shell isn't up yet) the request fails with code "stopping".
 export function onStopping(fn) {
   stoppingListener = fn;
 }
-function noteStopping(status, code) {
-  if (status === 503 && code === "stopping" && stoppingListener) stoppingListener();
+const NEVER = () => new Promise(() => {});
+function takenOverByStopping(status, code) {
+  return status === 503 && code === "stopping" && stoppingListener !== null && stoppingListener() === true;
 }
 
 let sessionEndedListener = null;
@@ -90,7 +95,7 @@ export async function request(method, path, body) {
     const code = (data && typeof data.error === "string" && data.error) || `http_${res.status}`;
     const message = (data && typeof data.message === "string" && data.message) || `The server answered ${res.status}.`;
     if (res.status === 401 && code === "not_logged_in" && sessionEndedListener) sessionEndedListener();
-    noteStopping(res.status, code);
+    if (takenOverByStopping(res.status, code)) return NEVER();
     throw new ApiError(code, message, res.status, data);
   }
   if (activityListener && !NOT_ACTIVITY.has(path) && !/[?&]auto=1(?:&|$)/.test(path)) activityListener();
@@ -140,7 +145,6 @@ function parseError(status, text) {
   }
   const code = (data && typeof data.error === "string" && data.error) || `http_${status}`;
   const message = (data && typeof data.message === "string" && data.message) || `The server answered ${status}.`;
-  noteStopping(status, code);
   return new ApiError(code, message, status, data);
 }
 
@@ -175,7 +179,8 @@ export const filesApi = {
           if (activityListener) activityListener();
           resolve();
         } else {
-          reject(parseError(xhr.status, xhr.responseText));
+          const err = parseError(xhr.status, xhr.responseText);
+          if (!takenOverByStopping(err.status, err.code)) reject(err);
         }
       });
       xhr.addEventListener("error", () => reject(new ApiError("network", "SimpleAdmin isn't answering.", 0)));

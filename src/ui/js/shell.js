@@ -54,6 +54,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   let stream = null;
   let idle = null;
   let ended = false;            // logged out, stopped or session gone: ignore late socket events
+  let stopping = false;         // the page ended (or is held) because SimpleAdmin stopped
   let tries = 0;
   let reconnectTimer = null;
   let sessionEstimate = null;   // {value, at}: this browser's login, like idleEstimate
@@ -75,7 +76,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       system = await request("GET", "/api/system");
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) return onLoggedOut();
-      if (err instanceof ApiError && err.code === "network") return end(onStopped);
+      if (err instanceof ApiError && (err.code === "network" || err.code === "stopping")) return end(onStopped);
       const retry = h("button", { class: "lg-btn", text: "Try again", attrs: { type: "button" }, on: { click: load } });
       root.replaceChildren(h("main", { class: "sa-boot", attrs: { id: "main" } }, [
         state({ kind: "error", title: "Couldn't load this computer's details", text: err.message, actions: [retry] }),
@@ -130,7 +131,18 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   function sessionGone() {
     if (ended || holding) return undefined;
     const go = () => end(() => onLoggedOut("Your session ended. Log in again to continue."));
-    if (holdForUnsaved(go)) {
+    return holdOr(go, "session", "Your session ended", "Copy your unsaved changes from the editor, then log in again.");
+  }
+  // SimpleAdmin is stopping: the Stopped screen, after an editor with unsaved text is done.
+  function stopped() {
+    if (ended || holding) return undefined;
+    stopping = true;
+    return holdOr(() => end(onStopped), "stopped", "SimpleAdmin has stopped", "Copy your unsaved changes from the editor: they can't be saved now.");
+  }
+  // go() now, or, when an editor holds unsaved text, keep only the editor until it is closed
+  // (or HOLD_MS has passed) and then go().
+  function holdOr(go, reason, title, text) {
+    if (holdForUnsaved(go, reason)) {
       holding = true;
       clearTimeout(reconnectTimer);
       if (stream) stream.close();
@@ -142,7 +154,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       sessionsDialog = null;
       window.removeEventListener("hashchange", route);
       root.replaceChildren(h("main", { class: "sa-boot", attrs: { id: "main" } }, [
-        state({ kind: "empty", title: "Your session ended", text: "Copy your unsaved changes from the editor, then log in again." }),
+        state({ kind: "empty", title, text }),
       ]));
       setTimeout(go, HOLD_MS);
       return undefined;
@@ -157,7 +169,12 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
 
   // Any request answered 503 "stopping" (it reached SimpleAdmin as it stopped): the Stopped screen.
   onStopping(() => {
-    if (!ended && !holding && system) end(onStopped);
+    // Taken over only by this page's own stop: after a logout the login form handles its errors.
+    if (stopping) return true;
+    if (holding) return true;
+    if (ended || !system) return false; // still loading: load() shows Stopped from the error
+    stopped();
+    return true;
   });
 
   // ---- the stats stream ---------------------------------------------------------------------
@@ -222,6 +239,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   function end(next) {
     if (ended) return undefined;
     ended = true;
+    if (next === onStopped) stopping = true;
     clearTimeout(reconnectTimer);
     if (stream) stream.close();
     stream = null;

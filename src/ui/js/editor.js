@@ -24,12 +24,13 @@ function describe(err) {
 // Open editors, so the shell can ask before the login ends and takes them away.
 const openEditors = new Set();
 
-// The session has ended. An editor with unsaved changes stays open saying so, with "Log in again"
-// (which calls next()); true when one did, false when nothing needs keeping.
-export function holdForUnsaved(next) {
+// The session has ended (reason "session") or SimpleAdmin has stopped ("stopped"). An editor with
+// unsaved changes stays open saying so, with "Log in again" or "Done" (which calls next()); true
+// when one did, false when nothing needs keeping.
+export function holdForUnsaved(next, reason = "session") {
   for (const ed of openEditors) {
     if (ed.dirty()) {
-      ed.sessionEnded(next);
+      ed.sessionEnded(next, reason);
       return true;
     }
   }
@@ -79,15 +80,23 @@ export function openEditor({ path, name, trigger, onSaved }) {
   let afterLogout = null;
   const handle = {
     dirty,
-    sessionEnded(next) {
+    // reason "stopped": SimpleAdmin is stopping; a save that was under way never answers.
+    sessionEnded(next, reason = "session") {
       if (loggedOut) return;
       loggedOut = true;
       afterLogout = next;
+      saving = false;
+      refresh();
       save.disabled = true;
-      const again = h("button", { class: "lg-btn lg-btn-primary", text: "Log in again", attrs: { type: "button" } });
+      const stoppedNow = reason === "stopped";
+      const again = h("button", { class: "lg-btn lg-btn-primary", text: stoppedNow ? "Done" : "Log in again", attrs: { type: "button" } });
       again.addEventListener("click", () => next());
       const banner = h("div", { class: "sa-ed-ended", attrs: { role: "alert" } }, [
-        h("p", { text: "Your session ended. Copy your changes now (select the text and copy it): logging in again, or waiting more than 10 minutes, closes this editor without saving. The login form comes on its own within 10 minutes." }),
+        h("p", {
+          text: stoppedNow
+            ? "SimpleAdmin has stopped, so your changes can't be saved. Copy them now (select the text and copy it): Done, or waiting more than 10 minutes, closes this editor."
+            : "Your session ended. Copy your changes now (select the text and copy it): logging in again, or waiting more than 10 minutes, closes this editor without saving. The login form comes on its own within 10 minutes.",
+        }),
         again,
       ]);
       dialog.querySelector(".sa-ed-head").after(banner);

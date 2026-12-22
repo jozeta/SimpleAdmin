@@ -285,6 +285,13 @@ F. Scheduled tasks, read-only (10).
   ("Asleep; health not read."); procfs files are read whole (up to 4 MiB) and threads come from
   the live CPU count; one disk that can't be read is left out instead of failing the answer;
   `?refresh=1` collects again at most every 10 s, and requests during a collection share it.
+- Built (my call), found while building E: a request that reaches SimpleAdmin while it stops gets
+  `503 stopping` instead of `401` (a kept-alive connection outlives the listener). The page treats
+  it in one place (`api.js` `onStopping`): it shows the Stopped screen, or first keeps an editor
+  with unsaved text open (its banner says SimpleAdmin has stopped, "Done" or 10 minutes go on),
+  and the request that got the answer never settles, so no section shows an error, toast or
+  retry for it. Before the shell is up (loading `/api/system`) it fails with code `stopping`,
+  which shows Stopped like a network failure.
 
 ## F. Scheduled tasks, read-only (item 10)
 
