@@ -7,13 +7,16 @@
 // Log text comes from the computer: it is only ever set as text, and marks are built from text
 // nodes and <mark> elements.
 import { ApiError, logsApi } from "./api.js";
-import { h, icon, state } from "./dom.js";
+import { h, icon, printable, state } from "./dom.js";
 import { mountOverview } from "./logs-overview.js";
 import { PRESET_LEVELS, PRESET_RANGE, presetsFor } from "./logs-presets.js";
 
 const toast = (title, opts) => LadaGlass.toast(title, opts);
 let counter = 0;
 const uid = (prefix) => `${prefix}-${++counter}`;
+// Anyone on the computer can write to the log: control characters are shown and copied written
+// out (printable), so selecting or copying an entry can't carry a hidden ESC or Enter into a shell.
+const one = (v) => printable(v, { oneLine: true });
 
 export const LEVELS = [
   { id: "critical", word: "Critical", badge: "lg-badge-bad", iconName: "alert" },
@@ -746,8 +749,8 @@ export function mountLogs(page, { params } = {}) {
         ? h("span", { class: "sa-log-time sa-log-notime", text: "—", attrs: { title: "No time in this line" } })
         : h("span", { class: "sa-log-time", text: stamp(e.time, utc, withDate) }),
       h("span", { class: `lg-badge sa-log-level ${lv.badge}` }, [icon(lv.iconName), h("span", { text: lv.word })]),
-      h("span", { class: "sa-log-src", text: e.source || "—" }),
-      h("span", { class: "sa-log-msg" }, [marked(e.message.split("\n")[0], find)]),
+      h("span", { class: "sa-log-src", text: e.source ? one(e.source) : "—" }),
+      h("span", { class: "sa-log-msg" }, [marked(one(e.message.split("\n")[0]), find)]),
       open,
     ]);
     open.addEventListener("click", () => details(e, open));
@@ -772,9 +775,10 @@ export function mountLogs(page, { params } = {}) {
   // ---- one entry
   function asText(e) {
     const lv = LEVEL[e.level] || LEVEL.info;
-    const head = [stamp(e.time, utc, true, true) + (utc ? " UTC" : ""), lv.word, e.source || "", e.pid ? `[${e.pid}]` : ""].filter(Boolean).join(" ");
-    const extra = Object.entries(e.fields || {}).map(([k, v]) => `${k}=${v}`);
-    return [head, e.message, ...(e.unit ? [`unit=${e.unit}`] : []), ...(e.user ? [`user=${e.user}`] : []), ...extra].join("\n");
+    // Only the message keeps its line breaks.
+    const head = [stamp(e.time, utc, true, true) + (utc ? " UTC" : ""), lv.word, one(e.source || ""), e.pid ? `[${e.pid}]` : ""].filter(Boolean).join(" ");
+    const extra = Object.entries(e.fields || {}).map(([k, v]) => `${one(k)}=${one(v)}`);
+    return [head, printable(e.message), ...(e.unit ? [`unit=${one(e.unit)}`] : []), ...(e.user ? [`user=${one(e.user)}`] : []), ...extra].join("\n");
   }
 
   function details(e, trigger) {
@@ -798,14 +802,14 @@ export function mountLogs(page, { params } = {}) {
     const dialog = h("dialog", { class: "lg-modal sa-proc-modal sa-proc-details sa-log-details", attrs: { "aria-labelledby": id } }, [
       h("header", { class: "sa-modal-head" }, [
         h("div", { class: "sa-modal-heading" }, [
-          h("h2", { class: "lg-modal-title", text: e.time === null ? `${e.source || "Line"} without a time` : `${e.source || "Entry"} at ${stamp(e.time, utc, false)}`, attrs: { id } }),
+          h("h2", { class: "lg-modal-title", text: e.time === null ? `${one(e.source) || "Line"} without a time` : `${one(e.source) || "Entry"} at ${stamp(e.time, utc, false)}`, attrs: { id } }),
           h("p", { class: "sa-proc-sub" }, [h("span", { class: `lg-badge ${lv.badge}` }, [icon(lv.iconName), h("span", { text: lv.word })])]),
         ]),
         closeBtn,
       ]),
       h("div", { class: "lg-modal-body sa-modal-body" }, [
-        h("pre", { class: "sa-log-full" }, [marked(e.message, finders(asked))]),
-        h("dl", { class: "sa-props sa-proc-facts sa-log-facts" }, facts.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: String(v) })])),
+        h("pre", { class: "sa-log-full" }, [marked(printable(e.message), finders(asked))]),
+        h("dl", { class: "sa-props sa-proc-facts sa-log-facts" }, facts.flatMap(([k, v]) => [h("dt", { text: one(k) }), h("dd", { text: one(v) })])),
       ]),
       h("div", { class: "lg-modal-actions sa-log-actions" }, [copyBtn, sourceBtn, aroundBtn]),
     ]);

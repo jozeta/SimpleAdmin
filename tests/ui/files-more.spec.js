@@ -11,6 +11,8 @@ const HOSTILE = "<img src=x onerror=alert(1)>.txt";
 test.use({ serverSettings: { FILE_ROOT: ROOT } });
 
 test.beforeEach(() => {
+  // afterAll can run before this worker's last test from this file, so make sure ROOT exists.
+  fs.mkdirSync(ROOT, { recursive: true });
   for (const name of fs.readdirSync(ROOT)) fs.rmSync(path.join(ROOT, name), { recursive: true, force: true });
   fs.mkdirSync(path.join(ROOT, "docs", "deep"), { recursive: true });
   fs.mkdirSync(path.join(ROOT, "dest"));

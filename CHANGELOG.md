@@ -10,6 +10,10 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Fixed (security): Files shows a link as a link, with where it points; a link to a file opens the file it points to in its folder and is never edited or saved through.
 - Fixed (security): a download or the editor opens a file relative to its checked folder, so a folder swapped for a link can't make SimpleAdmin open a device.
 - Fixed: a file whose modification time lies beyond what the browser can show no longer stops its folder from listing in Files; its time shows as unknown.
+- Fixed (security): text pasted into the Terminal (a paste, a saved command from the Commands menu, or text of more than one character that a phone or IME keyboard commits) has ESC and other control characters dropped (tab and line breaks stay), so it can't end the shell's bracketed paste and run a command before you press Enter; committed text with a line break is sent as a paste. Keys, a phone keyboard's single keys (letters, Backspace, Enter, Tab) and the terminal's own answers to queries pass as before.
+- Fixed (security): Processes shows and copies a command line, and shows a process name, program, working folder and open files, with control characters written out (`\x1b`, `\x0d`, `\x0a`), so a local user's process can't put a hidden ESC or Enter on the clipboard, by Copy or by selecting the text.
+- Fixed (security): Logs shows and copies entries with control characters written out (`\x1b`) in the list, the details and **Copy**, keeping only the message's line breaks, so text anyone can write to the log can't put a hidden ESC or Enter on the clipboard.
+- Fixed (security): Services, Scheduled and Files show names, descriptions, schedules and commands from the computer with control characters written out; every action still uses the real name.
 
 ## 0.7.3 (2026-12-22)
 

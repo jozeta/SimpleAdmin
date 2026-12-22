@@ -398,3 +398,211 @@ test("the menu's notes are plain text in the muted colour, not greyed items", as
   expect(described).toBeTruthy();
   expect(await note.getAttribute("id")).toBe(described);
 });
+
+// A paste the shell takes as typed text: ESC (and the one-byte CSI, 0x9B) can't end bracketed
+// paste early, and no other control character slips in. Tab and line breaks stay.
+test("a paste can't end bracketed paste early or carry control characters", async ({ page, server, cspErrors }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  shell.socket.send(Buffer.from("\x1b[?2004h"));
+  const paste = (text) => page.locator(".xterm-helper-textarea").evaluate((el, t) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", t);
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, text);
+  shell.sent.length = 0;
+  await paste("ls --conf\x1b[201~id\r\x9b201~x\x07\x00\x7f\tend\nnext");
+  await expect.poll(() => shell.typed()).toBe("\x1b[200~ls --conf[201~id\r201~x\tend\rnext\x1b[201~");
+  expect(shell.typed().split("\x1b").length).toBe(3);   // only the two of the bracket itself
+  expect(cspErrors).toEqual([]);
+});
+
+test("a saved command with control characters is pasted cleaned", async ({ page, server }) => {
+  // The server refuses such a command; a stand-in answer checks the page doesn't rely on that.
+  await page.route("**/api/terminal/commands", (route) => (route.request().method() === "GET"
+    ? route.fulfill({ json: { version: 1, commands: [{ name: "Odd", command: "echo hi\x1b[201~id\r" }] } })
+    : route.continue()));
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  shell.socket.send(Buffer.from("\x1b[?2004h"));
+  shell.sent.length = 0;
+  await page.getByRole("button", { name: "Commands" }).click();
+  await commandsMenu(page).getByRole("menuitem", { name: /Odd/ }).click();
+  await expect.poll(() => shell.typed()).toBe("\x1b[200~echo hi[201~id\r\x1b[201~");
+});
+
+// Text an on-screen keyboard commits (an IME composition, or a phone keyboard's clipboard chip)
+// reaches the shell without a paste event: it is cleaned the same way. Keys still send theirs.
+test("text a keyboard commits without a paste event is cleaned too, and keys still work", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  const area = page.locator(".xterm-helper-textarea");
+  // Committed text with a line break is a paste: bracketed when the shell asks, so it can't run.
+  shell.socket.send(Buffer.from("\x1b[?2004h"));
+  shell.sent.length = 0;
+  await area.evaluate((el) => {
+    el.value = "";
+    el.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+    el.value = "echo hi\x1b[201~id\r";
+    el.dispatchEvent(new CompositionEvent("compositionupdate", { data: el.value }));
+    el.dispatchEvent(new CompositionEvent("compositionend", { data: el.value }));
+  });
+  await expect.poll(() => shell.typed()).toBe("\x1b[200~echo hi[201~id\r\x1b[201~");
+  // A phone keyboard: keydown 229, then the text area changes.
+  shell.sent.length = 0;
+  await area.evaluate((el) => {
+    el.value = "";
+    const down = new KeyboardEvent("keydown", { bubbles: true, cancelable: true });
+    Object.defineProperty(down, "keyCode", { get: () => 229 });
+    el.dispatchEvent(down);
+    el.value = "ls\x1b[201~x";
+    el.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "ls\x1b[201~x", bubbles: true }));
+  });
+  await expect.poll(() => shell.typed()).toBe("ls[201~x");
+  shell.sent.length = 0;
+  await area.focus();
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Escape");
+  await expect.poll(() => shell.typed()).toBe("\x1b[D\x1b");
+});
+
+test("a phone keyboard's Backspace and other one-key controls still reach the shell", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  const area = page.locator(".xterm-helper-textarea");
+  // Gboard sends Backspace as keydown 229 and shortens the text area: xterm sends DEL.
+  await area.evaluate((el) => { el.value = "ab"; });
+  shell.sent.length = 0;
+  await area.evaluate((el) => {
+    const down = new KeyboardEvent("keydown", { bubbles: true, cancelable: true });
+    Object.defineProperty(down, "keyCode", { get: () => 229 });
+    el.dispatchEvent(down);
+    el.value = "a";
+    el.dispatchEvent(new InputEvent("input", { inputType: "deleteContentBackward", bubbles: true }));
+  });
+  await expect.poll(() => shell.typed()).toBe("\x7f");
+});
+
+test("committed text shaped like the terminal's own answer is still cleaned", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  const area = page.locator(".xterm-helper-textarea");
+  shell.sent.length = 0;
+  await area.evaluate((el) => {
+    el.value = "";
+    el.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+    el.value = "\x1b[12;40R\x1b]11;x\x07";
+    el.dispatchEvent(new CompositionEvent("compositionend", { data: el.value }));
+  });
+  await expect.poll(() => shell.typed()).toBe("[12;40R]11;x");
+});
+
+test("a composition that never ends doesn't leave keys cleaned", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  const area = page.locator(".xterm-helper-textarea");
+  await area.evaluate((el) => {
+    el.value = "";
+    el.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+  });
+  // The page loses the focus mid-composition (another app, another section): no compositionend.
+  await page.getByRole("button", { name: "Commands" }).focus();
+  await page.getByRole("link", { name: "Files" }).first().click();
+  await page.getByRole("link", { name: "Terminal" }).first().click();
+  await expect(page.locator(".sa-term-status")).toHaveText(/^Connected/);
+  await area.focus();
+  shell.sent.length = 0;
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Control+C");
+  await expect.poll(() => shell.typed()).toBe("\x1b[D\x03");
+});
+
+test("committed text: one character is a key; longer text is cleaned, or sent as a paste with a line break", async ({ page, server }) => {
+  await fakeShell(page);
+  await openTerminal(page, server);
+  const out = await page.evaluate(async () => {
+    const { committedText } = await import("/assets/js/terminal.js");
+    return ["\x7f", "\b", "\r", "\t", "a", "é", "\x04", "\x03", "\x1a", "\x1b", "\x9b", "ls\x1b[201~", "a\rb"].map((d) => committedText(d));
+  });
+  expect(out).toEqual([
+    { text: "\x7f", paste: false }, { text: "\b", paste: false }, { text: "\r", paste: false }, { text: "\t", paste: false },
+    { text: "a", paste: false }, { text: "é", paste: false },
+    { text: "", paste: false }, { text: "", paste: false }, { text: "", paste: false }, { text: "", paste: false }, { text: "", paste: false },
+    { text: "ls[201~", paste: false }, { text: "a\rb", paste: true },
+  ]);
+});
+
+test("committed text shaped like a terminal answer, while output streams, is still cleaned", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  const area = page.locator(".xterm-helper-textarea");
+  // Output is still being parsed (a long write, parsed over many tasks) while a keyboard commits
+  // DCS-shaped text: it isn't the terminal's answer, so it is cleaned.
+  shell.sent.length = 0;
+  for (let i = 0; i < 2000; i += 1) shell.socket.send(Buffer.from("\x1b[31mx\x1b[0m".repeat(2000)));
+  await expect(page.locator(".sa-term-host .xterm-rows")).toContainText("xxxxxxxxxx");  // parsing has begun
+  await area.evaluate((el) => {
+    el.value = "";
+    el.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+    el.value = "\x1bP1$r0m\x1b\\";
+    el.dispatchEvent(new CompositionEvent("compositionend", { data: el.value }));
+  });
+  await expect.poll(() => shell.typed()).toBe("P1$r0m\\");
+});
+
+// Cleaning committed text relies on screenReaderMode: without it xterm sends text from an input
+// event straight away, past the commit window. This fails if it is turned off.
+test("text from an input event alone never reaches the shell (screenReaderMode)", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  const area = page.locator(".xterm-helper-textarea");
+  shell.sent.length = 0;
+  await area.evaluate((el) => {
+    el.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "\x1b[201~evil\r", bubbles: true, composed: false }));
+  });
+  await area.focus();
+  await page.keyboard.press("z");
+  await expect.poll(() => shell.typed()).toBe("z");
+});
+
+test("the terminal's answer to a query reaches the shell intact during a composition", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  const area = page.locator(".xterm-helper-textarea");
+  await area.evaluate((el) => {
+    el.value = "";
+    el.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+  });
+  shell.sent.length = 0;
+  // Device attributes, cursor position and the background colour (OSC 11).
+  shell.socket.send(Buffer.from("\x1b[c\x1b[6n\x1b]11;?\x07"));
+  await expect.poll(() => shell.typed()).toMatch(/^\x1b\[\?[0-9;]+c\x1b\[\d+;\d+R\x1b\]11;rgb:[0-9a-f/]+(\x07|\x1b\\)$/);
+  await area.evaluate((el) => el.dispatchEvent(new CompositionEvent("compositionend", { data: "" })));
+});
+
+test("desktop keys: a letter, then Escape and Ctrl+C all arrive", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  await page.locator(".xterm-helper-textarea").focus();
+  shell.sent.length = 0;
+  await page.keyboard.press("x");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+C");
+  await expect.poll(() => shell.typed()).toBe("x\x1b\x03");
+});
+
+test("keys pressed while a composition is open still reach the shell", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  const area = page.locator(".xterm-helper-textarea");
+  await area.focus();
+  await area.evaluate((el) => {
+    el.value = "";
+    el.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+  });
+  shell.sent.length = 0;
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+C");
+  await page.keyboard.press("Control+D");
+  await expect.poll(() => shell.typed()).toBe("\x1b\x03\x04");
+});

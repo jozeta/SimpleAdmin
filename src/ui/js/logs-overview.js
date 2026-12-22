@@ -4,7 +4,7 @@
 // stretch of time; a source filters the search to it.
 //   mountOverview({fmt, onZoom, onSource}) -> {el, show(summary), loading(), fail(text), hide()}
 // fmt(t, withDate) formats a time (the page's local time or UTC); every text is set as text.
-import { h, s } from "./dom.js";
+import { h, printable, s } from "./dom.js";
 
 const ORDER = ["critical", "error", "warning", "info", "debug"];  // bottom of a column first
 const WORD = { critical: "Critical", error: "Error", warning: "Warning", info: "Info", debug: "Debug" };
@@ -174,8 +174,8 @@ export function mountOverview({ fmt, onZoom, onSource }) {
       h("strong", { class: "sa-log-ov-n", text: nf.format(data.levels[lv]) }),
     ])));
     sourceList.replaceChildren(...data.sources.map((src) => {
-      const btn = h("button", { class: "lg-btn lg-btn-ghost sa-log-ov-source", attrs: { type: "button", title: `Search only ${src.name || "(no name)"}` } }, [
-        h("span", { class: "sa-log-ov-word", text: src.name || "(no name)" }),
+      const btn = h("button", { class: "lg-btn lg-btn-ghost sa-log-ov-source", attrs: { type: "button", title: `Search only ${printable(src.name, { oneLine: true }) || "(no name)"}` } }, [
+        h("span", { class: "sa-log-ov-word", text: printable(src.name, { oneLine: true }) || "(no name)" }),
         h("span", { class: "sa-log-ov-n lg-muted", text: ` ${nf.format(src.n)}` }),
       ]);
       btn.disabled = !src.name;

@@ -11,6 +11,8 @@ const HOSTILE = "<img src=x onerror=alert(1)>.txt";
 test.use({ serverSettings: { FILE_ROOT: ROOT } });
 
 test.beforeEach(() => {
+  // afterAll can run before this worker's last test from this file, so make sure ROOT exists.
+  fs.mkdirSync(ROOT, { recursive: true });
   for (const name of fs.readdirSync(ROOT)) fs.rmSync(path.join(ROOT, name), { recursive: true, force: true });
   fs.mkdirSync(path.join(ROOT, "docs"));
   fs.writeFileSync(path.join(ROOT, "docs", "notes.txt"), "line one\nline two\n");
@@ -756,4 +758,60 @@ test("closing a held editor goes on to the login form", async ({ page, server })
   await editor.getByRole("button", { name: "Close notes.txt" }).click();
   await page.getByRole("button", { name: "Discard" }).click();
   await expect(page.getByLabel("Password")).toBeVisible();
+});
+
+test("a name with control characters is shown written out, and actions still use the real name", async ({ page, server }) => {
+  // Any local user names their own files: ESC and BEL included.
+  const odd = "ev\x1b[1mil\x07";
+  const shown = "ev\\x1b[1mil\\x07";
+  fs.mkdirSync(path.join(ROOT, odd));
+  fs.writeFileSync(path.join(ROOT, odd, "in.txt"), "x");
+  await openFiles(page, server);
+  const row = rowOf(page, odd);
+  await expect(row.locator(".sa-file-label")).toHaveText(shown);
+  await expect(row.getByRole("button", { name: `Open folder ${shown}` })).toBeVisible();
+  await row.locator(".sa-file-name").click();
+  await expect(page.locator(".sa-crumb-current")).toHaveText(shown);
+  await expect(rowOf(page, "in.txt")).toBeVisible();
+  await page.locator(".sa-crumb").first().click();
+  await pick(page, odd, "Delete");
+  const dialog = page.getByRole("dialog", { name: `Delete folder ${shown}` });
+  await expect(dialog).toContainText(`Delete the folder ${shown} and everything in it?`);
+  await dialog.getByRole("button", { name: "Delete" }).click();
+  await expect(page.locator(".lg-toast", { hasText: `${shown} deleted` })).toBeVisible();
+  expect(fs.existsSync(path.join(ROOT, odd))).toBe(false);
+});
+
+test("names inside a folder with control characters: the editor, Properties, paste and Keep both show them written out", async ({ page, server }) => {
+  const dir = "ev\x1b[1mil\x07";
+  const dirShown = "ev\\x1b[1mil\\x07";
+  const file = "n\x1bte.txt";
+  const fileShown = "n\\x1bte.txt";
+  fs.mkdirSync(path.join(ROOT, dir));
+  fs.writeFileSync(path.join(ROOT, dir, file), "hello\n");
+  await openFiles(page, server);
+  await rowOf(page, dir).locator(".sa-file-name").click();
+  // The editor's title.
+  await rowOf(page, file).locator(".sa-file-name").click();
+  const editor = page.locator("dialog.sa-editor");
+  await expect(editor.locator(".lg-modal-title")).toHaveText(fileShown);
+  await expect(editor.getByLabel(`Contents of ${fileShown}`)).toHaveValue("hello\n");
+  await editor.getByRole("button", { name: `Close ${fileShown}` }).click();
+  await expect(editor).toHaveCount(0);
+  // Properties: Where.
+  await pick(page, file, "Properties");
+  const props = page.getByRole("dialog", { name: fileShown });
+  await expect(props.locator("dd").filter({ hasText: "ev" })).toHaveText(`${path.basename(ROOT)}/${dirShown}`);
+  await props.getByRole("button", { name: "Close" }).click();
+  // Copy, paste in another folder (the toast), and again there (Keep both).
+  await pick(page, file, "Copy");
+  await page.locator(".sa-crumbs").getByRole("button", { name: path.basename(ROOT), exact: true }).click();
+  await page.getByRole("button", { name: `Paste ${fileShown}` }).click();
+  await expect(page.locator(".lg-toast", { hasText: `Copied ${fileShown}` })).toBeVisible();
+  expect(fs.readFileSync(path.join(ROOT, file), "utf8")).toBe("hello\n");
+  await pick(page, null, `Paste ${fileShown}`);
+  const ask = page.getByRole("dialog", { name: `${fileShown} is already here` });
+  await expect(ask).toContainText(`Something called ${fileShown} is already in this folder.`);
+  await ask.getByRole("button", { name: "Keep both" }).click();
+  await expect.poll(() => fs.existsSync(path.join(ROOT, "n\x1bte copy.txt"))).toBe(true);
 });

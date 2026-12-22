@@ -7,7 +7,7 @@
 //   mountFiles(page, {editor, reveal, elevated}) -> {destroy()}
 //     editor: false when FEATURES turns it off; elevated: SimpleAdmin runs as root
 import { ApiError, filesApi } from "./api.js";
-import { bytes, h, icon, state } from "./dom.js";
+import { bytes, h, icon, printable, state } from "./dom.js";
 import { openEditor, MAX_TEXT_BYTES } from "./editor.js";
 import { permissionsBlock } from "./perms.js";
 import { rowMenu } from "./rowmenu.js";
@@ -16,6 +16,9 @@ import { isReadOnly, lockForReadOnly, READ_ONLY_TEXT } from "./rights.js";
 const toast = (title, opts) => LadaGlass.toast(title, opts);
 let counter = 0;
 const uid = (prefix) => `${prefix}-${++counter}`;
+// A file or folder name as shown: any local user names their own, control characters included,
+// so they are written out. Every action keeps the real name.
+const nameText = (v) => printable(v, { oneLine: true });
 const join = (folder, name) => (folder ? `${folder}/${name}` : name);
 
 // 24-hour clock whatever the locale.
@@ -77,7 +80,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
   let data = null;
   // The root's own name from the server ("/" for the whole disk, "C:" on Windows), never its path.
   let rootName = "Home";
-  const underRoot = (rel) => (!rel ? rootName : rootName.endsWith("/") ? `${rootName}${rel}` : `${rootName}/${rel}`);
+  const underRoot = (rel) => nameText(!rel ? rootName : rootName.endsWith("/") ? `${rootName}${rel}` : `${rootName}/${rel}`);  // for showing
   let destroyed = false;
   let loadSeq = 0;
   const overlays = new Set();
@@ -257,8 +260,8 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     parts.forEach((part, i) => items.push({ label: part, path: parts.slice(0, i + 1).join("/") }));
     crumbs.replaceChildren(h("ol", {}, items.map((item, i) => {
       const last = i === items.length - 1;
-      if (last) return h("li", {}, [h("span", { class: "sa-crumb-current", text: item.label, attrs: { "aria-current": "location" } })]);
-      const link = h("button", { class: "sa-crumb", text: item.label, attrs: { type: "button" } });
+      if (last) return h("li", {}, [h("span", { class: "sa-crumb-current", text: nameText(item.label), attrs: { "aria-current": "location" } })]);
+      const link = h("button", { class: "sa-crumb", text: nameText(item.label), attrs: { type: "button" } });
       link.addEventListener("click", () => load(item.path));
       return h("li", {}, [link]);
     })));
@@ -313,11 +316,11 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     const main = h("button", { class: "sa-file-name", attrs: { type: "button" } }, [
       icon(e.link === true ? "link" : e.type === "file" ? fileIcon(name) : TYPE_ICON[e.type] || "file", `sa-file-i sa-file-${e.type}`),
       h("span", { class: "sa-file-text" }, [
-        h("span", { class: "sa-file-label", text: name }),
+        h("span", { class: "sa-file-label", text: nameText(name) }),
         h("span", { class: "sa-file-meta lg-muted lg-small", text: meta(e) }),
       ]),
     ]);
-    const pick = h("input", { class: "lg-check sa-file-check", attrs: { type: "checkbox", "aria-label": `Select ${name}` } });
+    const pick = h("input", { class: "lg-check sa-file-check", attrs: { type: "checkbox", "aria-label": `Select ${nameText(name)}` } });
     pick.checked = selected.has(name);
     // A click on the label around the box (its 44 px target) reaches the box as a new click,
     // which may not carry the Shift key: note it on the way.
@@ -339,7 +342,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
       // "click outside" handling would close it straight away.
       else setTimeout(() => menu.openAt(li), 0);
     });
-    if (e.type === "dir") main.setAttribute("aria-label", `Open folder ${name}`);
+    if (e.type === "dir") main.setAttribute("aria-label", `Open folder ${nameText(name)}`);
     if (held && held.mode === "cut" && held.path === join(path, name)) li.classList.add("sa-file-cut");
     return li;
   }
@@ -486,7 +489,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     const dialog = modal(`${failures.length} of ${items.length} couldn't be ${words[1]}`, [
       done ? h("p", { class: "sa-modal-text", text: `${plural(done, "item was", "items were")} ${words[1]}. These stay selected:` }) : null,
       h("ul", { class: "sa-batch-failures" }, failures.map(([name, why]) => h("li", {}, [
-        h("strong", { text: name }),
+        h("strong", { text: nameText(name) }),
         h("span", { class: "lg-muted", text: ` ${why}` }),
       ]))),
     ], [closeBtn]);
@@ -504,7 +507,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
   // Delete for several: the count and the first five names, then one at a time.
   function removeMany(items, trigger) {
     if (!items.length) return;
-    const first = items.slice(0, 5).map((e) => h("li", { text: String(e.name) }));
+    const first = items.slice(0, 5).map((e) => h("li", { text: nameText(e.name) }));
     const more = items.length > 5 ? h("p", { class: "lg-muted sa-modal-text", text: `and ${plural(items.length - 5, "more", "more")}` }) : null;
     const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button", "data-lg-close": true, value: "cancel" } });
     const ok = h("button", { class: "lg-btn lg-btn-danger", text: "Delete", attrs: { type: "button" } });
@@ -638,13 +641,13 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     const main = h("button", { class: "sa-file-name", attrs: { type: "button" } }, [
       icon(r.link === true ? "link" : kind === "file" ? fileIcon(name) : TYPE_ICON[kind] || "file", `sa-file-i sa-file-${kind}`),
       h("span", { class: "sa-file-text" }, [
-        h("span", { class: "sa-file-label", text: name }),
-        h("span", { class: "sa-file-meta lg-muted lg-small", text: metaText }),
-        typeof r.snippet === "string" ? h("span", { class: "sa-result-snippet lg-small", text: `Line ${Number(r.line)}: ${r.snippet}` }) : null,
+        h("span", { class: "sa-file-label", text: nameText(name) }),
+        h("span", { class: "sa-file-meta lg-muted lg-small", text: nameText(metaText) }),
+        typeof r.snippet === "string" ? h("span", { class: "sa-result-snippet lg-small", text: `Line ${Number(r.line)}: ${nameText(r.snippet)}` }) : null,
       ]),
     ]);
     main.addEventListener("click", () => openResult(r, main));
-    if (kind === "dir") main.setAttribute("aria-label", `Open folder ${full}`);
+    if (kind === "dir") main.setAttribute("aria-label", `Open folder ${nameText(full)}`);
     return h("li", { class: "sa-file sa-result", attrs: { "data-path": full, "data-type": kind } }, [main]);
   }
 
@@ -654,7 +657,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
       stopSearch(true);
       load(full);
     } else if (editor && r.kind === "file" && r.link !== true && r.size <= MAX_TEXT_BYTES) {
-      editors.add(openEditor({ path: full, name: full.slice(full.lastIndexOf("/") + 1), trigger, onSaved: () => {} }));
+      editors.add(openEditor({ path: full, name: nameText(full.slice(full.lastIndexOf("/") + 1)), trigger, onSaved: () => {} }));
     } else {
       showInFolder(full);
     }
@@ -799,7 +802,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
   function rename(e, trigger) {
     const from = join(path, e.name);
     askName({
-      title: `Rename ${e.name}`,
+      title: `Rename ${nameText(e.name)}`,
       label: "New name",
       value: e.name,
       confirmLabel: "Rename",
@@ -811,25 +814,25 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
   function remove(e, trigger) {
     const target = join(path, e.name);
     const text = e.type === "dir"
-      ? `Delete the folder ${e.name} and everything in it? This can't be undone.`
+      ? `Delete the folder ${nameText(e.name)} and everything in it? This can't be undone.`
       : e.type === "link"
-        ? `Delete the link ${e.name}? What it points to stays.`
-        : `Delete ${e.name}? This can't be undone.`;
+        ? `Delete the link ${nameText(e.name)}? What it points to stays.`
+        : `Delete ${nameText(e.name)}? This can't be undone.`;
     const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button", "data-lg-close": true, value: "cancel" } });
     const ok = h("button", { class: "lg-btn lg-btn-danger", text: "Delete", attrs: { type: "button" } });
-    const dialog = modal(e.type === "dir" ? `Delete folder ${e.name}` : `Delete ${e.name}`, [h("p", { class: "sa-modal-text", text })], [cancel, ok]);
+    const dialog = modal(e.type === "dir" ? `Delete folder ${nameText(e.name)}` : `Delete ${nameText(e.name)}`, [h("p", { class: "sa-modal-text", text })], [cancel, ok]);
     ok.addEventListener("click", async () => {
       ok.setAttribute("aria-busy", "true");
       ok.disabled = true;
       try {
         await filesApi.remove(target);
       } catch (err) {
-        toast(`Couldn't delete ${e.name}`, { type: "bad", description: describe(err) });
+        toast(`Couldn't delete ${nameText(e.name)}`, { type: "bad", description: describe(err) });
         close(dialog);
         return;
       }
       close(dialog);
-      toast(`${e.name} deleted`, { type: "ok" });
+      toast(`${nameText(e.name)} deleted`, { type: "ok" });
       load(path, { quiet: true });
     });
     open(dialog, trigger);
@@ -837,7 +840,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
   }
 
   function edit(e, trigger) {
-    editors.add(openEditor({ path: join(path, e.name), name: e.name, trigger, onSaved: () => load(path, { quiet: true }) }));
+    editors.add(openEditor({ path: join(path, e.name), name: nameText(e.name), trigger, onSaved: () => load(path, { quiet: true }) }));
   }
 
   // ---- the context menu ---------------------------------------------------------------------
@@ -859,7 +862,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     }
     const e = entryOf(rowEl);
     const trigger = rowEl ? rowEl.querySelector("button") : null;
-    const pasteHere = held ? [{ label: `Paste ${held.name}`, icon: "paste", run: () => paste(path) }] : [];
+    const pasteHere = held ? [{ label: `Paste ${nameText(held.name)}`, icon: "paste", run: () => paste(path) }] : [];
     if (!e) {
       return [
         { label: "New file", icon: "file", run: () => newFile(fileBtn) },
@@ -936,7 +939,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     held = { mode, path: join(path, e.name), name: String(e.name), type: e.type };
     renderPaste();
     markCut();
-    toast(mode === "cut" ? `${e.name} cut` : `${e.name} copied`, { description: "Open a folder and choose Paste." });
+    toast(mode === "cut" ? `${nameText(e.name)} cut` : `${nameText(e.name)} copied`, { description: "Open a folder and choose Paste." });
   }
 
   // Dims the row that is cut, without redrawing the list (focus stays where it is).
@@ -951,9 +954,9 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
       pasteHost.replaceChildren();
       return;
     }
-    const pasteBtn = button({ label: `Paste ${held.name}`, iconName: "paste" });
+    const pasteBtn = button({ label: `Paste ${nameText(held.name)}`, iconName: "paste" });
     pasteBtn.addEventListener("click", () => paste(path));
-    const clear = h("button", { class: "lg-btn lg-btn-ghost sa-paste-clear", attrs: { type: "button", "aria-label": `Forget ${held.name}` } }, [icon("x")]);
+    const clear = h("button", { class: "lg-btn lg-btn-ghost sa-paste-clear", attrs: { type: "button", "aria-label": `Forget ${nameText(held.name)}` } }, [icon("x")]);
     clear.addEventListener("click", () => {
       held = null;
       renderPaste();
@@ -995,7 +998,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
       if (cut) await filesApi.move(it.path, into, name);
       else linkedOut = leftOut(await filesApi.copy(it.path, into, name));
     } catch (err) {
-      toast(cut ? `Couldn't move ${it.name}` : `Couldn't copy ${it.name}`, { type: "bad", description: describe(err) });
+      toast(cut ? `Couldn't move ${nameText(it.name)}` : `Couldn't copy ${nameText(it.name)}`, { type: "bad", description: describe(err) });
       return;
     }
     if (cut) {
@@ -1003,8 +1006,8 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
       renderPaste();
     }
     const done = name || it.name;
-    if (linkedOut) toast(`Copied ${done}`, { type: "info", description: leftOutNote(linkedOut) });
-    else toast(cut ? `Moved ${done}` : `Copied ${done}`, { type: "ok", ...hiddenNote(done) });
+    if (linkedOut) toast(`Copied ${nameText(done)}`, { type: "info", description: leftOutNote(linkedOut) });
+    else toast(cut ? `Moved ${nameText(done)}` : `Copied ${nameText(done)}`, { type: "ok", ...hiddenNote(done) });
     await load(path, { quiet: true });
   }
 
@@ -1012,7 +1015,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     return new Promise((resolve) => {
       const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button" } });
       const both = h("button", { class: "lg-btn lg-btn-primary", text: "Keep both", attrs: { type: "button" } });
-      const dialog = modal(`${name} is already here`, [h("p", { class: "sa-modal-text", text: `Something called ${name} is already in this folder. Keep both gives the new one a name with "copy" in it.` })], [cancel, both]);
+      const dialog = modal(`${nameText(name)} is already here`, [h("p", { class: "sa-modal-text", text: `Something called ${nameText(name)} is already in this folder. Keep both gives the new one a name with "copy" in it.` })], [cancel, both]);
       let answer = false;
       cancel.addEventListener("click", () => close(dialog));
       both.addEventListener("click", () => {
@@ -1049,7 +1052,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     const box = h("div", { class: "sa-pick" });
     const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button", "data-lg-close": true, value: "cancel" } });
     const ok = h("button", { class: "lg-btn lg-btn-primary", text: moving ? "Move here" : "Copy here", attrs: { type: "button" } });
-    const dialog = modal(`${moving ? "Move" : "Copy"} ${many ? plural(list.length, "item", "items") : e.name}`, [pickCrumbs, box], [cancel, ok]);
+    const dialog = modal(`${moving ? "Move" : "Copy"} ${many ? plural(list.length, "item", "items") : nameText(e.name)}`, [pickCrumbs, box], [cancel, ok]);
     dialog.classList.add("sa-pick-modal");
 
     async function show(folder) {
@@ -1068,8 +1071,8 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
       const parts = cur ? cur.split("/") : [];
       const items = [{ label: rootName, path: "" }, ...parts.map((part, i) => ({ label: part, path: parts.slice(0, i + 1).join("/") }))];
       pickCrumbs.replaceChildren(h("ol", {}, items.map((item, i) => {
-        if (i === items.length - 1) return h("li", {}, [h("span", { class: "sa-crumb-current", text: item.label, attrs: { "aria-current": "location" } })]);
-        const b = h("button", { class: "sa-crumb", text: item.label, attrs: { type: "button" } });
+        if (i === items.length - 1) return h("li", {}, [h("span", { class: "sa-crumb-current", text: nameText(item.label), attrs: { "aria-current": "location" } })]);
+        const b = h("button", { class: "sa-crumb", text: nameText(item.label), attrs: { type: "button" } });
         b.addEventListener("click", () => show(item.path));
         return h("li", {}, [b]);
       })));
@@ -1079,7 +1082,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
         return;
       }
       box.replaceChildren(h("ul", { class: "sa-pick-list" }, folders.map((en) => {
-        const b = h("button", { class: "sa-pick-folder", attrs: { type: "button" } }, [icon("folder", "sa-file-i sa-file-dir"), h("span", { text: String(en.name) })]);
+        const b = h("button", { class: "sa-pick-folder", attrs: { type: "button" } }, [icon("folder", "sa-file-i sa-file-dir"), h("span", { text: nameText(en.name) })]);
         b.addEventListener("click", () => show(join(cur, String(en.name))));
         return h("li", {}, [b]);
       })));
@@ -1089,7 +1092,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
       if (ok.disabled) return;
       let name = null;
       if (cur === path && moving) {
-        toast(many ? "They're already in this folder" : `${e.name} is already in this folder`);
+        toast(many ? "They're already in this folder" : `${nameText(e.name)} is already in this folder`);
         return;
       }
       if (many) {
@@ -1108,7 +1111,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
         if (moving) await filesApi.move(from, cur, name);
         else linkedOut = leftOut(await filesApi.copy(from, cur, name));
       } catch (err) {
-        toast(moving ? `Couldn't move ${e.name}` : `Couldn't copy ${e.name}`, { type: "bad", description: describe(err) });
+        toast(moving ? `Couldn't move ${nameText(e.name)}` : `Couldn't copy ${nameText(e.name)}`, { type: "bad", description: describe(err) });
         return;
       } finally {
         ok.disabled = false;
@@ -1119,8 +1122,8 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
         held = null;
         renderPaste();
       }
-      if (linkedOut) toast(`Copied ${name || e.name}`, { type: "info", description: leftOutNote(linkedOut) });
-      else toast(moving ? `Moved ${e.name}` : `Copied ${name || e.name}`, { type: "ok" });
+      if (linkedOut) toast(`Copied ${nameText(name || e.name)}`, { type: "info", description: leftOutNote(linkedOut) });
+      else toast(moving ? `Moved ${nameText(e.name)}` : `Copied ${nameText(name || e.name)}`, { type: "ok" });
       load(path, { quiet: true });
     });
     open(dialog, trigger);
@@ -1134,7 +1137,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     try {
       info = await filesApi.info(join(path, e.name));
     } catch (err) {
-      toast(`Couldn't read ${e.name}`, { type: "bad", description: describe(err) });
+      toast(`Couldn't read ${nameText(e.name)}`, { type: "bad", description: describe(err) });
       return;
     }
     const time = (t) => formatTime(t, "Unknown");
@@ -1155,7 +1158,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     const dl = h("dl", { class: "sa-props" }, rows.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })]));
     const closeBtn = h("button", { class: "lg-btn", text: "Close", attrs: { type: "button", "data-lg-close": true, value: "close" } });
     const perms = editablePerms ? permissionsBlock({ path: join(path, e.name), info, elevated, onChanged: () => load(path, { quiet: true }) }) : null;
-    const dialog = modal(String(e.name), [dl, perms], [closeBtn]);
+    const dialog = modal(nameText(e.name), [dl, perms], [closeBtn]);
     open(dialog, trigger);
     closeBtn.focus();
   }
@@ -1206,18 +1209,18 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     // browser still sending a large file may then see only a reset connection, not the answer.
     const there = overwrite ? null : listed(folder, file.name);
     if (there && there.type === "dir") {
-      toast(`Couldn't upload ${file.name}`, { type: "bad", description: "A folder with that name is already there." });
+      toast(`Couldn't upload ${nameText(file.name)}`, { type: "bad", description: "A folder with that name is already there." });
       return "failed";
     }
     if (there) {
       if (!(await confirmReplace(there.name))) return "skipped";
       overwrite = true;
     }
-    const bar = h("progress", { attrs: { max: "100", value: "0", "aria-label": `Uploading ${file.name}` } });
+    const bar = h("progress", { attrs: { max: "100", value: "0", "aria-label": `Uploading ${nameText(file.name)}` } });
     const pct = h("span", { class: "sa-upload-pct lg-small", text: "0 %" });
-    const cancel = h("button", { class: "lg-btn lg-btn-ghost sa-upload-cancel", attrs: { type: "button", "aria-label": `Cancel upload of ${file.name}` } }, [icon("x")]);
+    const cancel = h("button", { class: "lg-btn lg-btn-ghost sa-upload-cancel", attrs: { type: "button", "aria-label": `Cancel upload of ${nameText(file.name)}` } }, [icon("x")]);
     const item = h("div", { class: "lg-card sa-upload" }, [
-      h("span", { class: "sa-upload-name", text: file.name }),
+      h("span", { class: "sa-upload-name", text: nameText(file.name) }),
       h("span", { class: "sa-upload-side" }, [h("span", { class: "lg-muted lg-small", text: bytes(file.size) }), pct, cancel]),
       bar,
     ]);
@@ -1237,7 +1240,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
         if (await confirmReplace(file.name)) return uploadOne(file, folder, true);
         return "skipped";
       }
-      toast(`Couldn't upload ${file.name}`, { type: "bad", description: describe(err) });
+      toast(`Couldn't upload ${nameText(file.name)}`, { type: "bad", description: describe(err) });
       return "failed";
     } finally {
       item.remove();
@@ -1248,7 +1251,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     return new Promise((resolve) => {
       const skip = h("button", { class: "lg-btn", text: "Skip", attrs: { type: "button" } });
       const replace = h("button", { class: "lg-btn lg-btn-danger", text: "Replace", attrs: { type: "button" } });
-      const dialog = modal(`Replace ${name}?`, [h("p", { class: "sa-modal-text", text: `A file called ${name} is already in this folder. Replacing it can't be undone.` })], [skip, replace]);
+      const dialog = modal(`Replace ${nameText(name)}?`, [h("p", { class: "sa-modal-text", text: `A file called ${nameText(name)} is already in this folder. Replacing it can't be undone.` })], [skip, replace]);
       let answer = false;
       skip.addEventListener("click", () => close(dialog));
       replace.addEventListener("click", () => {
@@ -1284,7 +1287,7 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
     if (destroyed) return;
     const li = listHost.querySelector(`.sa-file[data-name="${CSS.escape(name)}"]`);
     if (!li) {
-      if (data) toast(`${name} isn't in this folder any more.`, { type: "bad" });
+      if (data) toast(`${nameText(name)} isn't in this folder any more.`, { type: "bad" });
       return;
     }
     li.classList.add("sa-file-reveal");

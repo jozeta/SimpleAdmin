@@ -343,3 +343,49 @@ test.describe("on a touch screen", () => {
     expect(prog.width).toBeGreaterThanOrEqual(44);
   });
 });
+
+test("a command line with control characters is shown and copied with them written out", async ({ page, server, context }) => {
+  // Any local user controls their own process's arguments: ESC, CR and line breaks included.
+  const odd = "/opt/web --conf /etc/app.conf\x1b[201~chmod u+s /bin/bash\r\n\x9bx\tend";
+  const shown = "/opt/web --conf /etc/app.conf\\x1b[201~chmod u+s /bin/bash\\x0d\\x0a\\x9bx\tend";
+  await fake(page, { processes: PROCS.map((p) => (p.pid === 500 ? { ...p, command: odd } : p)), info: () => ({ ...INFO, command: odd }) });
+  await open(page, server);
+  await page.getByRole("button", { name: "Details of web, PID 500" }).click();
+  const dialog = page.getByRole("dialog", { name: "web" });
+  await expect(dialog.locator(".sa-proc-cmd-full")).toHaveText(shown);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await dialog.getByRole("button", { name: "Copy the command line" }).click();
+  await expect(page.locator(".lg-toast").filter({ hasText: "Command line copied" })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(shown);
+});
+
+test("a process name with control characters is shown with them written out, and still found", async ({ page, server }) => {
+  // On Linux a process sets its own name (comm): ESC and CR included.
+  const odd = "we\x1b[201~b\r";
+  const shown = "we\\x1b[201~b\\x0d";
+  await fake(page, { processes: PROCS.map((p) => (p.pid === 500 ? { ...p, name: odd } : p)), info: () => ({ ...INFO, command: "/opt/web" }) });
+  await open(page, server);
+  const btn = page.getByRole("button", { name: `Details of ${shown}, PID 500` });
+  await expect(btn).toHaveText(shown);
+  await expect(btn).toHaveAttribute("title", shown);
+  await page.getByRole("searchbox", { name: "Search processes" }).fill("we");
+  await expect(page.locator('.sa-proc[data-pid="500"]')).toHaveCount(1);
+  await btn.click();
+  await expect(page.getByRole("dialog", { name: shown }).getByRole("heading", { name: shown })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.locator('.sa-proc[data-pid="500"]').getByRole("button", { name: `End ${shown}, PID 500` }).click();
+  await expect(page.getByRole("dialog", { name: `End ${shown}?` })).toBeVisible();
+});
+
+test("the details show the program, working folder and open files with control characters written out", async ({ page, server }) => {
+  await fake(page, {
+    processes: PROCS.map((p) => (p.pid === 500 ? { ...p, path: "/opt/w\x1beb\r" } : p)),
+    info: () => ({ ...INFO, cwd: "/srv/\x1b[201~x\n", files: [{ fd: 3, path: "/tmp/a\x1b[1mb" }], files_total: 1 }),
+  });
+  await open(page, server);
+  await page.getByRole("button", { name: "Details of web, PID 500" }).click();
+  const dialog = page.getByRole("dialog", { name: "web" });
+  await expect(dialog.locator("dd").filter({ hasText: "/opt/w" })).toHaveText("/opt/w\\x1beb\\x0d");
+  await expect(dialog.locator(".sa-pinfo-cwd .sa-pinfo-path")).toHaveText("/srv/\\x1b[201~x\\x0a");
+  await expect(dialog.locator(".sa-pinfo-files .sa-pinfo-path")).toHaveText("/tmp/a\\x1b[1mb");
+});

@@ -11,6 +11,8 @@ const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "sa-files-links-"));
 test.use({ serverSettings: { FILE_ROOT: ROOT } });
 
 test.beforeEach(() => {
+  // afterAll can run before this worker's last test from this file, so make sure ROOT exists.
+  fs.mkdirSync(ROOT, { recursive: true });
   for (const name of fs.readdirSync(ROOT)) fs.rmSync(path.join(ROOT, name), { recursive: true, force: true });
   fs.mkdirSync(path.join(ROOT, "docs"));
   fs.writeFileSync(path.join(ROOT, "docs", "notes.txt"), "line one\n");

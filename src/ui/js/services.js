@@ -8,12 +8,15 @@
 //   scheduled task's file (the details' Go to file)
 // Names, descriptions and paths come from the computer: they are only ever set as text.
 import { ApiError, servicesApi } from "./api.js";
-import { h, icon, state } from "./dom.js";
+import { h, icon, printable, state } from "./dom.js";
 import { NEEDS_ADMIN, lockForReadOnly } from "./rights.js";
 
 const toast = (title, opts) => LadaGlass.toast(title, opts);
 let counter = 0;
 const uid = (prefix) => `${prefix}-${++counter}`;
+// Names, descriptions, schedules and commands come from the computer (any user can write a crontab
+// or a launch agent): shown with control characters written out. Actions keep the real id.
+const plain = (v) => printable(v, { oneLine: true });
 const fold = (v) => String(v).toLocaleLowerCase();
 
 const STATES = {
@@ -230,7 +233,7 @@ export function mountServices(page, { goToFile = null } = {}) {
     count.textContent = rows.length === total ? `${total} tasks`
       : !rows.length && q ? `${total} tasks, no task matches “${q}”` : `${total} tasks, ${rows.length} shown`;
     const notes = tasks.notes.length
-      ? h("ul", { class: "sa-sched-notes lg-muted lg-small", attrs: { "aria-label": "Notes" } }, tasks.notes.map((n) => h("li", { text: n })))
+      ? h("ul", { class: "sa-sched-notes lg-muted lg-small", attrs: { "aria-label": "Notes" } }, tasks.notes.map((n) => h("li", { text: plain(n) })))
       : null;
     let body;
     if (!rows.length) {
@@ -257,11 +260,11 @@ export function mountServices(page, { goToFile = null } = {}) {
   }
 
   function taskRow(t) {
-    const name = h("button", { class: "sa-svc-name sa-sched-open", text: t.name, attrs: { type: "button", "data-focus-key": `task-${t.id}`, "aria-label": `Details of ${t.name}` } });
+    const name = h("button", { class: "sa-svc-name sa-sched-open", text: plain(t.name), attrs: { type: "button", "data-focus-key": `task-${t.id}`, "aria-label": `Details of ${plain(t.name)}` } });
     name.addEventListener("click", () => taskDetails(t, name));
     const schedule = t.schedule_text
-      ? h("span", { text: t.schedule_text, attrs: { title: t.schedule } })
-      : h("code", { class: "sa-sched-raw", text: t.schedule });
+      ? h("span", { text: plain(t.schedule_text), attrs: { title: plain(t.schedule) } })
+      : h("code", { class: "sa-sched-raw", text: plain(t.schedule) });
     return h("tr", { class: "sa-sched-row", attrs: { "data-id": t.id } }, [
       h("td", { class: "sa-sched-name", attrs: { "data-label": "Name" } }, [name]),
       h("td", { class: "sa-sched-when", attrs: { "data-label": "Schedule" } }, [schedule]),
@@ -302,13 +305,13 @@ export function mountServices(page, { goToFile = null } = {}) {
     const dialog = h("dialog", { class: "lg-modal sa-proc-modal sa-proc-details", attrs: { "aria-labelledby": id } }, [
       h("header", { class: "sa-modal-head" }, [
         h("div", { class: "sa-modal-heading" }, [
-          h("h2", { class: "lg-modal-title", text: t.name, attrs: { id } }),
+          h("h2", { class: "lg-modal-title", text: plain(t.name), attrs: { id } }),
           h("p", { class: "sa-proc-sub", text: "Scheduled task (read-only)" }),
         ]),
         closeBtn,
       ]),
       h("div", { class: "lg-modal-body sa-modal-body" }, [
-        h("dl", { class: "sa-props sa-proc-facts sa-sched-facts" }, facts.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })])),
+        h("dl", { class: "sa-props sa-proc-facts sa-sched-facts" }, facts.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: plain(v) })])),
         outside,
       ]),
       goTo ? h("div", { class: "lg-modal-actions" }, [goTo]) : null,
@@ -321,7 +324,7 @@ export function mountServices(page, { goToFile = null } = {}) {
   function badge(s) {
     const st = STATES[s.state] || STATES.stopped;
     const text = s.state === "running" && s.pid ? `${st.word} · PID ${s.pid}` : st.word;
-    return h("span", { class: `lg-badge sa-svc-state ${st.badge}`.trim(), attrs: { title: s.detail || "" } }, [icon(st.iconName, "sa-badge-i"), text]);
+    return h("span", { class: `lg-badge sa-svc-state ${st.badge}`.trim(), attrs: { title: plain(s.detail || "") } }, [icon(st.iconName, "sa-badge-i"), text]);
   }
 
   function actionButton(s, action) {
@@ -329,7 +332,7 @@ export function mountServices(page, { goToFile = null } = {}) {
     const locked = s.needs_admin && !data.elevated;
     const btn = h("button", {
       class: `lg-btn sa-svc-${action}${action === "start" ? " lg-btn-primary" : ""}`,
-      attrs: { type: "button", "aria-label": `${label} ${s.name}`, "data-focus-key": `${action}-${s.id}` },
+      attrs: { type: "button", "aria-label": `${label} ${plain(s.name)}`, "data-focus-key": `${action}-${s.id}` },
     }, [icon(locked ? "lock" : { start: "play", stop: "x", restart: "refresh" }[action], locked ? "sa-lock" : null), h("span", { text: label })]);
     if (locked) btn.setAttribute("aria-disabled", "true");
     btn.addEventListener("click", () => {
@@ -340,9 +343,9 @@ export function mountServices(page, { goToFile = null } = {}) {
   }
 
   function row(s) {
-    const name = h("button", { class: "sa-svc-name", text: s.name, attrs: { type: "button", "data-focus-key": `name-${s.id}`, "aria-label": `Details of ${s.name}` } });
+    const name = h("button", { class: "sa-svc-name", text: plain(s.name), attrs: { type: "button", "data-focus-key": `name-${s.id}`, "aria-label": `Details of ${plain(s.name)}` } });
     name.addEventListener("click", () => details(s, name));
-    const sub = [s.description, data.manager === "launchd" ? (s.scope === "system" ? "System" : "Yours") : null, s.boot ? `starts at boot: ${s.boot === "enabled" ? "yes" : s.boot}` : null].filter(Boolean).join(" · ");
+    const sub = [plain(s.description), data.manager === "launchd" ? (s.scope === "system" ? "System" : "Yours") : null, s.boot ? `starts at boot: ${s.boot === "enabled" ? "yes" : plain(s.boot)}` : null].filter(Boolean).join(" · ");
     const running = s.state === "running" || s.state === "starting";
     // A masked systemd unit can't be started again: Stop only, never Restart.
     const masked = s.detail === "masked";
@@ -360,7 +363,7 @@ export function mountServices(page, { goToFile = null } = {}) {
       const { service } = await servicesApi.action(s.id, action);
       const i = data.services.findIndex((x) => x.id === s.id);
       if (i >= 0 && service) data.services[i] = service;
-      toast(`${s.name} was ${PAST[action]}`, { type: "ok" });
+      toast(`${plain(s.name)} was ${PAST[action]}`, { type: "ok" });
     } catch (err) {
       toast(describe(err), { type: "bad" });
     }
@@ -376,13 +379,13 @@ export function mountServices(page, { goToFile = null } = {}) {
     const cancel = h("button", { class: "lg-btn", text: "Cancel", attrs: { type: "button" } });
     const ok = h("button", { class: `lg-btn ${action === "stop" ? "lg-btn-danger" : "lg-btn-primary"}`, text: verb, attrs: { type: "button" } });
     const text = {
-      start: `${s.name} starts and runs its program as the account it is set up for.`,
-      stop: `Programs that use ${s.name} stop working until it is started again.`,
-      restart: `${s.name} stops and starts again; programs that use it may lose their connection for a moment.`,
+      start: `${plain(s.name)} starts and runs its program as the account it is set up for.`,
+      stop: `Programs that use ${plain(s.name)} stop working until it is started again.`,
+      restart: `${plain(s.name)} stops and starts again; programs that use it may lose their connection for a moment.`,
     }[action];
     const keepNote = h("p", { class: "sa-modal-text lg-muted", attrs: { hidden: true }, text: "launchd keeps this service alive: it may start again by itself right away." });
     const dialog = h("dialog", { class: "lg-modal sa-proc-modal", attrs: { "aria-labelledby": id } }, [
-      h("h2", { class: "lg-modal-title", text: `${verb} ${s.name}?`, attrs: { id } }),
+      h("h2", { class: "lg-modal-title", text: `${verb} ${plain(s.name)}?`, attrs: { id } }),
       h("div", { class: "lg-modal-body sa-modal-body" }, [h("p", { class: "sa-modal-text", text }), keepNote]),
       h("div", { class: "lg-modal-actions" }, [cancel, ok]),
     ]);
@@ -407,8 +410,8 @@ export function mountServices(page, { goToFile = null } = {}) {
     const dialog = h("dialog", { class: "lg-modal sa-proc-modal sa-proc-details", attrs: { "aria-labelledby": id } }, [
       h("header", { class: "sa-modal-head" }, [
         h("div", { class: "sa-modal-heading" }, [
-          h("h2", { class: "lg-modal-title", text: s.name, attrs: { id } }),
-          h("p", { class: "sa-proc-sub", text: s.description || (s.scope === "system" ? "System service" : "Your service") }),
+          h("h2", { class: "lg-modal-title", text: plain(s.name), attrs: { id } }),
+          h("p", { class: "sa-proc-sub", text: plain(s.description) || (s.scope === "system" ? "System service" : "Your service") }),
         ]),
         closeBtn,
       ]),
@@ -427,7 +430,7 @@ export function mountServices(page, { goToFile = null } = {}) {
         ["Defined in", info.path],
         ["Program", info.program],
       ].filter(([, v]) => v);
-      body.replaceChildren(h("dl", { class: "sa-props sa-proc-facts" }, facts.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })])));
+      body.replaceChildren(h("dl", { class: "sa-props sa-proc-facts" }, facts.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: plain(v) })])));
     }).catch((err) => {
       body.replaceChildren(state({ kind: "error", title: "The details couldn't be loaded", text: describe(err) }));
     });

@@ -13,7 +13,8 @@ const encoder = new TextEncoder();
 // The terminal's own answers to queries in the output (cursor position, status, device
 // attributes, focus, colours, settings): typed by no one, so not activity. The server uses the
 // same rule (is_terminal_report in 56-terminal.py).
-const REPORT = /^(?:\x1b\[[?>]?[0-9;]*[Rnc]|\x1b\[[IO]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/;
+// An OSC or DCS answer holds no control character (so never a CR, an ESC[201~ or a C1 CSI).
+const REPORT = /^(?:\x1b\[[?>]?[0-9;]*[Rnc]|\x1b\[[IO]|\x1b\][^\x00-\x1f\x7f-\x9f]*(?:\x07|\x1b\\)|\x1bP[^\x00-\x1f\x7f-\x9f]*\x1b\\)+$/;
 
 // Keys a phone keyboard can't type, sent as the bytes a terminal sends for them.
 const KEYS = [
@@ -88,6 +89,36 @@ export function isTerminalReport(data) {
   return REPORT.test(data);
 }
 
+// Pasted text, before xterm sends it (bracketed when the shell asks): ESC and the one-byte CSI
+// (0x9B) are dropped, so a hidden ESC[201~ can't end bracketed paste and let a line break that
+// follows run a command; so is every other C0 and C1 control character and DEL. Tab and line
+// breaks stay: they are what a paste is for.
+const PASTE_CONTROLS = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
+export function cleanPaste(text) {
+  return String(text ?? "").replace(PASTE_CONTROLS, "");
+}
+
+// Text a phone or IME keyboard commits through the text area (a composition, a word, a clipboard
+// chip), not typed as keys. One character is a key: DEL (a phone's Backspace), BS, CR, Tab and
+// printable characters pass as they are, any other control character is dropped. Longer text is
+// cleaned like a paste, and with a line break in it is sent as one.
+//   committedText(data) -> {text, paste}
+const COMMITTED_KEYS = new Set(["\x7f", "\b", "\r", "\t"]);
+export function committedText(data) {
+  if (data.length <= 1) return { text: COMMITTED_KEYS.has(data) ? data : cleanPaste(data), paste: false };
+  return { text: cleanPaste(data), paste: /[\r\n]/.test(data) };
+}
+
+// The queries xterm answers by itself: device attributes, status and cursor position, modes,
+// window reports (CSI), settings (DCS $q) and colours (OSC 4, 10, 11, 12).
+const ANSWERED_CSI = [
+  { final: "c" }, { prefix: ">", final: "c" }, { prefix: "=", final: "c" },
+  { final: "n" }, { prefix: "?", final: "n" },
+  { intermediates: "$", final: "p" }, { prefix: "?", intermediates: "$", final: "p" },
+  { final: "t" },
+];
+const ANSWERED_OSC = [4, 10, 11, 12];
+
 export function createTerminal() {
   let term = null;
   let fit = null;
@@ -95,6 +126,23 @@ export function createTerminal() {
   let page = null;
   let destroyed = false;
   let ctrlNext = false;
+  // Text a phone or IME keyboard commits (a composition, a clipboard chip) reaches onData without
+  // a paste event. It may be on its way while composing, and for a couple of ticks (past xterm's
+  // own timers) after a composition ends or after a keydown with keyCode 229 (a phone keyboard):
+  // commitWindow counts those stretches. In them, onData goes by committedText. Desktop keys never
+  // open one. The terminal's own answers to queries are told by origin: a parser handler for each
+  // query xterm answers sets answering, xterm's own handler then answers in the same parse step
+  // (synchronously, through onData), and a microtask clears it; an answer passes as it is.
+  // A key (Esc, Ctrl+C, even pressed mid-composition) is told the same way: xterm fires onKey just
+  // before it sends the key, which sets fromKey until a microtask. committedText only ever sees
+  // text from the text area.
+  // This relies on screenReaderMode: without it xterm sends text from an input event at once,
+  // outside any commit window (a test fails if it is turned off).
+  let composing = false;
+  let commitWindow = 0;
+  let answering = false;
+  let fromKey = false;
+  let pasting = false;
   let state = "connecting";   // connecting | open | ended | lost | failed
   let resizeObserver = null;
   const media = matchMedia("(prefers-color-scheme: light)");
@@ -112,7 +160,7 @@ export function createTerminal() {
     },
     paste: (text) => {
       if (!term) return;
-      term.paste(text);
+      pasteClean(text);
       term.focus();
     },
     canPaste: () => state === "open",
@@ -173,6 +221,17 @@ export function createTerminal() {
     status.dataset.state = next;
     again.hidden = !(next === "ended" || next === "lost" || next === "failed");
     tools.update();
+  }
+
+  // A paste, cleaned; what xterm sends for it (its own bracket included) goes out as it is.
+  function pasteClean(text) {
+    if (!term) return;
+    pasting = true;
+    try {
+      term.paste(cleanPaste(text));
+    } finally {
+      pasting = false;
+    }
   }
 
   function send(data) {
@@ -274,7 +333,7 @@ export function createTerminal() {
       cursorBlink: !matchMedia("(prefers-reduced-motion: reduce)").matches,
       scrollback: 5000,
       minimumContrastRatio: 4.5,   // ANSI colours stay readable on both themes
-      screenReaderMode: true,
+      screenReaderMode: true,   // also keeps an input event's text out of onData (see answering)
       // Links printed in the terminal (OSC 8): only web addresses, after asking (openLink).
       linkHandler: {
         activate: (_event, uri) => openLink(uri, term.textarea),  // focus comes back to typing
@@ -284,7 +343,29 @@ export function createTerminal() {
     });
     fit = new FitAddon();
     term.loadAddon(fit);
-    term.onData((data) => send(data));
+    // Returns false, so xterm's own handler still answers.
+    const answers = () => {
+      if (!answering) {
+        answering = true;
+        Promise.resolve().then(() => { answering = false; });
+      }
+      return false;
+    };
+    for (const id of ANSWERED_CSI) term.parser.registerCsiHandler(id, answers);
+    term.parser.registerDcsHandler({ intermediates: "$", final: "q" }, answers);
+    for (const id of ANSWERED_OSC) term.parser.registerOscHandler(id, answers);
+    term.onKey(() => {
+      if (!fromKey) {
+        fromKey = true;
+        Promise.resolve().then(() => { fromKey = false; });
+      }
+    });
+    term.onData((data) => {
+      if (pasting || answering || fromKey || !(composing || commitWindow > 0)) return void send(data);
+      const { text, paste } = committedText(data);
+      if (paste) pasteClean(data);
+      else if (text) send(text);
+    });
     term.onBinary((data) => {
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(Uint8Array.from(data, (c) => c.charCodeAt(0)));
@@ -307,7 +388,28 @@ export function createTerminal() {
       }
       return true;
     });
+    // Every paste goes through cleanPaste: caught on the way down (capture), before xterm's own
+    // handler on its text area sees the raw clipboard text.
+    host.addEventListener("paste", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const text = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
+      if (text) pasteClean(text);
+    }, true);
     term.open(host);
+    const area = term.textarea;
+    const openCommitWindow = () => {
+      commitWindow += 1;
+      setTimeout(() => setTimeout(() => { commitWindow -= 1; }, 0), 0);
+    };
+    area.addEventListener("compositionstart", () => { composing = true; });
+    area.addEventListener("compositionend", () => {
+      composing = false;
+      openCommitWindow();
+    });
+    // A composition can end without compositionend (the focus leaves mid-way): not composing then.
+    area.addEventListener("blur", () => { composing = false; });
+    area.addEventListener("keydown", (e) => { if (e.keyCode === 229) openCommitWindow(); }, true);
     resizeObserver = new ResizeObserver(() => refit());
     resizeObserver.observe(host);
     connect();
@@ -334,6 +436,7 @@ export function createTerminal() {
     },
     detach() {
       page = null;
+      composing = false;
       view.remove();
     },
     destroy() {

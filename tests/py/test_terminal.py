@@ -54,7 +54,10 @@ class PartsTests(unittest.TestCase):
                        b"\x1bP1$r0m\x1b\\", b"\x1b[12;40R\x1b[0n", b"\x1b[?12;40R"):
             self.assertTrue(sa.is_terminal_report(report), report)
         for typed in (b"x", b"\x1b", b"\x1b[A", b"ls\r", b"\x1b[12;40Rx", b"", b"\x03",
-                      b"\x1b[<0;10;5M", b"\x1b[200~text\x1b[201~"):
+                      b"\x1b[<0;10;5M", b"\x1b[200~text\x1b[201~",
+                      # no control character inside an OSC or DCS answer (a CR would be Enter)
+                      b"\x1b]11;x\ry\x07", b"\x1b]11;x\ny\x1b\\", b"\x1bPx\ry\x1b\\",
+                      b"\x1b]11;x\x1b[201~\x07"):
             self.assertFalse(sa.is_terminal_report(typed), typed)
 
     def test_control_messages(self):

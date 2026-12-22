@@ -82,3 +82,16 @@ export function clock(seconds) {
   const t = Math.max(0, Math.ceil(seconds));
   return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
 }
+
+// Text from the computer (a command line, a log entry) made safe to show and to copy: every C0
+// and C1 control character and DEL is written out as \xNN, so a paste into a shell can't press
+// Enter or end bracketed paste with a hidden ESC[201~. A tab stays; line breaks stay unless
+// oneLine (a CR LF pair counts as one break).
+//   printable("a\x1b[1mb") -> "a\\x1b[1mb"
+const CONTROLS = /[\x00-\x08\x0a-\x1f\x7f-\x9f]/g;
+const CONTROLS_BUT_LF = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
+const hex = (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`;
+export function printable(text, { oneLine = false } = {}) {
+  const t = String(text ?? "");
+  return oneLine ? t.replace(CONTROLS, hex) : t.replace(/\r\n/g, "\n").replace(CONTROLS_BUT_LF, hex);
+}
