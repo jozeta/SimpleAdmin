@@ -417,7 +417,11 @@ def _matches(entries, q, helper, deadline, stop=None):
                 start = _file_start(e)
                 raise LogsTimeUp(reached=e["time"], before=None if start is None else start + 1)
             if match(e):
-                if helper is None or e.get("cut"):  # a cut entry's text can't be searched
+                if helper is None:
+                    yield e
+                elif e.get("cut"):  # its text can't be searched; after the newer ones waiting
+                    if batch:
+                        yield from verdicts()
                     yield e
                 else:
                     batch.append(e)

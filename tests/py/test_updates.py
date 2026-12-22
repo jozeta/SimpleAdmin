@@ -4,6 +4,7 @@ import os
 import subprocess
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.helpers import load_built_python
 
@@ -195,7 +196,7 @@ class BrewTrustTests(unittest.TestCase):
         t.update(changes)
         return t
 
-    def ok(self, path, tree, uid=501, links=None):
+    def ok(self, path, tree, uid=501, links=None, own_gids=frozenset()):
         links = links or {"/usr/local/bin/brew": "../Homebrew/bin/brew"}
 
         def lstat(p):
@@ -207,7 +208,8 @@ class BrewTrustTests(unittest.TestCase):
             if p not in links:
                 raise OSError(22, "not a link")
             return links[p]
-        return sa.brew_trusted(path, uid, lstat=lstat, readlink=readlink, admin_gids={0, 80})
+        return sa.brew_trusted(path, uid, lstat=lstat, readlink=readlink, admin_gids={0, 80},
+                               own_gids=own_gids)
 
     def test_this_users_homebrew(self):
         self.assertTrue(self.ok("/opt/homebrew/bin/brew", self.tree()))
@@ -308,6 +310,30 @@ class BrewTrustTests(unittest.TestCase):
         t = self.tree()
         del t["/opt/homebrew/bin/brew"]
         self.assertFalse(self.ok("/opt/homebrew/bin/brew", t))
+
+    def test_a_private_group_of_this_user_may_write(self):
+        # Linuxbrew's installer makes its folders ug=rwx with the user's own group
+        brew = "/opt/homebrew/bin/brew"
+        tree = self.tree(**{"/opt/homebrew/bin": st(DIR, 0o775, 501, 1001)})
+        self.assertFalse(self.ok(brew, tree))
+        self.assertTrue(self.ok(brew, tree, own_gids={1001}))
+
+    def test_which_groups_are_this_users_own(self):
+        Pw = lambda name, uid, gid: mock.Mock(pw_name=name, pw_uid=uid, pw_gid=gid)  # noqa: E731
+        users = [Pw("alice", 1001, 1001), Pw("bob", 1002, 1002), Pw("carol", 1003, 100)]
+        groups = {1001: mock.Mock(gr_mem=[]), 1002: mock.Mock(gr_mem=["bob", "alice"]),
+                  100: mock.Mock(gr_mem=[])}
+
+        def own(uid):
+            return sa.brew_own_gids(uid, getpwuid=lambda u: next(p for p in users
+                                                                 if p.pw_uid == u),
+                                    getgrgid=groups.__getitem__, getpwall=lambda: users)
+        self.assertEqual(own(1001), {1001})  # private: no one else in it
+        self.assertEqual(own(1002), set())   # alice is a member too
+        users.append(Pw("dave", 1004, 100))
+        self.assertEqual(own(1003), set())   # dave's primary group as well
+        self.assertEqual(sa.brew_own_gids(424242, getpwuid=lambda u: (_ for _ in ()).throw(
+            KeyError(u))), set())
 
     def test_admin_groups(self):
         gids = sa.brew_admin_gids()

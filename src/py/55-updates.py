@@ -7,6 +7,7 @@ import collections
 import grp
 import json
 import os
+import pwd
 import re
 import shutil
 import stat
@@ -227,23 +228,42 @@ def _walk(path, lstat, readlink, check):
     return current
 
 
-def brew_trusted(path, uid, lstat=os.lstat, readlink=os.readlink, admin_gids=None):
+def brew_own_gids(uid, getpwuid=pwd.getpwuid, getgrgid=grp.getgrgid, getpwall=pwd.getpwall):
+    """{uid's primary group} when it is that user's own (no other member, nobody else's
+    primary group), as Linuxbrew's installer uses for its folders (ug=rwx); else empty."""
+    try:
+        me = getpwuid(uid)
+        gid = me.pw_gid
+        if set(getgrgid(gid).gr_mem) - {me.pw_name}:
+            return set()
+        if any(p.pw_gid == gid and p.pw_uid != uid for p in getpwall()):
+            return set()
+    except (KeyError, OSError):
+        return set()
+    return {gid}
+
+
+def brew_trusted(path, uid, lstat=os.lstat, readlink=os.readlink, admin_gids=None,
+                 own_gids=None):
     """True when no account but uid, root and administrators can change what running `path`
     runs: every entry on the way from / to the program (each folder, and each link, whose own
     mode means nothing but whose owner does), the program (a regular, executable file), and the
     Homebrew code it runs (_BREW_CODE in the folder above its bin folder). Each is owned by uid
     or root, not writable by others, and writable by its group only when that is an
-    administrators' group. Links are followed by hand, never by the system, so nobody else can
-    swap one in between this check and the run."""
+    administrators' group or uid's own private group (brew_own_gids). Links are followed by
+    hand, never by the system, so nobody else can swap one in between this check and the run."""
     if admin_gids is None:
         admin_gids = brew_admin_gids()
+    if own_gids is None:
+        own_gids = brew_own_gids(uid)
+    writers = set(admin_gids) | set(own_gids)  # groups that may write
 
     def check(_entry, st):
         if st.st_uid not in (uid, 0):
             return False
         if stat.S_ISLNK(st.st_mode):
             return True
-        return not (st.st_mode & 0o002 or (st.st_mode & 0o020 and st.st_gid not in admin_gids))
+        return not (st.st_mode & 0o002 or (st.st_mode & 0o020 and st.st_gid not in writers))
 
     def regular(where, executable):
         real = _walk(where, lstat, readlink, check)

@@ -1012,6 +1012,20 @@ class TooLargeEntryFilterTests(unittest.TestCase):
                                           time.monotonic() + 5, None))
         self.assertEqual([bool(e.get("cut")) for e in got], [False, True])
 
+    def test_regex_paging_keeps_the_order_around_a_cut_entry(self):
+        # a and b wait in the regular expression's batch; the cut c must not overtake them
+        cut = dict(entry(NOW - 2, "big"), cut=True, unread=[])
+        all_entries = [entry(NOW, "a match"), entry(NOW - 1, "b match"), cut]
+        q, shown = {"since": NOW - 600, "until": NOW, "limit": 1, "q": "match",
+                    "mode": "regex"}, []
+        for _ in range(10):
+            page = sa.log_page(iter(all_entries), query(**q))
+            shown += [e["message"] for e in page["entries"]]
+            if not page["next"]:
+                break
+            q.update(until=page["next"]["until"], skip=page["next"]["skip"])
+        self.assertEqual(shown, ["a match", "b match", "big"])
+
     def test_sparse_logs_page_without_losing_a_cut_entry(self):
         import random
         for seed in range(40):

@@ -97,7 +97,8 @@ The design limits who can reach the login, protects the session, and keeps each 
    Updates: an install takes ids from the last check's listing of one tool (none starting with
    `-`), as one job at a time, with no input and in its own session, so it keeps going if the page
    or SimpleAdmin goes away (stopping `apt` halfway can break the system). Homebrew is never run
-   as root, nor when another account (bar root and administrators) could change the program,
+   as root, nor when another account or group (bar root, administrators and the user's own
+   private group) could change the program,
    any folder or link on the way to it, or the Homebrew code and settings it reads
    (`Library/Homebrew/brew.sh` and its folders, `Library/Taps`, `etc/homebrew/brew.env`): that
    would run their code. Links are followed one at a time and each is
