@@ -21,6 +21,8 @@ $SESSION_TIMEOUT_MINUTES = 30
 # Stop the whole server after this many minutes with no activity from anyone. 0 = never.
 # Two minutes before, the page shows a countdown with "Keep running".
 $IDLE_TIMEOUT_MINUTES = 30
+# $true = every section can be viewed, nothing can be changed, and the terminal is off.
+$READ_ONLY = $false
 
 # ---- Network ----
 # Port to listen on.

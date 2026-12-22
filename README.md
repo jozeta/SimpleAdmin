@@ -9,7 +9,7 @@ local network, and stop it when you're done. It needs no installation, packages 
 
 **Version:** 0.8.0 · **Status:** the first release for **macOS and Linux**; every section works
 there. The Windows server is not released yet: on this test branch `simpleadmin.ps1` runs sign-in,
-the dashboard, Processes and Services; its other sections follow. Version 1.0 follows with it. The [roadmap](#roadmap) shows what
+the dashboard, Processes, Services and Power; its other sections follow. Version 1.0 follows with it. The [roadmap](#roadmap) shows what
 exists so far.
 
 ## What's new
@@ -139,14 +139,14 @@ fingerprint. Stop it with Ctrl+C, with the Stop button in the UI, or let the idl
 All settings are at the top of the file, in a clearly marked block grouped into signing in,
 network, sections in the menu, refresh, files and terminal, and advanced. Edit them in any text
 editor and start SimpleAdmin again. A setting with a wrong value stops it at start with a message
-that names the setting. The Windows server doesn't have `READ_ONLY` and `EXTRA_HOSTS` yet.
+that names the setting. The Windows server doesn't have `EXTRA_HOSTS` yet.
 
 | Setting | Default | What it does |
 |---|---|---|
 | `PASSWORD` | `""` (empty) | The login password, in plain text. You choose it; there are no rules. Set one: with an empty password SimpleAdmin stops at start with a message, unless `ALLOW_EMPTY_PASSWORD` is on. |
 | `ALLOW_EMPTY_PASSWORD` | `False` | `True` = start even when `PASSWORD` is empty. Then anyone on the allowed networks can log in without a password; a warning is printed at start and the Security section flags it. Leave it `False` |
 | `SESSION_TIMEOUT_MINUTES` | `30` | Log a browser out after this long without activity; it must log in again. Activity is anything you do that reaches SimpleAdmin (opening sections, actions, saving, typing in the terminal or editor); graphs and lists that refresh by themselves don't count. Two minutes before, the page counts down with **Stay logged in**. `0` = stay logged in until the server stops; at most 10080 (a week) |
-| `READ_ONLY` | `False` | `True` = every section can be viewed, nothing can be changed, and the terminal is off. The server refuses every change (signing in and out, ending sessions, checking for updates and stopping SimpleAdmin still work; a check refreshes the package tools' lists, e.g. `apt-get update` when run as root) and the page locks the buttons and says why. macOS and Linux for now; the Windows server reads it once merged |
+| `READ_ONLY` | `False` | `True` = every section can be viewed, nothing can be changed, and the terminal is off. The server refuses every change (signing in and out, ending sessions, checking for updates and stopping SimpleAdmin still work; a check refreshes the package tools' lists, e.g. `apt-get update` when run as root) and the page locks the buttons and says why |
 | `PORT` | `8443` | The port to listen on (1–65535) |
 | `BIND` | `"0.0.0.0"` | The address to listen on |
 | `HTTPS` | `true` | Serve over HTTPS with a self-signed certificate made on first run. If it can't make one, it refuses to start rather than falling back to HTTP. |

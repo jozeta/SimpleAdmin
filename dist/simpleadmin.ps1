@@ -21,6 +21,8 @@ $SESSION_TIMEOUT_MINUTES = 30
 # Stop the whole server after this many minutes with no activity from anyone. 0 = never.
 # Two minutes before, the page shows a countdown with "Keep running".
 $IDLE_TIMEOUT_MINUTES = 30
+# $true = every section can be viewed, nothing can be changed, and the terminal is off.
+$READ_ONLY = $false
 
 # ---- Network ----
 # Port to listen on.
@@ -21158,6 +21160,119 @@ namespace SimpleAdmin
     }
 }
 
+// Running a Windows tool without a window or a shell, and whether this process has administrator
+// rights.
+namespace SimpleAdmin
+{
+    using System;
+    using System.Diagnostics;
+    using System.Security.Principal;
+    using System.Text;
+    using System.Threading;
+
+    // A refusal the API answers with: its status, code and message.
+    public sealed class ApiException : Exception
+    {
+        public int Status { get; private set; }
+        public string Code { get; private set; }
+        public ApiException(int status, string code, string message) : base(message) { Status = status; Code = code; }
+    }
+
+    public sealed class ToolResult
+    {
+        public int ExitCode;
+        public bool TimedOut;
+        public string Output = "";
+
+        public string FirstLine()
+        {
+            foreach (string line in Output.Split('\r', '\n')) if (line.Trim().Length > 0) return line.Trim();
+            return null;
+        }
+    }
+
+    public static class Tool
+    {
+        const int MaxOutput = 1024 * 1024;
+
+        public static string System32(string name)
+        {
+            return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), name);
+        }
+
+        // One argument as Windows programs split their command line.
+        public static string Quote(string arg)
+        {
+            if (arg.Length > 0 && arg.IndexOfAny(new char[] { ' ', '\t', '"', '\n', '\v' }) < 0) return arg;
+            StringBuilder b = new StringBuilder("\"");
+            int slashes = 0;
+            foreach (char c in arg)
+            {
+                if (c == '\\') { slashes++; continue; }
+                b.Append('\\', c == '"' ? slashes * 2 + 1 : slashes).Append(c);
+                slashes = 0;
+            }
+            return b.Append('\\', slashes * 2).Append('"').ToString();
+        }
+
+        // Runs program with this argument text and no input. Past timeoutMs it is ended.
+        public static ToolResult Run(string program, string arguments, int timeoutMs)
+        {
+            ProcessStartInfo info = new ProcessStartInfo(program, arguments);
+            info.UseShellExecute = false;
+            info.CreateNoWindow = true;
+            info.RedirectStandardInput = info.RedirectStandardOutput = info.RedirectStandardError = true;
+            info.WorkingDirectory = Environment.SystemDirectory;
+            ToolResult result = new ToolResult();
+            StringBuilder text = new StringBuilder();
+            DataReceivedEventHandler take = delegate (object sender, DataReceivedEventArgs e)
+            {
+                if (e.Data == null) return;
+                lock (text) { if (text.Length < MaxOutput) text.Append(e.Data).Append('\n'); }
+            };
+            using (Process p = new Process())
+            {
+                p.StartInfo = info;
+                p.OutputDataReceived += take;
+                p.ErrorDataReceived += take;
+                p.Start();
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
+                p.StandardInput.Close();
+                if (p.WaitForExit(timeoutMs))
+                {
+                    // The rest of the output; a child that keeps the pipe open can't hold us.
+                    Thread rest = new Thread(delegate () { try { p.WaitForExit(); } catch (Exception) { } });
+                    rest.IsBackground = true;
+                    rest.Start();
+                    rest.Join(2000);
+                    result.ExitCode = p.ExitCode;
+                }
+                else
+                {
+                    result.TimedOut = true;
+                    result.ExitCode = -1;
+                    try { p.Kill(); } catch (Exception) { }
+                }
+            }
+            lock (text) { result.Output = text.ToString(); }
+            return result;
+        }
+    }
+
+    public static class Rights
+    {
+        static readonly bool elevated = Read();
+        public static bool Elevated() { return elevated; }
+
+        static bool Read()
+        {
+            using (WindowsIdentity me = WindowsIdentity.GetCurrent())
+                return new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+    }
+}
+
 // Network allow-list (ALLOWED_NETWORKS) and the Host / Origin rules of docs/api.md.
 namespace SimpleAdmin
 {
@@ -21621,7 +21736,9 @@ namespace SimpleAdmin
 {
     using System;
     using System.Collections.Generic;
+    using System.Collections.Specialized;
     using System.Diagnostics;
+    using System.Globalization;
     using System.Security.Cryptography;
     using System.Text;
 
@@ -21836,12 +21953,19 @@ namespace SimpleAdmin
 
     // In-memory session tokens (256 random bits, URL-safe base64) with the time of their last
     // activity. One left without activity for the timeout ends (SESSION_TIMEOUT_MINUTES; 0 = never).
+    sealed class SessionEntry
+    {
+        public string Id, Ip, Browser;
+        public DateTime Since, LastWall;
+        public double Last;
+    }
+
     public sealed class Sessions
     {
         readonly double timeout;
         readonly Func<double> now;
         readonly object gate = new object();
-        readonly Dictionary<string, double> lastActive = new Dictionary<string, double>(StringComparer.Ordinal);
+        readonly Dictionary<string, SessionEntry> entries = new Dictionary<string, SessionEntry>(StringComparer.Ordinal);
         readonly RandomNumberGenerator random = RandomNumberGenerator.Create();
 
         public Sessions() : this(0, null) { }
@@ -21852,25 +21976,117 @@ namespace SimpleAdmin
             this.now = now ?? Clock.Default;
         }
 
-        public string Create()
+        public string Create() { return Create("", "Unknown browser"); }
+
+        public string Create(string ip, string browser)
         {
-            byte[] b = new byte[32];
             lock (gate)
             {
-                random.GetBytes(b);
-                string token = Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-                lastActive[token] = now();
+                SessionEntry entry = new SessionEntry();
+                entry.Id = RandomText(9);  // shown to every signed-in browser: never the token
+                entry.Ip = ip;
+                entry.Browser = browser;
+                entry.Since = entry.LastWall = DateTime.UtcNow;
+                entry.Last = now();
+                string token = RandomText(32);
+                entries[token] = entry;
                 return token;
             }
+        }
+
+        string RandomText(int bytes)
+        {
+            byte[] b = new byte[bytes];
+            random.GetBytes(b);
+            return Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        }
+
+        // Every live session, newest activity first, the one of current marked.
+        public OrderedDictionary[] Listing(string current)
+        {
+            lock (gate)
+            {
+                List<KeyValuePair<string, SessionEntry>> rows = new List<KeyValuePair<string, SessionEntry>>();
+                foreach (string token in new List<string>(entries.Keys))
+                    if (Live(token)) rows.Add(new KeyValuePair<string, SessionEntry>(token, entries[token]));
+                rows.Sort(delegate (KeyValuePair<string, SessionEntry> a, KeyValuePair<string, SessionEntry> b) { return b.Value.Last.CompareTo(a.Value.Last); });
+                return rows.ConvertAll(delegate (KeyValuePair<string, SessionEntry> row)
+                {
+                    OrderedDictionary d = new OrderedDictionary();
+                    d["id"] = row.Value.Id;
+                    d["ip"] = row.Value.Ip;
+                    d["browser"] = row.Value.Browser;
+                    d["since"] = Iso(row.Value.Since);
+                    d["last_active"] = Iso(row.Value.LastWall);
+                    d["current"] = row.Key == current;
+                    return d;
+                }).ToArray();
+            }
+        }
+
+        static string Iso(DateTime utc) { return utc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture); }
+
+        // Ends the session with this id: its token, or null if there is no such session.
+        public string End(string id)
+        {
+            lock (gate)
+            {
+                foreach (KeyValuePair<string, SessionEntry> row in entries)
+                {
+                    if (!Security.PasswordsMatch(id, row.Value.Id)) continue;
+                    entries.Remove(row.Key);
+                    return row.Key;
+                }
+                return null;
+            }
+        }
+
+        // Ends every session but this token's; the tokens ended.
+        public string[] EndOthers(string token)
+        {
+            lock (gate)
+            {
+                List<string> ended = new List<string>(entries.Keys);
+                ended.Remove(token);
+                foreach (string t in ended) entries.Remove(t);
+                return ended.ToArray();
+            }
+        }
+
+        public string[] EndAll() { return EndOthers(null); }
+
+        // User-Agent tokens, most specific first: Edge and Opera also say Chrome, Chrome also Safari.
+        static readonly string[] BrowserNames = {
+            "Edg/", "Edge", "EdgA/", "Edge", "EdgiOS/", "Edge", "OPR/", "Opera", "Firefox/", "Firefox", "FxiOS/", "Firefox",
+            "CriOS/", "Chrome", "HeadlessChrome/", "Chrome", "Chromium/", "Chrome", "Chrome/", "Chrome", "Safari/", "Safari",
+        };
+        static readonly string[] SystemNames = {
+            "iPhone", "iPhone", "iPad", "iPad", "Android", "Android", "CrOS", "ChromeOS", "Windows", "Windows", "Macintosh", "macOS", "Linux", "Linux",
+        };
+
+        static string First(string[] pairs, string text)
+        {
+            for (int i = 0; i + 1 < pairs.Length; i += 2) if (text.IndexOf(pairs[i], StringComparison.Ordinal) >= 0) return pairs[i + 1];
+            return null;
+        }
+
+        // A short browser and system name ("Safari on iPhone"). Only fixed names come out: the
+        // header is untrusted and can be long.
+        public static string BrowserLabel(string userAgent)
+        {
+            string ua = userAgent ?? "";
+            if (ua.Length > 1024) ua = ua.Substring(0, 1024);
+            string browser = First(BrowserNames, ua) ?? "Unknown browser", system = First(SystemNames, ua);
+            return system == null ? browser : browser + " on " + system;
         }
 
         // Whether the session is live; an expired one is dropped. Hold the lock.
         bool Live(string token)
         {
-            double last;
-            if (token == null || !lastActive.TryGetValue(token, out last)) return false;
-            if (timeout <= 0 || now() - last <= timeout) return true;
-            lastActive.Remove(token);
+            SessionEntry entry;
+            if (token == null || !entries.TryGetValue(token, out entry)) return false;
+            if (timeout <= 0 || now() - entry.Last <= timeout) return true;
+            entries.Remove(token);
             return false;
         }
 
@@ -21883,22 +22099,30 @@ namespace SimpleAdmin
             if (timeout <= 0) return null;
             lock (gate)
             {
-                double last;
-                if (token == null || !lastActive.TryGetValue(token, out last)) return 0;
-                return Math.Max(0, timeout - (now() - last));
+                SessionEntry entry;
+                if (token == null || !entries.TryGetValue(token, out entry)) return 0;
+                return Math.Max(0, timeout - (now() - entry.Last));
             }
         }
 
         // Activity on this session; an ended one stays ended.
-        public void Touch(string token) { lock (gate) { if (Live(token)) lastActive[token] = now(); } }
+        public void Touch(string token)
+        {
+            lock (gate)
+            {
+                if (!Live(token)) return;
+                entries[token].Last = now();
+                entries[token].LastWall = DateTime.UtcNow;
+            }
+        }
 
         public void Drop(string token)
         {
             if (token == null) return;
-            lock (gate) { lastActive.Remove(token); }
+            lock (gate) { entries.Remove(token); }
         }
 
-        public void Clear() { lock (gate) { lastActive.Clear(); } }
+        public void Clear() { lock (gate) { entries.Clear(); } }
     }
 
     // The open connections: at most Max, and at most MaxPerAddress from one address (IPv6: one /64),
@@ -23294,6 +23518,145 @@ namespace SimpleAdmin
     }
 }
 
+// Restart and shut down, as src/py/57-power.py: checked, then run a second after the answer.
+namespace SimpleAdmin
+{
+    using System;
+    using System.Collections.Specialized;
+    using System.Threading;
+
+    public sealed class Power
+    {
+        const int DelayMs = 1000;
+        const int TimeoutMs = 30000;
+        const double GraceSeconds = 600;
+
+        readonly Func<bool> elevated;
+        readonly Func<string> busy;
+        readonly Func<string, ToolResult> run;
+        readonly Action<Action> later;
+        readonly Action<string> say;
+        readonly Func<double> now;
+        readonly object gate = new object();
+        Thread waiting;
+        string pending;  // the action asked for, until its deadline or until its command fails
+        double asked, until;
+
+        public Power(Func<string> busy) : this(Rights.Elevated, busy, null, null, Log.Say, Clock.Default) { }
+
+        // run, later, say and now can be replaced in tests.
+        public Power(Func<bool> elevated, Func<string> busy, Func<string, ToolResult> run, Action<Action> later, Action<string> say, Func<double> now)
+        {
+            this.elevated = elevated;
+            this.busy = busy;
+            this.run = run ?? delegate (string args) { return Tool.Run(Tool.System32("shutdown.exe"), args, TimeoutMs); };
+            this.later = later ?? InASecond;
+            this.say = say;
+            this.now = now;
+        }
+
+        // /f: with a time of 0 Windows would otherwise wait for programs with unsaved work.
+        static string Args(string action) { return (action == "restart" ? "/r" : "/s") + " /f /t 0"; }
+        static string How(string action) { return "shutdown.exe " + Args(action); }
+        static string Going(string action) { return "This computer is already going to " + (action == "restart" ? "restart" : "shut down") + "."; }
+
+        // The action asked for and not yet failed or expired, or null.
+        public string Pending()
+        {
+            string expired = null;
+            double ago = 0;
+            lock (gate)
+            {
+                if (pending == null || now() <= until) return pending;
+                expired = pending;
+                ago = now() - asked;
+                pending = null;
+            }
+            say("Warning: the " + expired + " was asked for " + (long)ago + " s ago but this computer didn't go down. It can be asked for again.");
+            return null;
+        }
+
+        public OrderedDictionary Status()
+        {
+            string going = Pending();
+            OrderedDictionary how = new OrderedDictionary();
+            how["restart"] = How("restart");
+            how["shutdown"] = How("shutdown");
+            OrderedDictionary d = new OrderedDictionary();
+            d["elevated"] = elevated();
+            d["actions"] = new string[] { "restart", "shutdown" };
+            d["how"] = how;
+            d["busy"] = going != null ? Going(going) : NullIfEmpty(busy());
+            return d;
+        }
+
+        static string NullIfEmpty(string s) { return string.IsNullOrEmpty(s) ? null : s; }
+
+        public void Request(string action)
+        {
+            if (action != "restart" && action != "shutdown") throw new ApiException(400, "bad_request", "The action is restart or shutdown.");
+            if (!elevated()) throw new ApiException(403, "not_elevated", "Run SimpleAdmin as administrator / root to restart or shut down this computer.");
+            Pending();  // an expired request is cleared (and said) first
+            lock (gate)
+            {
+                if (pending != null) throw new ApiException(409, "busy", Going(pending));
+                pending = action;
+                asked = now();
+                until = asked + (DelayMs + TimeoutMs) / 1000.0 + GraceSeconds;
+            }
+            // Claimed first, then the updates asked (they do the same the other way round): of a
+            // restart and an install asked for at once, at least one sees the other.
+            bool ok = false;
+            try
+            {
+                string why = NullIfEmpty(busy());
+                if (why != null) throw new ApiException(409, "busy", why);
+                later(delegate () { Go(action); });
+                ok = true;
+            }
+            finally { if (!ok) Clear(action); }
+        }
+
+        void InASecond(Action go)
+        {
+            Thread t = new Thread(delegate () { Thread.Sleep(DelayMs); go(); });
+            t.IsBackground = true;
+            t.Name = "SimpleAdmin power";
+            lock (gate) { waiting = t; }
+            t.Start();
+        }
+
+        // SimpleAdmin stopping in that second waits, so an accepted request always runs.
+        public void Finish()
+        {
+            Thread t;
+            lock (gate) { t = waiting; }
+            if (t != null) t.Join(DelayMs + TimeoutMs + 1000);
+        }
+
+        void Clear(string action) { lock (gate) { if (pending == action) pending = null; } }
+
+        void Go(string action)
+        {
+            string why;
+            try
+            {
+                ToolResult result = run(Args(action));
+                if (result.TimedOut)
+                {
+                    say("Warning: the " + action + " command (" + How(action) + ") didn't answer within " + TimeoutMs / 1000 + " s; this computer may still go down.");
+                    return;
+                }
+                if (result.ExitCode == 0) return;
+                why = result.FirstLine() ?? "it ended with code " + result.ExitCode;
+            }
+            catch (Exception e) { why = e.Message; }
+            Clear(action);  // it didn't happen: it may be asked again
+            say("Error: the " + action + " couldn't be started (" + How(action) + "): " + Log.Printable(why, 200));
+        }
+    }
+}
+
 // HTTPS server: TLS through SslStream, HTTP/1.1 with keep-alive, the routes of docs/api.md, the
 // stats WebSocket, the idle timer and stop. Each connection runs on its own background thread.
 namespace SimpleAdmin
@@ -23342,6 +23705,7 @@ namespace SimpleAdmin
         public string Bind = "0.0.0.0";
         public X509Certificate2 Certificate;  // null: plain HTTP (HTTPS = $false)
         public SslProtocols Protocols = DefaultProtocols();
+        public bool ReadOnly;  // everything can be seen, nothing changed, and no terminal
         public double IdleTimeoutSeconds = 1800;
         public double SessionTimeoutSeconds = 1800;
         public double DashboardRefreshSeconds = 2;
@@ -23583,6 +23947,17 @@ namespace SimpleAdmin
             + "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; "
             + "frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'";
         const string FeatureOffText = "This feature is turned off in the settings (FEATURES).";
+        const string ReadOnlyText = "SimpleAdmin runs in read-only mode (READ_ONLY in its settings).";
+        // The sections with a Windows backend: the others are reported off, so the menu hides them.
+        static readonly HashSet<string> Built = new HashSet<string>(StringComparer.Ordinal) { "dashboard", "processes", "services", "power" };
+        // ?auto=1 on these: a page refreshing itself, not activity
+        static readonly HashSet<string> AutoRefreshPaths = new HashSet<string>(StringComparer.Ordinal) {
+            "/api/processes", "/api/processes/ports", "/api/updates", "/api/updates/job", "/api/security" };
+        // READ_ONLY: the only POSTs answered, an allow-list so that a route added later is refused.
+        // They sign in or out, keep the server running, stop it, end sessions (all reduce access),
+        // look for updates, or stop a running file search.
+        static readonly HashSet<string> ReadOnlyPosts = new HashSet<string>(StringComparer.Ordinal) {
+            "/api/login", "/api/logout", "/api/keepalive", "/api/stop", "/api/sessions/end", "/api/updates/check", "/api/files/search/cancel" };
         const string BadHostText = "This address isn't allowed. Open one of the addresses SimpleAdmin printed when it started.";
         const string NotYetText = "Not available on Windows yet.";
         const string UsersNotSupportedText = "Managing users is not supported on this system.";
@@ -23597,6 +23972,7 @@ namespace SimpleAdmin
         readonly RefusalLog refusals = new RefusalLog();
         readonly GpuReader gpu;
         readonly Processes processes = new Processes();
+        readonly Power power;
         public readonly Sessions Sessions;
         public readonly IdleTracker Idle;
 
@@ -23618,6 +23994,7 @@ namespace SimpleAdmin
             Idle = new IdleTracker(options.IdleTimeoutSeconds);
             Sessions = new Sessions(options.SessionTimeoutSeconds);
             gpu = new GpuReader(actions);
+            power = new Power(delegate () { return null; });
         }
 
         public string Scheme { get { return scheme; } }
@@ -23678,6 +24055,7 @@ namespace SimpleAdmin
             lock (connections) { all = new List<Connection>(connections.Keys); }
             foreach (Connection c in all) c.Abort();
             gpu.Stop();
+            power.Finish();
         }
 
         void AcceptLoop()
@@ -23854,6 +24232,7 @@ namespace SimpleAdmin
                 r.Close = true;
                 SendJsonError(c, r, e.Status, e.Code, e.Message);
             }
+            catch (ApiException e) { SendJsonError(c, r, e.Status, e.Code, e.Message); }
             catch (IOException) { r.Close = true; }
             catch (SocketException) { r.Close = true; }
             catch (ObjectDisposedException) { r.Close = true; }
@@ -23888,12 +24267,14 @@ namespace SimpleAdmin
                 case 403: return "Forbidden";
                 case 404: return "Not Found";
                 case 405: return "Method Not Allowed";
+                case 409: return "Conflict";
                 case 413: return "Request Entity Too Large";
                 case 429: return "Too Many Requests";
                 case 431: return "Request Header Fields Too Large";
                 case 500: return "Internal Server Error";
                 case 501: return "Not Implemented";
                 case 502: return "Bad Gateway";
+                case 503: return "Service Unavailable";
                 case 505: return "HTTP Version Not Supported";
                 default: return "Unknown";
             }
@@ -24028,6 +24409,7 @@ namespace SimpleAdmin
             if (path == "/api/stats" || path == "/ws/stats" || path == "/api/hardware") return "dashboard";
             if (path == "/api/processes" || path.StartsWith("/api/processes/", StringComparison.Ordinal)) return "processes";
             if (path == "/api/services" || path.StartsWith("/api/services/", StringComparison.Ordinal)) return "services";
+            if (path == "/api/power") return "power";
             return null;
         }
 
@@ -24043,7 +24425,8 @@ namespace SimpleAdmin
         // Routes the page asks for whatever the features say, without a Windows backend yet.
         static bool NotBuilt(string path)
         {
-            return path == "/api/security" || path == "/api/hardware" || path == "/api/sessions" || path == "/api/sessions/end";
+            return path == "/api/security" || path == "/api/hardware" || path == "/api/terminal/commands"
+                || path.StartsWith("/api/files/", StringComparison.Ordinal) || path.StartsWith("/api/updates/", StringComparison.Ordinal);
         }
 
         // False, after answering 403 feature_off, if FEATURES turns this path's feature off.
@@ -24074,12 +24457,14 @@ namespace SimpleAdmin
                 case "/api/session": case "/api/system": case "/api/stats": case "/ws/stats":
                 case "/api/security": case "/api/hardware": case "/api/sessions":
                 case "/api/processes": case "/api/processes/ports": case "/api/processes/info":
-                case "/api/services": case "/api/services/info": case "/api/services/scheduled": allowed = "GET"; break;
+                case "/api/services": case "/api/services/info": case "/api/services/scheduled":
+                    allowed = "GET"; break;
+                case "/api/power": allowed = "GET POST"; break;
                 case "/api/login": case "/api/logout": case "/api/keepalive": case "/api/stop":
                 case "/api/sessions/end": case "/api/processes/end": case "/api/processes/start":
                 case "/api/services/action": allowed = "POST"; break;
                 case "/api/users": allowed = "GET POST"; break;
-                default: allowed = UsersAction.IsMatch(path) ? "POST" : null; break;
+                default: allowed = UsersAction.IsMatch(path) ? "POST" : path != "/api/security" && NotBuilt(path) ? "GET POST" : null; break;
             }
             if (allowed == null)
             {
@@ -24100,6 +24485,11 @@ namespace SimpleAdmin
             if (method == "POST" && !PostChecksOk(r))
             {
                 SendJsonError(c, r, 403, "bad_origin", "The request did not come from this page.");
+                return;
+            }
+            if (method == "POST" && o.ReadOnly && !ReadOnlyPosts.Contains(path))
+            {
+                SendJsonError(c, r, 403, "read_only_mode", ReadOnlyText);
                 return;
             }
             if (!FeatureOn(c, r)) return;
@@ -24130,14 +24520,17 @@ namespace SimpleAdmin
                 case "/api/stats": SendJson(c, r, 200, StatsBody(token), null); break;
                 case "/api/processes": case "/api/processes/ports": case "/api/processes/info":
                 case "/api/processes/end": case "/api/processes/start": ApiProcesses(c, r); break;
-                case "/api/services": SendAction(c, r, "services", "{}"); break;
-                case "/api/services/scheduled": SendAction(c, r, "scheduled", "{}"); break;
+                case "/api/services": SendJson(c, r, 200, RunAction("services", "{}"), null); break;
+                case "/api/services/scheduled": SendJson(c, r, 200, RunAction("scheduled", "{}"), null); break;
                 case "/api/services/info":
                     string service;
                     if (!Query(r).TryGetValue("id", out service)) service = "";
-                    SendAction(c, r, "service-info", Json.Write(Obj("id", service)));
+                    SendJson(c, r, 200, RunAction("service-info", Json.Write(Obj("id", service))), null);
                     break;
                 case "/api/services/action": ServiceAction(c, r); break;
+                case "/api/sessions": SendJson(c, r, 200, Obj("sessions", Sessions.Listing(token)), null); break;
+                case "/api/sessions/end": EndSessions(c, r, token); break;
+                case "/api/power": ApiPower(c, r); break;
                 case "/api/keepalive": Respond(c, r, 204, null, null, null); break;
                 case "/api/stop":
                     r.Close = true;
@@ -24150,7 +24543,7 @@ namespace SimpleAdmin
         // ?auto=1 on these: a page refreshing itself, not activity.
         static bool IsAutoRefresh(Request r)
         {
-            if (r.Path != "/api/processes" && r.Path != "/api/processes/ports") return false;
+            if (!AutoRefreshPaths.Contains(r.Path)) return false;
             string value;
             return Query(r).TryGetValue("auto", out value) && value == "1";
         }
@@ -24217,33 +24610,61 @@ namespace SimpleAdmin
             catch (ProcessException e) { SendJsonError(c, r, e.Status, e.Code, e.Message); }
         }
 
-        void SendAction(Connection c, Request r, string name, string args)
+        void ApiPower(Connection c, Request r)
         {
-            string failure;
-            SendAction(c, r, name, args, out failure);
+            if (r.Method == "GET") { SendJson(c, r, 200, power.Status(), null); return; }
+            IDictionary<string, object> body = ReadJson(c, r) as IDictionary<string, object>;
+            string action = body == null ? null : Get(body, "action") as string;
+            power.Request(action);
+            Log.Say((action == "restart" ? "Restart" : "Shutdown") + " requested (from " + r.Ip + ")");
+            SendJson(c, r, 202, Obj("action", action), null);
         }
 
-        // Answers with a PowerShell action's object, or with its refusal as an error: true when it
-        // worked. failure: why it was tried and didn't work (null for a refusal before trying).
-        bool SendAction(Connection c, Request r, string name, string args, out string failure)
+        // Ends one session by id, every other one, or all. Their streams notice by themselves.
+        void EndSessions(Connection c, Request r, string token)
         {
-            failure = null;
+            IDictionary<string, object> body = ReadJson(c, r) as IDictionary<string, object>;
+            object id = body == null ? null : Get(body, "id");
+            bool others = body != null && true.Equals(Get(body, "others")), all = body != null && true.Equals(Get(body, "all"));
+            if (body == null || body.Count != 1 || !(others || all || (id is string && ((string)id).Length > 0)))
+                throw new BadRequestException(400, "bad_request", "Send {\"id\": ...}, {\"others\": true} or {\"all\": true}.");
+            string[] ended;
+            string what;
+            if (others)
+            {
+                ended = Sessions.EndOthers(token);
+                what = ended.Length + " other session" + (ended.Length == 1 ? "" : "s");
+            }
+            else if (all) { ended = Sessions.EndAll(); what = "every session"; }
+            else
+            {
+                what = "a session";
+                foreach (OrderedDictionary row in Sessions.Listing(token))
+                    if ((string)row["id"] == (string)id) what = "the session of " + row["browser"] + " from " + row["ip"];
+                string found = Sessions.End((string)id);
+                if (found == null) { SendJsonError(c, r, 404, "not_found", "That session has already ended."); return; }
+                if (found == token) what = "its own session";
+                ended = new string[] { found };
+            }
+            Log.Say("Signed out " + what + " (by " + r.Ip + ")");
+            if (Array.IndexOf(ended, token) >= 0) Respond(c, r, 204, null, null, Cookie("", true));
+            else SendJson(c, r, 200, Obj("ended", ended.Length), null);
+        }
+
+        // A PowerShell action's answer: its object, or its refusal as an ApiException.
+        IDictionary<string, object> RunAction(string name, string args)
+        {
             IDictionary<string, object> result;
             try { result = ActionResult(actions.Invoke(name, args)); }
             catch (Exception e)
             {
                 Exception inner = e;
                 while (inner.InnerException != null) inner = inner.InnerException;
-                failure = inner.Message.Trim();
-                SendJsonError(c, r, 502, "failed", failure);
-                return false;
+                throw new ApiException(502, "failed", inner.Message.Trim());
             }
             IDictionary<string, object> refusal = Get(result, "refusal") as IDictionary<string, object>;
-            if (refusal == null) { SendJson(c, r, 200, result, null); return true; }
-            string message = (string)Get(refusal, "message"), code = (string)Get(refusal, "code");
-            if (code == "failed") failure = message;
-            SendJsonError(c, r, (int)(double)Get(refusal, "status"), code, message);
-            return false;
+            if (refusal == null) return result;
+            throw new ApiException((int)(double)Get(refusal, "status"), (string)Get(refusal, "code"), (string)Get(refusal, "message"));
         }
 
         readonly object serviceGate = new object();
@@ -24253,14 +24674,23 @@ namespace SimpleAdmin
             IDictionary<string, object> body = ReadJson(c, r) as IDictionary<string, object>;
             string id = body == null ? null : Get(body, "id") as string, action = body == null ? null : Get(body, "action") as string;
             if (id == null || action == null) throw new BadRequestException(400, "bad_request", "Send id and action as text.");
-            string failure;
-            bool ok;
-            // One at a time: a slow one must not take every runspace from the dashboard.
-            lock (serviceGate) { ok = SendAction(c, r, "service-action", Json.Write(Obj("id", id, "action", action)), out failure); }
             string what = "Service " + Log.Printable(id, 120);
             string done = action == "start" ? "started" : action == "stop" ? "stopped" : "restarted";
-            if (ok) Log.Say(what + " " + done + " (from " + r.Ip + ")");
-            else if (failure != null) Log.Say(what + " couldn't be " + done + ": " + Log.Printable(failure, 200) + " (from " + r.Ip + ")");
+            IDictionary<string, object> result;
+            try
+            {
+                // One at a time: a slow one must not take every runspace from the dashboard.
+                lock (serviceGate) { result = RunAction("service-action", Json.Write(Obj("id", id, "action", action))); }
+            }
+            catch (ApiException e)
+            {
+                // It was tried: who asked is logged either way
+                if (e.Code == "failed") Log.Say(what + " couldn't be " + done + ": " + Log.Printable(e.Message, 200) + " (from " + r.Ip + ")");
+                throw;
+            }
+            // Logged before the answer: a browser that has gone must not lose the line.
+            Log.Say(what + " " + done + " (from " + r.Ip + ")");
+            SendJson(c, r, 200, result, null);
         }
 
         void EndProcess(Connection c, Request r)
@@ -24323,7 +24753,7 @@ namespace SimpleAdmin
             }
             limiter.Succeeded(r.Ip, ticket);
             Idle.Touch();
-            string token = Sessions.Create();
+            string token = Sessions.Create(r.Ip, Sessions.BrowserLabel(r.Header("User-Agent")));
             Log.Say("Logged in (from " + r.Ip + ")");
             SendJson(c, r, 200, Obj("ok", true), Cookie(token, false));
         }
@@ -24354,8 +24784,7 @@ namespace SimpleAdmin
             OrderedDictionary features = new OrderedDictionary();
             foreach (string name in ServerOptions.FeatureNames)
             {
-                // The other sections have no Windows backend yet: reported off, so the menu hides them.
-                features[name] = (name == "dashboard" || name == "processes" || name == "services") && SettingOn(name);
+                features[name] = Built.Contains(name) && SettingOn(name);
             }
             return Obj("hostname", o.Hostname, "os", Get(info, "os"), "os_version", Get(info, "os_version"),
                 "uptime_s", Get(info, "uptime_s"), "ips", o.Ips,
@@ -24363,7 +24792,7 @@ namespace SimpleAdmin
                 "features", features, "start_commands", MayStartCommands, "version", o.Version, "idle_timeout_s", Number(o.IdleTimeoutSeconds),
                 "session_timeout_s", Number(o.SessionTimeoutSeconds),
                 "refresh", Obj("dashboard_s", Number(o.DashboardRefreshSeconds), "processes_s", Number(o.ProcessesRefreshSeconds)),
-                "read_only", false);  // READ_ONLY is not a setting of the Windows server yet
+                "read_only", o.ReadOnly);
         }
 
         // A whole number without its decimals in JSON.
@@ -24770,7 +25199,7 @@ function Import-SaCore {
 # Settings: validates the config block values (same rules and messages as the Python server).
 $SaFeatureNames = @('dashboard', 'files', 'editor', 'processes', 'terminal', 'services', 'logs', 'updates', 'power', 'users')
 $SaSettingNames = @('PASSWORD', 'ALLOW_EMPTY_PASSWORD', 'PORT', 'BIND', 'HTTPS', 'FILE_ROOT', 'IDLE_TIMEOUT_MINUTES', 'ALLOWED_NETWORKS', 'SHELL', 'FEATURES', 'STATE_DIR',
-    'SESSION_TIMEOUT_MINUTES', 'DASHBOARD_REFRESH_SECONDS', 'PROCESSES_REFRESH_SECONDS', 'MAX_TERMINALS', 'LOG_FILE')
+    'SESSION_TIMEOUT_MINUTES', 'DASHBOARD_REFRESH_SECONDS', 'PROCESSES_REFRESH_SECONDS', 'MAX_TERMINALS', 'LOG_FILE', 'READ_ONLY')
 
 function Test-SaWholeNumber($Value) {
     return $Value -is [int] -or $Value -is [long] -or $Value -is [int16] -or $Value -is [byte]
@@ -24837,6 +25266,7 @@ function Get-SaSettings {
     $processes = & $optional 'PROCESSES_REFRESH_SECONDS' 3 $seconds 'a number of seconds from 1 to 60'
     $terminals = & $optional 'MAX_TERMINALS' 8 { param($v) (Test-SaWholeNumber $v) -and $v -ge 1 -and $v -le 64 } 'a whole number from 1 to 64'
     $logFile = & $optional 'LOG_FILE' '' $text 'text (a file path, or empty)'
+    $readOnly = & $optional 'READ_ONLY' $false { param($v) $v -is [bool] } 'True or False ($true or $false)'
     $allowEmpty = & $optional 'ALLOW_EMPTY_PASSWORD' $false { param($v) $v -is [bool] } 'True or False ($true or $false)'
     if ($password -eq '' -and -not $allowEmpty) {
         $why = 'PASSWORD is empty, so anyone on the allowed networks could log in.'
@@ -24867,6 +25297,7 @@ function Get-SaSettings {
         ProcessesRefreshSeconds = [double]$processes
         MaxTerminals            = [int]$terminals
         LogFile                 = $logFile
+        ReadOnly                = $readOnly
     }
 }
 
@@ -25538,6 +25969,7 @@ function Invoke-SaMain {
     $options.SessionTimeoutSeconds = $settings.SessionTimeoutSeconds
     $options.DashboardRefreshSeconds = $settings.DashboardRefreshSeconds
     $options.ProcessesRefreshSeconds = $settings.ProcessesRefreshSeconds
+    $options.ReadOnly = $settings.ReadOnly
     $options.Networks = $settings.Networks
     $options.Version = $SaVersion
     $options.Hostname = $hostname

@@ -68,6 +68,7 @@ function Invoke-SaMain {
     $options.SessionTimeoutSeconds = $settings.SessionTimeoutSeconds
     $options.DashboardRefreshSeconds = $settings.DashboardRefreshSeconds
     $options.ProcessesRefreshSeconds = $settings.ProcessesRefreshSeconds
+    $options.ReadOnly = $settings.ReadOnly
     $options.Networks = $settings.Networks
     $options.Version = $SaVersion
     $options.Hostname = $hostname

@@ -22,7 +22,7 @@ and Security ahead of schedule (0.7), and Logs steps 2 (overview, ready-made sea
 `docs/superpowers/specs/2026-12-21-logs-design.md`, and 0.6 (Power, and Updates: listing and
 installing, per `docs/superpowers/specs/2026-12-21-updates-and-power-design.md`). 1.0 polish (steady tests, threat model, screenshots of every section, a responsive and an
 accessibility review) is done on the Python server; tagging 1.0 waits for the Windows server. The Windows server (C# core in `src/cs`, PowerShell host in `src/ps`) is on this
-branch, unmerged: it runs sign-in, the dashboard, Processes and Services, and gets each section's Windows backend in turn. Milestones: 0.2 foundation and
+branch, unmerged: it runs sign-in, the dashboard, Processes, Services and Power, and gets each section's Windows backend in turn. Milestones: 0.2 foundation and
 dashboard → 0.3 files and processes → 0.4 terminal → 0.5 services and logs → 0.6 updates and power →
 1.0 polish.
 
@@ -118,7 +118,7 @@ tests/
   user's decision; empty refuses to start), `ALLOW_EMPTY_PASSWORD` False (True = start with an
   empty password, with the warning; optional, decided 2026-12-22), `PORT` 8443, `BIND`, `HTTPS` true, `FILE_ROOT` `/` (Windows `%SystemDrive%\`), `IDLE_TIMEOUT_MINUTES` 30,
   `ALLOWED_NETWORKS` private, `SHELL`, `FEATURES`, `EXTRA_HOSTS` empty (macOS/Linux so far),
-  `STATE_DIR`, `SESSION_TIMEOUT_MINUTES` 30, `READ_ONLY` False (Python head only so far),
+  `STATE_DIR`, `SESSION_TIMEOUT_MINUTES` 30, `READ_ONLY` False,
   `DASHBOARD_REFRESH_SECONDS` 2, `PROCESSES_REFRESH_SECONDS` 3, `MAX_TERMINALS` 8, `LOG_FILE` empty
   (the last six are optional: older config files without them get the defaults; the Windows
   server reads them once merged). `READ_ONLY` is enforced by an allow-list of POST routes in

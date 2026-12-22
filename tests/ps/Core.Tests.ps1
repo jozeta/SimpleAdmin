@@ -503,6 +503,27 @@ Describe 'LoginLimiter' {
 }
 
 Describe 'Sessions' {
+    It 'lists who is signed in and ends one, the others or all' {
+        $s = [SimpleAdmin.Sessions]::new()
+        $a = $s.Create('10.0.0.1', 'Edge on Windows'); $b = $s.Create('10.0.0.2', 'Safari on iPhone'); $c = $s.Create('10.0.0.3', 'X')
+        $s.Touch($a)
+        $rows = $s.Listing($b)
+        ($rows | ForEach-Object { $_['ip'] })[0] | Should -BeExactly '10.0.0.1'
+        @($rows | Where-Object { $_['current'] }).ForEach({ $_['browser'] }) | Should -BeExactly 'Safari on iPhone'
+        $rows[0]['since'] | Should -Match '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$'
+        $rows[0]['id'].Length | Should -Be 12
+        $s.End($rows[0]['id']) | Should -BeExactly $a
+        $s.End('nope') | Should -BeNullOrEmpty
+        $s.EndOthers($b) | Should -BeExactly $c
+        $s.EndAll() | Should -BeExactly $b
+        $s.Valid($b) | Should -BeFalse
+    }
+    It 'names the browser <label>' -ForEach @(
+        @{ label = 'Edge on Windows'; ua = 'Mozilla/5.0 (Windows NT 10.0) AppleWebKit Chrome/120 Safari/537 Edg/120' }
+        @{ label = 'Safari on iPhone'; ua = 'Mozilla/5.0 (iPhone; CPU) Version/17 Safari/604' }
+        @{ label = 'Unknown browser'; ua = 'curl/8 <b>' }
+        @{ label = 'Unknown browser'; ua = $null }
+    ) { [SimpleAdmin.Sessions]::BrowserLabel($ua) | Should -BeExactly $label }
     It 'session roundtrip' {
         $sessions = [SimpleAdmin.Sessions]::new()
         $token = $sessions.Create()

@@ -1488,7 +1488,6 @@ class UpdatesTests(ContractCase):
         self.assertEqual(client.get("/api/updates/check").status, 405)
 
 
-@unittest.skipIf(KIND == "ps", "Windows power follows the Windows server (CLAUDE.md)")
 @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0,
                  "running as root: a power test could restart this computer")
 class PowerTests(ContractCase):
@@ -1662,10 +1661,10 @@ class NotOnWindowsYetTests(ContractCase):
         _, client = self.logged_in()  # every feature on in the settings
         features = client.get("/api/system").json()["features"]
         self.assertEqual([name for name, on in features.items() if on],
-                         ["dashboard", "processes", "services"])
-        self.assertEqual(set(features) - {"dashboard", "processes", "services"},
+                         ["dashboard", "processes", "services", "power"])
+        self.assertEqual(set(features) - {"dashboard", "processes", "services", "power"},
                          {"files", "editor", "terminal", "logs", "users",
-                          "updates", "power"})
+                          "updates"})
 
     def test_a_command_can_be_started_before_the_terminal_is_built(self):
         _, client = self.logged_in()
@@ -1677,8 +1676,7 @@ class NotOnWindowsYetTests(ContractCase):
     def test_routes_without_a_switch_say_so(self):
         running, client = self.logged_in()
         for method, path in (("GET", "/api/security"), ("GET", "/api/security?auto=1"),
-                             ("GET", "/api/hardware"), ("GET", "/api/hardware?refresh=1"),
-                             ("GET", "/api/sessions"), ("POST", "/api/sessions/end")):
+                             ("GET", "/api/hardware"), ("GET", "/api/hardware?refresh=1")):
             with self.subTest(path=path):
                 resp = client.request(method, path)
                 self.assertEqual((resp.status, resp.json()),
@@ -1930,7 +1928,6 @@ WS_UPGRADE = {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Ve
               "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="}  # secret-scan:allow (RFC 6455)
 
 
-@unittest.skipIf(KIND == "ps", "Windows read-only mode follows the Windows server (design A1)")
 class ReadOnlyContractTests(ContractCase):
     CHANGES = (("/api/files/mkdir", {"path": "", "name": "x"}),
                ("/api/files/text", {"path": "x", "text": ""}),
@@ -1947,15 +1944,18 @@ class ReadOnlyContractTests(ContractCase):
     def test_changes_are_refused_and_reading_works(self):
         _, client = self.logged_in(READ_ONLY=True)
         self.assertIs(client.get("/api/system").json()["read_only"], True)
-        self.assertEqual(client.get("/api/files?path=").status, 200)
-        self.assertEqual(client.get("/api/files/search?path=&q=x").status, 200)
-        # stopping a search only stops work: allowed
-        self.assertEqual(client.post("/api/files/search/cancel", {"id": "x"}).status, 204)
+        if KIND != "ps":  # until the Windows files backend
+            self.assertEqual(client.get("/api/files?path=").status, 200)
+            self.assertEqual(client.get("/api/files/search?path=&q=x").status, 200)
+            # stopping a search only stops work: allowed
+            self.assertEqual(client.post("/api/files/search/cancel", {"id": "x"}).status, 204)
         for path, body in self.CHANGES:
             resp = client.post(path, body)
             self.assertEqual((path, resp.status, resp.json()["error"]),
                              (path, 403, "read_only_mode"))
         self.assertEqual(client.post("/api/keepalive", {}).status, 204)
+        if KIND == "ps":  # until the Windows terminal
+            return
         resp = client.get("/ws/terminal", headers=WS_UPGRADE)
         self.assertEqual((resp.status, resp.json()["error"]), (403, "read_only_mode"))
 
@@ -1964,7 +1964,6 @@ class ReadOnlyContractTests(ContractCase):
         self.assertIs(client.get("/api/system").json()["read_only"], False)
 
 
-@unittest.skipIf(KIND == "ps", "Windows sessions list follows the Windows server (design A2)")
 class SessionsContractTests(ContractCase):
     def test_list_and_end(self):
         running, me = self.logged_in()
@@ -1988,6 +1987,7 @@ class SessionsContractTests(ContractCase):
         self.assertEqual(resp.status, 204)
         self.assertEqual(me.get("/api/system").status, 401)
 
+    @unittest.skipIf(KIND == "ps", "until the Windows terminal")
     def test_ending_a_session_closes_its_terminal(self):
         running, me = self.logged_in()
         other = running.client()

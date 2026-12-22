@@ -17,10 +17,13 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Windows (security): one device on the network can no longer take every connection: at most 24 from one address (IPv6: one /64), within the overall 64.
 - Windows (security): the login back-off is the one of the macOS/Linux server since 0.8.0: a few devices failing to log in can no longer hold everyone else back (past 60 failures in 15 minutes, addresses with fewer than 2 failures of their own share one try every 20 s), no 15 minutes hold more than 217 failed attempts however many addresses are used, and someone who logged in within the hour can mistype once.
 - Windows: the dashboard's system card says whether other devices on the local network, and the internet, can reach SimpleAdmin, as on macOS and Linux.
-- Windows: sections that aren't built yet are left out of the menu, and Security, the Hardware card and the Sessions dialog say "Not available on Windows yet." instead of showing an error.
+- Windows: sections that aren't built yet are left out of the menu, and Security and the Hardware card say "Not available on Windows yet." instead of showing an error.
 - Windows: at start it says when an active network is set to Public, where other devices can't reach SimpleAdmin until it is set to Private in Windows Settings; the warning without administrator rights no longer promises more than the temporary firewall rule gives.
 - Windows: **Processes** works: the list with CPU, memory and command lines, the tree, ports, details with working folder and open files, ending a program and starting a command. End asks a program's window to close; a program without a window can only be ended by force.
 - Windows: **Services** works: every Windows service with its state, details, and Start, Stop and Restart (as administrator). A service that other running services need isn't stopped; they are named instead. **Scheduled** lists Task Scheduler's tasks with their schedule, next and last run and result.
+- Windows: **Power** works: restart and shut down, as administrator, after a confirmation.
+- Windows: the **Sessions** dialog works: see who is signed in and sign out one, the others or all.
+- Windows: the `READ_ONLY` setting: everything can be seen, nothing changed.
 - The repository keeps LF line endings (`.gitattributes`), so a Windows checkout builds the same `dist/` files.
 
 ## 0.8.0 (2026-12-22)

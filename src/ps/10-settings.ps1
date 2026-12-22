@@ -1,7 +1,7 @@
 # Settings: validates the config block values (same rules and messages as the Python server).
 $SaFeatureNames = @('dashboard', 'files', 'editor', 'processes', 'terminal', 'services', 'logs', 'updates', 'power', 'users')
 $SaSettingNames = @('PASSWORD', 'ALLOW_EMPTY_PASSWORD', 'PORT', 'BIND', 'HTTPS', 'FILE_ROOT', 'IDLE_TIMEOUT_MINUTES', 'ALLOWED_NETWORKS', 'SHELL', 'FEATURES', 'STATE_DIR',
-    'SESSION_TIMEOUT_MINUTES', 'DASHBOARD_REFRESH_SECONDS', 'PROCESSES_REFRESH_SECONDS', 'MAX_TERMINALS', 'LOG_FILE')
+    'SESSION_TIMEOUT_MINUTES', 'DASHBOARD_REFRESH_SECONDS', 'PROCESSES_REFRESH_SECONDS', 'MAX_TERMINALS', 'LOG_FILE', 'READ_ONLY')
 
 function Test-SaWholeNumber($Value) {
     return $Value -is [int] -or $Value -is [long] -or $Value -is [int16] -or $Value -is [byte]
@@ -68,6 +68,7 @@ function Get-SaSettings {
     $processes = & $optional 'PROCESSES_REFRESH_SECONDS' 3 $seconds 'a number of seconds from 1 to 60'
     $terminals = & $optional 'MAX_TERMINALS' 8 { param($v) (Test-SaWholeNumber $v) -and $v -ge 1 -and $v -le 64 } 'a whole number from 1 to 64'
     $logFile = & $optional 'LOG_FILE' '' $text 'text (a file path, or empty)'
+    $readOnly = & $optional 'READ_ONLY' $false { param($v) $v -is [bool] } 'True or False ($true or $false)'
     $allowEmpty = & $optional 'ALLOW_EMPTY_PASSWORD' $false { param($v) $v -is [bool] } 'True or False ($true or $false)'
     if ($password -eq '' -and -not $allowEmpty) {
         $why = 'PASSWORD is empty, so anyone on the allowed networks could log in.'
@@ -98,6 +99,7 @@ function Get-SaSettings {
         ProcessesRefreshSeconds = [double]$processes
         MaxTerminals            = [int]$terminals
         LogFile                 = $logFile
+        ReadOnly                = $readOnly
     }
 }
 

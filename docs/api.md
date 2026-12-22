@@ -33,7 +33,7 @@ SA_SERVER=ps python3 -m unittest tests.contract.test_api -v   # needs PowerShell
   `GET /api/hardware` and `WS /ws/stats` belong to `dashboard`, `WS /ws/terminal` to `terminal`, `WS /ws/logs` to
   `logs`, and `/api/users` and
   everything under `/api/users/` belong to `users`.
-- **Read-only mode** (`READ_ONLY = True`, Python server; the Windows server follows when merged):
+- **Read-only mode** (`READ_ONLY = True`):
   after the session and `Origin` checks, every `POST` is refused with
   `403 {"error": "read_only_mode", "message": "SimpleAdmin runs in read-only mode (READ_ONLY in its settings)."}`
   except these seven, an allow-list so that a route added later is refused by default:
@@ -910,7 +910,8 @@ being installed), else `null`.
 `POST /api/power {action: "restart" | "shutdown"}` → `202 {action}`, and the command runs about
 1 s later, after the answer: Linux `systemctl reboot` / `systemctl poweroff` where systemd runs,
 else `shutdown -r now` / `shutdown -h now`, else BusyBox's `reboot` / `poweroff`; macOS
-`shutdown -r now` / `shutdown -h now`. SimpleAdmin waits for the command before it stops (Stop
+`shutdown -r now` / `shutdown -h now`; Windows `shutdown.exe /r /f /t 0` / `/s /f /t 0` (`/f` closes
+programs with unsaved work, as the page says). SimpleAdmin waits for the command before it stops (Stop
 or the idle timeout inside that second doesn't lose it).
 
 SimpleAdmin's record gets "Restart requested (from <ip>)" or "Shutdown requested (from <ip>)".
@@ -1181,9 +1182,7 @@ form with "Your session ended. Log in again to continue." An ended session never
 
 ## Sessions
 
-Python server; the Windows server follows (contract tests skip `ps`) and until then answers both
-routes with `501 not_supported` ("Not available on Windows yet."). Every signed-in
-browser has a session. `GET /api/sessions` lists the live ones, the most recently active first:
+Every signed-in browser has a session. `GET /api/sessions` lists the live ones, the most recently active first:
 `id` is a random 12-character text that names the session (never its cookie token), `ip` the
 address it signed in from, `browser` a short fixed label made from its `User-Agent` (such as
 `Safari on iPhone`, `Firefox on Linux` or `Unknown browser`; the header itself is never sent back),

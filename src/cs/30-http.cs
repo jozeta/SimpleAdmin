@@ -46,6 +46,7 @@ namespace SimpleAdmin
         public string Bind = "0.0.0.0";
         public X509Certificate2 Certificate;  // null: plain HTTP (HTTPS = $false)
         public SslProtocols Protocols = DefaultProtocols();
+        public bool ReadOnly;  // everything can be seen, nothing changed, and no terminal
         public double IdleTimeoutSeconds = 1800;
         public double SessionTimeoutSeconds = 1800;
         public double DashboardRefreshSeconds = 2;
@@ -287,6 +288,17 @@ namespace SimpleAdmin
             + "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; "
             + "frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'";
         const string FeatureOffText = "This feature is turned off in the settings (FEATURES).";
+        const string ReadOnlyText = "SimpleAdmin runs in read-only mode (READ_ONLY in its settings).";
+        // The sections with a Windows backend: the others are reported off, so the menu hides them.
+        static readonly HashSet<string> Built = new HashSet<string>(StringComparer.Ordinal) { "dashboard", "processes", "services", "power" };
+        // ?auto=1 on these: a page refreshing itself, not activity
+        static readonly HashSet<string> AutoRefreshPaths = new HashSet<string>(StringComparer.Ordinal) {
+            "/api/processes", "/api/processes/ports", "/api/updates", "/api/updates/job", "/api/security" };
+        // READ_ONLY: the only POSTs answered, an allow-list so that a route added later is refused.
+        // They sign in or out, keep the server running, stop it, end sessions (all reduce access),
+        // look for updates, or stop a running file search.
+        static readonly HashSet<string> ReadOnlyPosts = new HashSet<string>(StringComparer.Ordinal) {
+            "/api/login", "/api/logout", "/api/keepalive", "/api/stop", "/api/sessions/end", "/api/updates/check", "/api/files/search/cancel" };
         const string BadHostText = "This address isn't allowed. Open one of the addresses SimpleAdmin printed when it started.";
         const string NotYetText = "Not available on Windows yet.";
         const string UsersNotSupportedText = "Managing users is not supported on this system.";
@@ -301,6 +313,7 @@ namespace SimpleAdmin
         readonly RefusalLog refusals = new RefusalLog();
         readonly GpuReader gpu;
         readonly Processes processes = new Processes();
+        readonly Power power;
         public readonly Sessions Sessions;
         public readonly IdleTracker Idle;
 
@@ -322,6 +335,7 @@ namespace SimpleAdmin
             Idle = new IdleTracker(options.IdleTimeoutSeconds);
             Sessions = new Sessions(options.SessionTimeoutSeconds);
             gpu = new GpuReader(actions);
+            power = new Power(delegate () { return null; });
         }
 
         public string Scheme { get { return scheme; } }
@@ -382,6 +396,7 @@ namespace SimpleAdmin
             lock (connections) { all = new List<Connection>(connections.Keys); }
             foreach (Connection c in all) c.Abort();
             gpu.Stop();
+            power.Finish();
         }
 
         void AcceptLoop()
@@ -558,6 +573,7 @@ namespace SimpleAdmin
                 r.Close = true;
                 SendJsonError(c, r, e.Status, e.Code, e.Message);
             }
+            catch (ApiException e) { SendJsonError(c, r, e.Status, e.Code, e.Message); }
             catch (IOException) { r.Close = true; }
             catch (SocketException) { r.Close = true; }
             catch (ObjectDisposedException) { r.Close = true; }
@@ -592,12 +608,14 @@ namespace SimpleAdmin
                 case 403: return "Forbidden";
                 case 404: return "Not Found";
                 case 405: return "Method Not Allowed";
+                case 409: return "Conflict";
                 case 413: return "Request Entity Too Large";
                 case 429: return "Too Many Requests";
                 case 431: return "Request Header Fields Too Large";
                 case 500: return "Internal Server Error";
                 case 501: return "Not Implemented";
                 case 502: return "Bad Gateway";
+                case 503: return "Service Unavailable";
                 case 505: return "HTTP Version Not Supported";
                 default: return "Unknown";
             }
@@ -732,6 +750,7 @@ namespace SimpleAdmin
             if (path == "/api/stats" || path == "/ws/stats" || path == "/api/hardware") return "dashboard";
             if (path == "/api/processes" || path.StartsWith("/api/processes/", StringComparison.Ordinal)) return "processes";
             if (path == "/api/services" || path.StartsWith("/api/services/", StringComparison.Ordinal)) return "services";
+            if (path == "/api/power") return "power";
             return null;
         }
 
@@ -747,7 +766,8 @@ namespace SimpleAdmin
         // Routes the page asks for whatever the features say, without a Windows backend yet.
         static bool NotBuilt(string path)
         {
-            return path == "/api/security" || path == "/api/hardware" || path == "/api/sessions" || path == "/api/sessions/end";
+            return path == "/api/security" || path == "/api/hardware" || path == "/api/terminal/commands"
+                || path.StartsWith("/api/files/", StringComparison.Ordinal) || path.StartsWith("/api/updates/", StringComparison.Ordinal);
         }
 
         // False, after answering 403 feature_off, if FEATURES turns this path's feature off.
@@ -778,12 +798,14 @@ namespace SimpleAdmin
                 case "/api/session": case "/api/system": case "/api/stats": case "/ws/stats":
                 case "/api/security": case "/api/hardware": case "/api/sessions":
                 case "/api/processes": case "/api/processes/ports": case "/api/processes/info":
-                case "/api/services": case "/api/services/info": case "/api/services/scheduled": allowed = "GET"; break;
+                case "/api/services": case "/api/services/info": case "/api/services/scheduled":
+                    allowed = "GET"; break;
+                case "/api/power": allowed = "GET POST"; break;
                 case "/api/login": case "/api/logout": case "/api/keepalive": case "/api/stop":
                 case "/api/sessions/end": case "/api/processes/end": case "/api/processes/start":
                 case "/api/services/action": allowed = "POST"; break;
                 case "/api/users": allowed = "GET POST"; break;
-                default: allowed = UsersAction.IsMatch(path) ? "POST" : null; break;
+                default: allowed = UsersAction.IsMatch(path) ? "POST" : path != "/api/security" && NotBuilt(path) ? "GET POST" : null; break;
             }
             if (allowed == null)
             {
@@ -804,6 +826,11 @@ namespace SimpleAdmin
             if (method == "POST" && !PostChecksOk(r))
             {
                 SendJsonError(c, r, 403, "bad_origin", "The request did not come from this page.");
+                return;
+            }
+            if (method == "POST" && o.ReadOnly && !ReadOnlyPosts.Contains(path))
+            {
+                SendJsonError(c, r, 403, "read_only_mode", ReadOnlyText);
                 return;
             }
             if (!FeatureOn(c, r)) return;
@@ -834,14 +861,17 @@ namespace SimpleAdmin
                 case "/api/stats": SendJson(c, r, 200, StatsBody(token), null); break;
                 case "/api/processes": case "/api/processes/ports": case "/api/processes/info":
                 case "/api/processes/end": case "/api/processes/start": ApiProcesses(c, r); break;
-                case "/api/services": SendAction(c, r, "services", "{}"); break;
-                case "/api/services/scheduled": SendAction(c, r, "scheduled", "{}"); break;
+                case "/api/services": SendJson(c, r, 200, RunAction("services", "{}"), null); break;
+                case "/api/services/scheduled": SendJson(c, r, 200, RunAction("scheduled", "{}"), null); break;
                 case "/api/services/info":
                     string service;
                     if (!Query(r).TryGetValue("id", out service)) service = "";
-                    SendAction(c, r, "service-info", Json.Write(Obj("id", service)));
+                    SendJson(c, r, 200, RunAction("service-info", Json.Write(Obj("id", service))), null);
                     break;
                 case "/api/services/action": ServiceAction(c, r); break;
+                case "/api/sessions": SendJson(c, r, 200, Obj("sessions", Sessions.Listing(token)), null); break;
+                case "/api/sessions/end": EndSessions(c, r, token); break;
+                case "/api/power": ApiPower(c, r); break;
                 case "/api/keepalive": Respond(c, r, 204, null, null, null); break;
                 case "/api/stop":
                     r.Close = true;
@@ -854,7 +884,7 @@ namespace SimpleAdmin
         // ?auto=1 on these: a page refreshing itself, not activity.
         static bool IsAutoRefresh(Request r)
         {
-            if (r.Path != "/api/processes" && r.Path != "/api/processes/ports") return false;
+            if (!AutoRefreshPaths.Contains(r.Path)) return false;
             string value;
             return Query(r).TryGetValue("auto", out value) && value == "1";
         }
@@ -921,33 +951,61 @@ namespace SimpleAdmin
             catch (ProcessException e) { SendJsonError(c, r, e.Status, e.Code, e.Message); }
         }
 
-        void SendAction(Connection c, Request r, string name, string args)
+        void ApiPower(Connection c, Request r)
         {
-            string failure;
-            SendAction(c, r, name, args, out failure);
+            if (r.Method == "GET") { SendJson(c, r, 200, power.Status(), null); return; }
+            IDictionary<string, object> body = ReadJson(c, r) as IDictionary<string, object>;
+            string action = body == null ? null : Get(body, "action") as string;
+            power.Request(action);
+            Log.Say((action == "restart" ? "Restart" : "Shutdown") + " requested (from " + r.Ip + ")");
+            SendJson(c, r, 202, Obj("action", action), null);
         }
 
-        // Answers with a PowerShell action's object, or with its refusal as an error: true when it
-        // worked. failure: why it was tried and didn't work (null for a refusal before trying).
-        bool SendAction(Connection c, Request r, string name, string args, out string failure)
+        // Ends one session by id, every other one, or all. Their streams notice by themselves.
+        void EndSessions(Connection c, Request r, string token)
         {
-            failure = null;
+            IDictionary<string, object> body = ReadJson(c, r) as IDictionary<string, object>;
+            object id = body == null ? null : Get(body, "id");
+            bool others = body != null && true.Equals(Get(body, "others")), all = body != null && true.Equals(Get(body, "all"));
+            if (body == null || body.Count != 1 || !(others || all || (id is string && ((string)id).Length > 0)))
+                throw new BadRequestException(400, "bad_request", "Send {\"id\": ...}, {\"others\": true} or {\"all\": true}.");
+            string[] ended;
+            string what;
+            if (others)
+            {
+                ended = Sessions.EndOthers(token);
+                what = ended.Length + " other session" + (ended.Length == 1 ? "" : "s");
+            }
+            else if (all) { ended = Sessions.EndAll(); what = "every session"; }
+            else
+            {
+                what = "a session";
+                foreach (OrderedDictionary row in Sessions.Listing(token))
+                    if ((string)row["id"] == (string)id) what = "the session of " + row["browser"] + " from " + row["ip"];
+                string found = Sessions.End((string)id);
+                if (found == null) { SendJsonError(c, r, 404, "not_found", "That session has already ended."); return; }
+                if (found == token) what = "its own session";
+                ended = new string[] { found };
+            }
+            Log.Say("Signed out " + what + " (by " + r.Ip + ")");
+            if (Array.IndexOf(ended, token) >= 0) Respond(c, r, 204, null, null, Cookie("", true));
+            else SendJson(c, r, 200, Obj("ended", ended.Length), null);
+        }
+
+        // A PowerShell action's answer: its object, or its refusal as an ApiException.
+        IDictionary<string, object> RunAction(string name, string args)
+        {
             IDictionary<string, object> result;
             try { result = ActionResult(actions.Invoke(name, args)); }
             catch (Exception e)
             {
                 Exception inner = e;
                 while (inner.InnerException != null) inner = inner.InnerException;
-                failure = inner.Message.Trim();
-                SendJsonError(c, r, 502, "failed", failure);
-                return false;
+                throw new ApiException(502, "failed", inner.Message.Trim());
             }
             IDictionary<string, object> refusal = Get(result, "refusal") as IDictionary<string, object>;
-            if (refusal == null) { SendJson(c, r, 200, result, null); return true; }
-            string message = (string)Get(refusal, "message"), code = (string)Get(refusal, "code");
-            if (code == "failed") failure = message;
-            SendJsonError(c, r, (int)(double)Get(refusal, "status"), code, message);
-            return false;
+            if (refusal == null) return result;
+            throw new ApiException((int)(double)Get(refusal, "status"), (string)Get(refusal, "code"), (string)Get(refusal, "message"));
         }
 
         readonly object serviceGate = new object();
@@ -957,14 +1015,23 @@ namespace SimpleAdmin
             IDictionary<string, object> body = ReadJson(c, r) as IDictionary<string, object>;
             string id = body == null ? null : Get(body, "id") as string, action = body == null ? null : Get(body, "action") as string;
             if (id == null || action == null) throw new BadRequestException(400, "bad_request", "Send id and action as text.");
-            string failure;
-            bool ok;
-            // One at a time: a slow one must not take every runspace from the dashboard.
-            lock (serviceGate) { ok = SendAction(c, r, "service-action", Json.Write(Obj("id", id, "action", action)), out failure); }
             string what = "Service " + Log.Printable(id, 120);
             string done = action == "start" ? "started" : action == "stop" ? "stopped" : "restarted";
-            if (ok) Log.Say(what + " " + done + " (from " + r.Ip + ")");
-            else if (failure != null) Log.Say(what + " couldn't be " + done + ": " + Log.Printable(failure, 200) + " (from " + r.Ip + ")");
+            IDictionary<string, object> result;
+            try
+            {
+                // One at a time: a slow one must not take every runspace from the dashboard.
+                lock (serviceGate) { result = RunAction("service-action", Json.Write(Obj("id", id, "action", action))); }
+            }
+            catch (ApiException e)
+            {
+                // It was tried: who asked is logged either way
+                if (e.Code == "failed") Log.Say(what + " couldn't be " + done + ": " + Log.Printable(e.Message, 200) + " (from " + r.Ip + ")");
+                throw;
+            }
+            // Logged before the answer: a browser that has gone must not lose the line.
+            Log.Say(what + " " + done + " (from " + r.Ip + ")");
+            SendJson(c, r, 200, result, null);
         }
 
         void EndProcess(Connection c, Request r)
@@ -1027,7 +1094,7 @@ namespace SimpleAdmin
             }
             limiter.Succeeded(r.Ip, ticket);
             Idle.Touch();
-            string token = Sessions.Create();
+            string token = Sessions.Create(r.Ip, Sessions.BrowserLabel(r.Header("User-Agent")));
             Log.Say("Logged in (from " + r.Ip + ")");
             SendJson(c, r, 200, Obj("ok", true), Cookie(token, false));
         }
@@ -1058,8 +1125,7 @@ namespace SimpleAdmin
             OrderedDictionary features = new OrderedDictionary();
             foreach (string name in ServerOptions.FeatureNames)
             {
-                // The other sections have no Windows backend yet: reported off, so the menu hides them.
-                features[name] = (name == "dashboard" || name == "processes" || name == "services") && SettingOn(name);
+                features[name] = Built.Contains(name) && SettingOn(name);
             }
             return Obj("hostname", o.Hostname, "os", Get(info, "os"), "os_version", Get(info, "os_version"),
                 "uptime_s", Get(info, "uptime_s"), "ips", o.Ips,
@@ -1067,7 +1133,7 @@ namespace SimpleAdmin
                 "features", features, "start_commands", MayStartCommands, "version", o.Version, "idle_timeout_s", Number(o.IdleTimeoutSeconds),
                 "session_timeout_s", Number(o.SessionTimeoutSeconds),
                 "refresh", Obj("dashboard_s", Number(o.DashboardRefreshSeconds), "processes_s", Number(o.ProcessesRefreshSeconds)),
-                "read_only", false);  // READ_ONLY is not a setting of the Windows server yet
+                "read_only", o.ReadOnly);
         }
 
         // A whole number without its decimals in JSON.

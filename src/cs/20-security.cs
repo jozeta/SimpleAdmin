@@ -4,7 +4,9 @@ namespace SimpleAdmin
 {
     using System;
     using System.Collections.Generic;
+    using System.Collections.Specialized;
     using System.Diagnostics;
+    using System.Globalization;
     using System.Security.Cryptography;
     using System.Text;
 
@@ -219,12 +221,19 @@ namespace SimpleAdmin
 
     // In-memory session tokens (256 random bits, URL-safe base64) with the time of their last
     // activity. One left without activity for the timeout ends (SESSION_TIMEOUT_MINUTES; 0 = never).
+    sealed class SessionEntry
+    {
+        public string Id, Ip, Browser;
+        public DateTime Since, LastWall;
+        public double Last;
+    }
+
     public sealed class Sessions
     {
         readonly double timeout;
         readonly Func<double> now;
         readonly object gate = new object();
-        readonly Dictionary<string, double> lastActive = new Dictionary<string, double>(StringComparer.Ordinal);
+        readonly Dictionary<string, SessionEntry> entries = new Dictionary<string, SessionEntry>(StringComparer.Ordinal);
         readonly RandomNumberGenerator random = RandomNumberGenerator.Create();
 
         public Sessions() : this(0, null) { }
@@ -235,25 +244,117 @@ namespace SimpleAdmin
             this.now = now ?? Clock.Default;
         }
 
-        public string Create()
+        public string Create() { return Create("", "Unknown browser"); }
+
+        public string Create(string ip, string browser)
         {
-            byte[] b = new byte[32];
             lock (gate)
             {
-                random.GetBytes(b);
-                string token = Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-                lastActive[token] = now();
+                SessionEntry entry = new SessionEntry();
+                entry.Id = RandomText(9);  // shown to every signed-in browser: never the token
+                entry.Ip = ip;
+                entry.Browser = browser;
+                entry.Since = entry.LastWall = DateTime.UtcNow;
+                entry.Last = now();
+                string token = RandomText(32);
+                entries[token] = entry;
                 return token;
             }
+        }
+
+        string RandomText(int bytes)
+        {
+            byte[] b = new byte[bytes];
+            random.GetBytes(b);
+            return Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        }
+
+        // Every live session, newest activity first, the one of current marked.
+        public OrderedDictionary[] Listing(string current)
+        {
+            lock (gate)
+            {
+                List<KeyValuePair<string, SessionEntry>> rows = new List<KeyValuePair<string, SessionEntry>>();
+                foreach (string token in new List<string>(entries.Keys))
+                    if (Live(token)) rows.Add(new KeyValuePair<string, SessionEntry>(token, entries[token]));
+                rows.Sort(delegate (KeyValuePair<string, SessionEntry> a, KeyValuePair<string, SessionEntry> b) { return b.Value.Last.CompareTo(a.Value.Last); });
+                return rows.ConvertAll(delegate (KeyValuePair<string, SessionEntry> row)
+                {
+                    OrderedDictionary d = new OrderedDictionary();
+                    d["id"] = row.Value.Id;
+                    d["ip"] = row.Value.Ip;
+                    d["browser"] = row.Value.Browser;
+                    d["since"] = Iso(row.Value.Since);
+                    d["last_active"] = Iso(row.Value.LastWall);
+                    d["current"] = row.Key == current;
+                    return d;
+                }).ToArray();
+            }
+        }
+
+        static string Iso(DateTime utc) { return utc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture); }
+
+        // Ends the session with this id: its token, or null if there is no such session.
+        public string End(string id)
+        {
+            lock (gate)
+            {
+                foreach (KeyValuePair<string, SessionEntry> row in entries)
+                {
+                    if (!Security.PasswordsMatch(id, row.Value.Id)) continue;
+                    entries.Remove(row.Key);
+                    return row.Key;
+                }
+                return null;
+            }
+        }
+
+        // Ends every session but this token's; the tokens ended.
+        public string[] EndOthers(string token)
+        {
+            lock (gate)
+            {
+                List<string> ended = new List<string>(entries.Keys);
+                ended.Remove(token);
+                foreach (string t in ended) entries.Remove(t);
+                return ended.ToArray();
+            }
+        }
+
+        public string[] EndAll() { return EndOthers(null); }
+
+        // User-Agent tokens, most specific first: Edge and Opera also say Chrome, Chrome also Safari.
+        static readonly string[] BrowserNames = {
+            "Edg/", "Edge", "EdgA/", "Edge", "EdgiOS/", "Edge", "OPR/", "Opera", "Firefox/", "Firefox", "FxiOS/", "Firefox",
+            "CriOS/", "Chrome", "HeadlessChrome/", "Chrome", "Chromium/", "Chrome", "Chrome/", "Chrome", "Safari/", "Safari",
+        };
+        static readonly string[] SystemNames = {
+            "iPhone", "iPhone", "iPad", "iPad", "Android", "Android", "CrOS", "ChromeOS", "Windows", "Windows", "Macintosh", "macOS", "Linux", "Linux",
+        };
+
+        static string First(string[] pairs, string text)
+        {
+            for (int i = 0; i + 1 < pairs.Length; i += 2) if (text.IndexOf(pairs[i], StringComparison.Ordinal) >= 0) return pairs[i + 1];
+            return null;
+        }
+
+        // A short browser and system name ("Safari on iPhone"). Only fixed names come out: the
+        // header is untrusted and can be long.
+        public static string BrowserLabel(string userAgent)
+        {
+            string ua = userAgent ?? "";
+            if (ua.Length > 1024) ua = ua.Substring(0, 1024);
+            string browser = First(BrowserNames, ua) ?? "Unknown browser", system = First(SystemNames, ua);
+            return system == null ? browser : browser + " on " + system;
         }
 
         // Whether the session is live; an expired one is dropped. Hold the lock.
         bool Live(string token)
         {
-            double last;
-            if (token == null || !lastActive.TryGetValue(token, out last)) return false;
-            if (timeout <= 0 || now() - last <= timeout) return true;
-            lastActive.Remove(token);
+            SessionEntry entry;
+            if (token == null || !entries.TryGetValue(token, out entry)) return false;
+            if (timeout <= 0 || now() - entry.Last <= timeout) return true;
+            entries.Remove(token);
             return false;
         }
 
@@ -266,22 +367,30 @@ namespace SimpleAdmin
             if (timeout <= 0) return null;
             lock (gate)
             {
-                double last;
-                if (token == null || !lastActive.TryGetValue(token, out last)) return 0;
-                return Math.Max(0, timeout - (now() - last));
+                SessionEntry entry;
+                if (token == null || !entries.TryGetValue(token, out entry)) return 0;
+                return Math.Max(0, timeout - (now() - entry.Last));
             }
         }
 
         // Activity on this session; an ended one stays ended.
-        public void Touch(string token) { lock (gate) { if (Live(token)) lastActive[token] = now(); } }
+        public void Touch(string token)
+        {
+            lock (gate)
+            {
+                if (!Live(token)) return;
+                entries[token].Last = now();
+                entries[token].LastWall = DateTime.UtcNow;
+            }
+        }
 
         public void Drop(string token)
         {
             if (token == null) return;
-            lock (gate) { lastActive.Remove(token); }
+            lock (gate) { entries.Remove(token); }
         }
 
-        public void Clear() { lock (gate) { lastActive.Clear(); } }
+        public void Clear() { lock (gate) { entries.Clear(); } }
     }
 
     // The open connections: at most Max, and at most MaxPerAddress from one address (IPv6: one /64),
