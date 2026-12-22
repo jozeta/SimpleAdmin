@@ -990,6 +990,33 @@ class HostTests(ContractCase):
         self.assertTrue(resp.json()["authenticated"])
 
 
+class KeepAliveTests(ContractCase):
+    """A browser sends many requests on one connection; each must be answered at once, whatever
+    its length compared with the one before (the Windows reader once searched past the end of a
+    shorter second request and waited out its 10 s read timeout)."""
+
+    def test_requests_on_one_connection_are_answered_at_once(self):
+        running = self.start()
+        sock = raw_socket(running, timeout=3)
+        self.addCleanup(sock.close)
+        host = f"Host: {running.host}:{running.port}\r\n"
+        requests = [f"GET /api/session HTTP/1.1\r\n{host}X-Pad: {pad}\r\n\r\n"
+                    for pad in ("a" * 20, "a" * 20, "a" * 10, "a" * 13, "a" * 20)]
+        for i, request in enumerate(requests):
+            sock.sendall(request.encode())
+            start = time.monotonic()
+            try:
+                answer = read_response(sock)
+            except socket.timeout:
+                self.fail(f"request {i + 1} on one connection got no answer within 3 s")
+            self.assertIsNotNone(answer, f"connection closed before answering request {i + 1}")
+            status, headers, _ = answer
+            self.assertEqual(status, 200, f"request {i + 1}")
+            self.assertLess(time.monotonic() - start, 2, f"request {i + 1} was slow")
+            if headers.get("connection", "").lower() == "close":
+                break  # a server may close after any answer; what it answers must be prompt
+
+
 class ConnectionLimitTests(ContractCase):
     def test_slow_headers_closed(self):  # SLOW (about 15 s)
         running = self.start()
@@ -1642,6 +1669,7 @@ class ProcessPathTests(ContractCase):
         self.assertIsNone(self.server_row(running, client)["files_path"])
 
 
+@unittest.skipIf(KIND == "ps", "Windows logs follow the Windows server (CLAUDE.md)")
 class LogsTests(ContractCase):
     KEYS = {"source", "kind", "entries", "more", "next", "partial", "partial_reason", "elevated",
             "notes", "since", "until", "reached"}

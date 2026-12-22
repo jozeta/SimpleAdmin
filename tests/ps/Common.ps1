@@ -6,6 +6,8 @@ $RepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $partFiles = Get-ChildItem -Path (Join-Path $RepoRoot 'src/ps') -Filter '*.ps1' |
     Where-Object { $_.Name -notlike '00-*' -and $_.Name -notlike '90-*' } | Sort-Object Name
 foreach ($partFile in $partFiles) { . $partFile.FullName }
+# Windows PowerShell started from PowerShell 7 inherits its module path (no Cert: drive then).
+Repair-SaModulePath
 
 if (-not ('SimpleAdmin.Net' -as [type])) {
     $csFiles = Get-ChildItem -Path (Join-Path $RepoRoot 'src/cs') -Filter '*.cs' | Sort-Object Name

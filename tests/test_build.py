@@ -139,10 +139,11 @@ class BuildTests(unittest.TestCase):
             digest, name = line.split("  ", 1)
             self.assertEqual(hashlib.sha256((dist / name).read_bytes()).hexdigest(), digest, name)
 
+    @unittest.skipIf(sys.platform == "win32", "the macOS/Linux server needs pwd and grp")
     def test_cli_version(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp) / "simpleadmin.py"
-            script.write_text(build.assemble_python(ROOT))
+            script.write_text(build.assemble_python(ROOT), encoding="utf-8")
             proc = subprocess.run(
                 [sys.executable, str(script), "--version"],
                 capture_output=True,
