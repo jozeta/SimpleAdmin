@@ -49,7 +49,7 @@ BAD_HOST_TEXT = ("This address isn't allowed. Open one of the addresses SimpleAd
                  "when it started.")
 
 # Paths that belong to one FEATURES switch; the rest are always on.
-FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard",
+FEATURE_PATHS = {"/api/stats": "dashboard", "/ws/stats": "dashboard", "/api/hardware": "dashboard",
                  "/api/security": "security", "/ws/terminal": "terminal", "/ws/logs": "logs",
                  "/api/terminal/commands": "terminal", "/api/power": "power"}
 WS_PATHS = ("/ws/stats", "/ws/terminal", "/ws/logs")
@@ -751,6 +751,12 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._respond(200, asset[1], asset[0])
             return
+        if path.startswith("/api/") and self.server.stopping.is_set():
+            # A kept-alive connection can still bring a request after the sessions are cleared:
+            # "stopping", not "not logged in", so the page says it stopped.
+            self.close_connection = True
+            self._error(503, "stopping", "SimpleAdmin is stopping.")
+            return
         routes = self._routes(path)
         handler = routes.get((method, path))
         if handler is None:
@@ -792,6 +798,7 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/api/logout"): self._api_logout,
             ("GET", "/api/system"): self._api_system,
             ("GET", "/api/stats"): self._api_stats,
+            ("GET", "/api/hardware"): self._api_hardware,
             ("GET", "/api/security"): self._api_security,
             ("GET", "/api/files"): self._api_files_list,
             ("GET", "/api/files/download"): self._api_files_download,
@@ -931,6 +938,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_stats(self, token):
         self._json(200, self._stats())
+
+    def _api_hardware(self, token):
+        refresh = self._query().get("refresh") == "1"
+        self._json(200, self.server.hardware.get(refresh=refresh))
 
     def _api_security(self, token):
         body = dict(self.server.security.get())
@@ -1817,6 +1828,7 @@ class Server(ThreadingHTTPServer):
         self._local = threading.local()
         self._sampler = StatsSampler()
         self._sample_lock = threading.Lock()
+        self.hardware = Hardware(lambda: collect_hardware(self.is_elevated()))
         self.security = ChecksCache(self._security_checks)
         self.files = FileArea(settings.file_root)
         self.searches = SearchSlots()
@@ -1849,8 +1861,10 @@ class Server(ThreadingHTTPServer):
 
     def sample_stats(self):
         gpu = self._sampler.gpu()  # before the lock: a cold GPU reader can take a few seconds
+        sensors = self._sampler.sensors()  # likewise, the first sensors reading
         with self._sample_lock:
             body = self._sampler.sample_base()
+        body["sensors"] = sensors
         body["gpu_pct"] = gpu
         return body
 

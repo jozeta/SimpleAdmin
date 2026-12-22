@@ -198,6 +198,9 @@ class GpuTests(unittest.TestCase):
                 held.append(srv._sample_lock.locked())
                 return 12.0
 
+            def sensors(self):
+                return None
+
             def sample_base(self):
                 return {"ts": 1, "cpu_pct": 0.0, "mem": {}, "disks": []}
 
@@ -264,7 +267,7 @@ class LiveTests(unittest.TestCase):
         s = sa.StatsSampler()
         s.sample()
         d = s.sample()
-        self.assertEqual(set(d), {"ts", "cpu_pct", "mem", "disks", "gpu_pct"})
+        self.assertEqual(set(d), {"ts", "cpu_pct", "mem", "disks", "sensors", "gpu_pct"})
         self.assertTrue(d["gpu_pct"] is None or 0 <= d["gpu_pct"] <= 100)
         self.assertIsInstance(d["ts"], (int, float))
         self.assertTrue(0 <= d["cpu_pct"] <= 100)
@@ -280,7 +283,7 @@ class LiveTests(unittest.TestCase):
                 mock.patch.object(sa, "parse_meminfo", side_effect=OSError("no meminfo")):
             d = s.sample()
         self.assertEqual(d["mem"], {"total": 0, "used": 0})
-        self.assertEqual(set(d), {"ts", "cpu_pct", "mem", "disks", "gpu_pct"})
+        self.assertEqual(set(d), {"ts", "cpu_pct", "mem", "disks", "sensors", "gpu_pct"})
         good = s.sample()
         self.assertGreater(good["mem"]["total"], 0)
         with mock.patch.object(sa, "_run", side_effect=OSError), \

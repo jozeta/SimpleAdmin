@@ -255,6 +255,44 @@ body { min-height: 100dvh; }
 .sa-skel-chart { height: 180px; border-radius: var(--lg-radius-control); }
 .sa-charts-error { padding: var(--lg-space-l); }
 
+/* hardware and temperatures (hardware.js) */
+.sa-hw-row { display: flex; flex-wrap: wrap; gap: var(--lg-space-m); align-items: stretch; }
+.sa-hw { flex: 3 1 440px; min-width: 0; display: grid; gap: var(--lg-space-s); align-content: start; padding: var(--lg-space-m) var(--lg-space-l) var(--lg-space-l); }
+.sa-temps-host { flex: 2 1 300px; min-width: 0; display: grid; }
+.sa-temps-host[hidden], .sa-temps[hidden], .sa-temp-note[hidden] { display: none; }
+.sa-hw-tools { display: inline-flex; align-items: center; gap: var(--lg-space-s); flex-wrap: wrap; }
+.sa-hw-refresh { min-height: var(--lg-touch); }
+.sa-hw-refresh .sa-i { margin-right: 4px; }
+.sa-hw-kv { grid-template-columns: minmax(96px, auto) minmax(0, 1fr); }
+.sa-hw-sub { margin: var(--lg-space-s) 0 0; font-size: var(--lg-fs-body); font-weight: 600; }
+.sa-disks { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--lg-space-s); }
+.sa-disk { display: grid; gap: var(--lg-space-xs); padding: var(--lg-space-s) 0; border-top: 1px solid var(--lg-line); min-width: 0; }
+.sa-disk-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--lg-space-xs) var(--lg-space-s); min-width: 0; }
+.sa-disk-name { overflow-wrap: anywhere; }
+.sa-disk-facts { margin: 0; }
+.sa-disk-mounts { display: flex; flex-wrap: wrap; gap: var(--lg-space-xs); }
+.sa-disk-health { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lg-space-xs) var(--lg-space-s); }
+.sa-disk-health .sa-i, .sa-heat .sa-i { width: 12px; height: 12px; vertical-align: 0; }
+.sa-temps { display: grid; gap: var(--lg-space-xs); align-content: start; padding: var(--lg-space-m) var(--lg-space-l) var(--lg-space-l); min-width: 0; }
+.sa-temp-now { display: flex; align-items: center; flex-wrap: wrap; gap: var(--lg-space-s); }
+.sa-temp-value { font-size: 28px; font-weight: 650; letter-spacing: -.02em; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.sa-temp-label { margin: 0; overflow-wrap: anywhere; }
+.sa-temp-more summary { cursor: pointer; min-height: var(--lg-touch); display: flex; align-items: center; color: var(--lg-muted); }
+.sa-temp-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.sa-temp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--lg-space-s); padding: 6px 0; border-top: 1px solid var(--lg-line); }
+.sa-temp-row-label { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.sa-temp-row-value { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sa-temp-note { display: flex; align-items: flex-start; gap: var(--lg-space-xs); margin: 0; padding: var(--lg-space-s) 0; }
+.sa-temp-note .sa-i { margin-top: 3px; flex: none; }
+@media (max-width: 480px) {
+  .sa-hw, .sa-temps { padding: var(--lg-space-m); }
+  .sa-hw-kv { grid-template-columns: minmax(0, 1fr); }
+  .sa-hw-kv > dt { padding-bottom: 0; }
+  .sa-hw-kv > dd { padding-top: 0; box-shadow: none; }
+  .sa-temp-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .sa-temp-row > .sa-heat { grid-column: 1 / -1; justify-self: start; }
+}
+
 @media (max-width: 1100px) {
   .sa-top { grid-template-columns: minmax(0, 1fr); }
   .sa-tiles { grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); }

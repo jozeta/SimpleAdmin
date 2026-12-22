@@ -7,7 +7,7 @@
 // the idle countdown, and when the socket closes without a logout it asks /api/session whether the
 // server is gone (stopped) or the session ended (back to login). With the dashboard turned off in
 // FEATURES there is no stream (the server refuses it); the countdown then runs from the last request.
-import { request, openStats, onActivity, onSessionEnded, ApiError } from "./api.js";
+import { request, openStats, onActivity, onSessionEnded, onStopping, ApiError } from "./api.js";
 import { h, icon, state } from "./dom.js";
 import { mark } from "./graphics.js";
 import { startIdleWatch } from "./idle.js";
@@ -54,6 +54,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   let stream = null;
   let idle = null;
   let ended = false;            // logged out, stopped or session gone: ignore late socket events
+  let stopping = false;         // the page ended (or is held) because SimpleAdmin stopped
   let tries = 0;
   let reconnectTimer = null;
   let sessionEstimate = null;   // {value, at}: this browser's login, like idleEstimate
@@ -75,7 +76,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       system = await request("GET", "/api/system");
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) return onLoggedOut();
-      if (err instanceof ApiError && err.code === "network") return end(onStopped);
+      if (err instanceof ApiError && (err.code === "network" || err.code === "stopping")) return end(onStopped);
       const retry = h("button", { class: "lg-btn", text: "Try again", attrs: { type: "button" }, on: { click: load } });
       root.replaceChildren(h("main", { class: "sa-boot", attrs: { id: "main" } }, [
         state({ kind: "error", title: "Couldn't load this computer's details", text: err.message, actions: [retry] }),
@@ -102,6 +103,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
         sessionGone();
         return;
       }
+      if (ended) return; // stopping: the Stopped screen is already up
       throw err;
     }
   }
@@ -129,7 +131,18 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   function sessionGone() {
     if (ended || holding) return undefined;
     const go = () => end(() => onLoggedOut("Your session ended. Log in again to continue."));
-    if (holdForUnsaved(go)) {
+    return holdOr(go, "session", "Your session ended", "Copy your unsaved changes from the editor, then log in again.");
+  }
+  // SimpleAdmin is stopping: the Stopped screen, after an editor with unsaved text is done.
+  function stopped() {
+    if (ended || holding) return undefined;
+    stopping = true;
+    return holdOr(() => end(onStopped), "stopped", "SimpleAdmin has stopped", "Copy your unsaved changes from the editor: they can't be saved now.");
+  }
+  // go() now, or, when an editor holds unsaved text, keep only the editor until it is closed
+  // (or HOLD_MS has passed) and then go().
+  function holdOr(go, reason, title, text) {
+    if (holdForUnsaved(go, reason)) {
       holding = true;
       clearTimeout(reconnectTimer);
       if (stream) stream.close();
@@ -141,7 +154,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
       sessionsDialog = null;
       window.removeEventListener("hashchange", route);
       root.replaceChildren(h("main", { class: "sa-boot", attrs: { id: "main" } }, [
-        state({ kind: "empty", title: "Your session ended", text: "Copy your unsaved changes from the editor, then log in again." }),
+        state({ kind: "empty", title, text }),
       ]));
       setTimeout(go, HOLD_MS);
       return undefined;
@@ -152,6 +165,16 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   onSessionEnded(() => {
     // Before the shell is built (system not loaded yet), load() itself shows the login form.
     if (!ended && system) sessionGone();
+  });
+
+  // Any request answered 503 "stopping" (it reached SimpleAdmin as it stopped): the Stopped screen.
+  onStopping(() => {
+    // Taken over only by this page's own stop: after a logout the login form handles its errors.
+    if (stopping) return true;
+    if (holding) return true;
+    if (ended || !system) return false; // still loading: load() shows Stopped from the error
+    stopped();
+    return true;
   });
 
   // ---- the stats stream ---------------------------------------------------------------------
@@ -183,8 +206,8 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     try {
       session = await request("GET", "/api/session");
     } catch {
-      // nobody answers: the server has stopped (but a held editor keeps its text until it's done)
-      return ended || holding ? undefined : end(onStopped);
+      // nobody answers: the server has stopped (an editor with unsaved text is held first)
+      return stopped();
     }
     if (ended || holding) return undefined;
     if (!session || !session.authenticated) return sessionGone();
@@ -216,6 +239,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
   function end(next) {
     if (ended) return undefined;
     ended = true;
+    if (next === onStopped) stopping = true;
     clearTimeout(reconnectTimer);
     if (stream) stream.close();
     stream = null;
@@ -235,7 +259,8 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     try {
       await request("POST", "/api/logout");
     } catch (err) {
-      if (err.code === "network") return end(onStopped);
+      if (err.code === "network") return stopped();
+      if (ended) return undefined; // stopping: the Stopped screen is already up
       if (err.status !== 401) {
         button.disabled = false;
         LadaGlass.toast("Couldn't log out", { type: "bad", description: err.message });
@@ -258,6 +283,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     try {
       await request("POST", "/api/stop");
     } catch (err) {
+      if (ended) return undefined; // stopping: the Stopped screen is already up
       if (err.code !== "network") {
         button.disabled = false;
         LadaGlass.toast("Couldn't stop SimpleAdmin", { type: "bad", description: err.message });

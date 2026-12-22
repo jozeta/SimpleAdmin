@@ -331,6 +331,14 @@ class DataTests(ContractCase):
             self.assertIsInstance(body["gpu_pct"], (int, float))
             self.assertGreaterEqual(body["gpu_pct"], 0)
             self.assertLessEqual(body["gpu_pct"], 100)
+        if KIND == "py":  # temperatures and fans: the Windows server follows (design E1)
+            sensors = body["sensors"]
+            if sensors is not None:
+                self.assertEqual(set(sensors), {"temps", "fans"})
+                for temp in sensors["temps"]:
+                    self.assertEqual(set(temp), {"label", "c", "high", "crit"})
+                for fan in sensors["fans"]:
+                    self.assertEqual(set(fan), {"label", "rpm"})
 
     def test_stats_schema(self):
         _, client = self.logged_in()
@@ -1857,3 +1865,44 @@ class SessionsContractTests(ContractCase):
             while True:
                 ws.recv_message(3.0)
         self.assertEqual(ws.close_code, 1008)
+
+
+@unittest.skipIf(KIND == "ps", "Windows hardware follows the Windows server (design E2)")
+class HardwareContractTests(ContractCase):
+    DISK_KEYS = {"name", "model", "size", "type", "removable", "mounts", "smart", "smart_note"}
+
+    def test_schema(self):
+        _, client = self.logged_in()
+        resp = client.get("/api/hardware")
+        self.assertEqual(resp.status, 200)
+        body = resp.json()
+        self.assertEqual(set(body), {"cpu", "memory_total", "machine", "disks", "read_at"})
+        self.assertEqual(set(body["cpu"]), {"model", "cores", "threads"})
+        self.assertGreater(body["cpu"]["threads"], 0)
+        self.assertGreater(body["memory_total"], 0)
+        if body["machine"] is not None:
+            self.assertEqual(set(body["machine"]), {"vendor", "model"})
+        for disk in body["disks"]:
+            self.assertEqual(set(disk), self.DISK_KEYS)
+            self.assertIn(disk["type"], ("ssd", "hdd", "nvme", "unknown"))
+            self.assertIsInstance(disk["mounts"], list)
+            if disk["smart"] is None:
+                self.assertIsInstance(disk["smart_note"], (str, type(None)))
+            else:
+                self.assertIn(disk["smart"]["health"], ("passed", "failed"))
+
+    def test_cached_and_a_refresh_soon_after_is_not_a_new_collection(self):
+        _, client = self.logged_in()
+        first = client.get("/api/hardware").json()["read_at"]
+        self.assertEqual(client.get("/api/hardware").json()["read_at"], first)
+        # refresh=1 collects again only 10 s after the last collection
+        self.assertEqual(client.get("/api/hardware?refresh=1").json()["read_at"], first)
+
+    def test_refused_when_dashboard_off(self):
+        _, client = self.logged_in(FEATURES={"dashboard": False})
+        resp = client.get("/api/hardware")
+        self.assertEqual((resp.status, resp.json()["error"]), (403, "feature_off"))
+
+    def test_needs_a_session(self):
+        running = self.start()
+        self.assertEqual(running.client().get("/api/hardware").status, 401)

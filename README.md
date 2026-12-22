@@ -22,6 +22,10 @@ will be in version 1.0. The [milestones](#roadmap) show what exists so far.
   by name (`*` and `?` work) or also inside text files; tick several items to copy, move or
   delete them together; edit read, write and execute, and (as root) the owner and group, in
   **Properties**. See [How to](#how-to).
+- **Hardware and temperatures on the dashboard** (macOS and Linux): a **Hardware** card with the
+  processor, memory, machine and every disk (type, size, where it is mounted and its health), and
+  on Linux a **Temperatures** card with the hottest sensor and every reading and fan. See
+  [How to](#how-to).
 - **Read-only mode** (macOS and Linux): `READ_ONLY = True` lets every section be looked at and
   nothing be changed; the terminal is off. See [How to](#how-to).
 - **Sessions**: see every browser signed in to SimpleAdmin (address, browser, when it signed in
@@ -77,7 +81,7 @@ Linux, and runs only while you need it.
 
 | Area | What you can do |
 |---|---|
-| Dashboard | Live CPU, memory and GPU graphs, the fullest disk, plus uptime, hostname, OS and IP addresses, and two lines saying whether SimpleAdmin is reachable from your local network and from the internet. GPU usage shows where the system reports it without administrator rights (macOS, AMD and NVIDIA on Linux, Windows) |
+| Dashboard | Live CPU, memory and GPU graphs, the fullest disk, plus uptime, hostname, OS and IP addresses, and two lines saying whether SimpleAdmin is reachable from your local network and from the internet. Hardware (processor, memory, machine, disks with type, mounts and health) and, on Linux, temperatures and fans. GPU usage shows where the system reports it without administrator rights (macOS, AMD and NVIDIA on Linux, Windows) |
 | Files | Browse, upload (drag and drop), download, new file and folder, rename, cut, copy, paste, move, delete and properties from a right-click menu; search by name or contents; select several to copy, move or delete; change permissions, owner and group; inside `FILE_ROOT` (macOS and Linux; Windows follows) |
 | Editor | Open and save text files (UTF-8, up to 1 MB) in the browser, with line numbers, syntax colours, "Line X of N, column C" and a check for changes made elsewhere |
 | Processes | Every process with name, PID, user, CPU and memory, sortable and searchable and refreshed every 3 s, as a list or a tree; the ports in use and the program behind each; a process's details (parent, children, working folder, open files, connections); end or force-end a process after a confirmation; start a command (macOS and Linux; Windows follows) |
@@ -422,6 +426,19 @@ mode, refresh, terminals, log file) once it is merged.
   name to `EXTRA_HOSTS`, e.g. `EXTRA_HOSTS = ["server.home.arpa"]`, and restart. It is added to the
   certificate too, so the browser asks to accept it once more. The console lists it as "Also answers
   at …". `ALLOWED_NETWORKS` still decides who may connect.
+- **Check the hardware and disk health:** the dashboard's **Hardware** card shows the processor
+  (with cores and threads), memory, the machine's maker and model, and every physical disk with
+  its type (SSD, NVMe SSD, hard disk), size, mount points and health: **Healthy**, **Failing: back
+  it up now**, or a line saying why it can't be told. Disk health comes from `smartctl`
+  (smartmontools 7 or newer) when SimpleAdmin runs as root; for safety only a copy owned by root in
+  a system folder (`/usr/sbin`, `/usr/bin`, `/usr/local/sbin`, …) is run, never Homebrew's. On macOS
+  the disk's own verdict from `diskutil` shows without root. The card is read once a minute at
+  most; **Refresh** reads it again now.
+- **Watch temperatures and fans** (Linux): the **Temperatures** card shows the most worrying sensor
+  with **Normal**, **High** (over the sensor's own high mark) or **Critical** (over its critical
+  mark) in words, and **All readings** opens every sensor and fan. It updates every 10 seconds,
+  and is hidden when the machine has no sensors. macOS doesn't let a program read its sensors
+  without administrator tools, so the dashboard says so in one line instead.
 - **Check who can reach it:** the dashboard's system card has two lines, each with an icon and words.
   *Local network* says "Reachable at *address*" (or "Reachable on your network"), or "Not reachable from
   other devices" when SimpleAdmin listens on loopback only, `ALLOWED_NETWORKS` admits only this

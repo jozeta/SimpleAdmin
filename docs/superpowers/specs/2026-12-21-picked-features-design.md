@@ -324,6 +324,17 @@ F. Scheduled tasks, read-only (10).
   (over `high` = warning, over `crit` = critical, with a text label, never colour alone), and a
   list of all readings and fans on expand. Hidden when `sensors` is null and the platform has
   none, with a one-line note on macOS.
+- Built (my calls): labels are the hwmon chip's `name` plus the sensor's label (or its number when
+  a chip has several unlabelled ones); readings outside −40…150 °C and limits of 0 or ≥ 200 °C are
+  dropped as unset; thermal zones use their `hot` and `critical` trip points. The card shows the
+  most worrying reading (critical, then high, then the hottest) with Normal / High / Critical as a
+  word and an icon; fans show "Spinning" / "Stopped". `sensors` is `null` when nothing is found.
+  After review: the sensors are read on their own thread (like the GPU reader; it stops after 30 s
+  without stats; a failing read keeps the last good value for at most 3 reads in a row (~30 s),
+  then `null` so a stale "Normal" is never shown for long, and a thread that ends any other way
+  is started again by the next stats request), never inside the stats sample, and `drivetemp` chips are skipped (my call: disk
+  temperatures come from SMART on the Hardware card, and polling drivetemp sends the disk a
+  command that keeps a hard disk from spinning down).
 
 ## E2. Disk and hardware information (item 19)
 
@@ -340,6 +351,32 @@ F. Scheduled tasks, read-only (10).
 - Cached for 60 s; a "Refresh" button bypasses the cache.
 - UI: a "Hardware" card on the Dashboard (CPU model, memory, disks with type, size, mounts and
   SMART health with a text label) under the system information.
+- Built (my calls): smartctl is looked for only in fixed system folders (`/usr/sbin`, `/usr/bin`,
+  `/sbin`, `/bin`, `/usr/local/sbin`, `/usr/local/bin`), never `PATH` or Homebrew's folders, and
+  only a copy whose real path is root-owned and not group/world-writable, in folders up to `/` that
+  are all the same, is run as root; otherwise `smart_note` says "smartctl was found but isn't owned
+  by root, so it isn't run as root." (a security review finding: a user-owned smartctl run as root
+  is a privilege escalation). The note names only what is missing ("Run SimpleAdmin as root…" or
+  "Install smartmontools…") when one of the two is met. On macOS diskutil's own SMART verdict
+  (`Verified` / `Failing`, with temperature and power-on hours when the drive reports them) fills
+  `smart` without root; asked while another program reads the drive, diskutil may answer "Not
+  Supported" for a drive that lists SMART keys, so that answer is asked again once. Physical whole
+  disks only (APFS containers, known from `diskutil list`, are not asked about; disk images skipped);
+  mounts limited to the dashboard's list. `read_at` added to the body for a "Read at HH:MM" line.
+  The serial number is never read into the answer. On Lenovo only, DMI `product_version` goes in
+  front of `product_name` when it differs (Lenovo keeps the readable name there; elsewhere it is a
+  revision like "1.0"); DMI placeholders are dropped; `/proc/device-tree/model` is the fallback
+  (Raspberry Pi). After review: smartctl runs with `-n standby`, so a sleeping disk is never woken
+  ("Asleep; health not read."); procfs files are read whole (up to 4 MiB) and threads come from
+  the live CPU count; one disk that can't be read is left out instead of failing the answer;
+  `?refresh=1` collects again at most every 10 s, and requests during a collection share it.
+- Built (my call), found while building E: a request that reaches SimpleAdmin while it stops gets
+  `503 stopping` instead of `401` (a kept-alive connection outlives the listener). The page treats
+  it in one place (`api.js` `onStopping`): it shows the Stopped screen, or first keeps an editor
+  with unsaved text open (its banner says SimpleAdmin has stopped, "Done" or 10 minutes go on),
+  and the request that got the answer never settles, so no section shows an error, toast or
+  retry for it. Before the shell is up (loading `/api/system`) it fails with code `stopping`,
+  which shows Stopped like a network failure.
 
 ## F. Scheduled tasks, read-only (item 10)
 

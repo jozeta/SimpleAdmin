@@ -21,12 +21,16 @@ SA_SERVER=ps python3 -m unittest tests.contract.test_api -v   # needs PowerShell
   request refused with `401`, `403 bad_origin` or `403 feature_off` does not count. `GET /api/session` (the UI's background
   probe), the page and its assets (`/`, `/assets/*`) and all WebSocket traffic, handshakes included,
   never do (terminal input will, in 0.4).
+- While the server stops, a request under `/api/` that still arrives (on a kept-alive connection)
+  gets `503 {"error": "stopping", ...}` and the connection is closed, before any other check; never
+  `401`, so the page shows that SimpleAdmin stopped rather than that the session ended (the page
+  shows its Stopped screen for any request answered this way).
 - Other error codes: an unknown path under `/api/` gives `404 not_found`; a known path with the
   wrong method gives `405 method_not_allowed`; other unknown paths give a plain-text 404.
 - **Features:** an endpoint that belongs to a feature turned off in `FEATURES` gives
   `403 {"error": "feature_off", ...}` (after the session and `Origin` checks), and a WebSocket
-  handshake to it is refused with `403` before the upgrade. In this version `GET /api/stats` and
-  `WS /ws/stats` belong to `dashboard`, `WS /ws/terminal` to `terminal`, `WS /ws/logs` to
+  handshake to it is refused with `403` before the upgrade. In this version `GET /api/stats`,
+  `GET /api/hardware` and `WS /ws/stats` belong to `dashboard`, `WS /ws/terminal` to `terminal`, `WS /ws/logs` to
   `logs`, and `/api/users` and
   everything under `/api/users/` belong to `users`.
 - **Read-only mode** (`READ_ONLY = True`, Python server; the Windows server follows when merged):
@@ -95,7 +99,8 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/login` `{password}` | origin + header | `200 {ok:true}` and sets the cookie; `401 wrong_password`; `429 too_many_attempts {retry_after}` with a `Retry-After` header (same seconds) |
 | `POST /api/logout` | session | `204` |
 | `GET /api/system` | session | `{hostname, os, os_version, uptime_s, ips[], reach{}, elevated, version, idle_timeout_s, session_timeout_s, refresh{dashboard_s, processes_s}, read_only, features{}}` |
-| `GET /api/stats` | session; `dashboard` on | `{ts, cpu_pct, mem:{total, used}, disks:[{mount, total, used}], gpu_pct, idle_remaining_s}` |
+| `GET /api/stats` | session; `dashboard` on | `{ts, cpu_pct, mem:{total, used}, disks:[{mount, total, used}], sensors, gpu_pct, idle_remaining_s}`; `sensors` is Python-only for now (see "Hardware") |
+| `GET /api/hardware[?refresh=1]` | session; `dashboard` on | `{cpu, memory_total, machine, disks, read_at}` (see "Hardware"); Python server only for now |
 | `POST /api/keepalive` | session | `204` |
 | `POST /api/stop` | session | `202`; the process exits within 3 s, even with WebSockets open; `409 busy` while updates are being installed |
 | `GET /api/sessions` | session | `{sessions: [{id, ip, browser, since, last_active, current}]}` (see "Sessions") |
@@ -202,6 +207,84 @@ is the `FEATURES` setting (keys `dashboard`, `files`, `editor`, `processes`, `te
 `GET /api/*` without a session gives `401 not_logged_in`. A WebSocket handshake without a session or
 with a foreign `Origin` is refused before the upgrade: `401` without a session, `403` for a foreign
 `Origin`.
+
+## Hardware
+
+Python server (macOS and Linux); the Windows server follows when it is merged (contract tests skip
+`ps` for these).
+
+**Temperatures and fans** (`sensors` in every `/api/stats` and `/ws/stats` frame):
+`{"temps": [{"label", "c", "high", "crit"}], "fans": [{"label", "rpm"}]}`, or `null` when this
+machine has nothing to read. `c`, `high` and `crit` are degrees Celsius with one decimal; `high`
+and `crit` are the sensor's own limits, `null` when it gives none. Read at most every 10 s and
+reused in between (a failed read keeps the last good value for up to 3 reads in a row, then
+`null`), on a thread of their own (never inside the stats sample), which stops after
+30 s without a stats request; the request that starts it waits at most 1 s for the first reading.
+
+- Linux: every `/sys/class/hwmon/hwmon*` chip: `temp<N>_input` (millidegrees) with `temp<N>_label`,
+  `temp<N>_max` → `high` and `temp<N>_crit` → `crit`; `fan<N>_input` (rpm) with `fan<N>_label`. The
+  label is the chip's `name` plus the sensor's label, or plus its number when a chip has several
+  unlabelled ones. Readings outside −40…150 °C are left out (unset or broken sensors), and limits
+  of 0 or 200 °C and over. `drivetemp` chips (disk temperatures) are skipped: each reading sends
+  the disk a command and keeps a hard disk from spinning down; disk temperatures are in
+  `/api/hardware` instead. When hwmon has no temperatures, `/sys/class/thermal/thermal_zone*`
+  (`type`, `temp`, and the `hot` and `critical` trip points as `high` and `crit`).
+- macOS: always `null`: its sensors need root and `powermetrics`, which is slow and differs by chip.
+
+**`GET /api/hardware[?refresh=1]`**:
+
+```json
+{"cpu": {"model": "Apple M2", "cores": 8, "threads": 8},
+ "memory_total": 17179869184,
+ "machine": {"vendor": "Apple", "model": "MacBook Air (Mac14,2)"},
+ "disks": [{"name": "disk0", "model": "APPLE SSD AP0512Z", "size": 500277792768, "type": "ssd",
+            "removable": false, "mounts": ["/"],
+            "smart": {"health": "passed", "temperature_c": 43, "power_on_hours": 287},
+            "smart_note": null}],
+ "read_at": 1797897308.5}
+```
+
+- Any field the system doesn't give is `null` (`machine` as a whole when neither vendor nor model
+  is known). `size` and `memory_total` are bytes; `read_at` is when this answer was collected
+  (seconds since 1970).
+- Collected at most once a minute and reused; `refresh=1` collects again, but only when the last
+  collection is at least 10 s old (otherwise the cached answer). One collection runs at a time; a
+  request that comes in while one runs waits for it and gets its answer, so requests never queue
+  up collections. A collection that fails is not cached; every request that waited for it gets
+  the same error, and only a request that comes in afterwards starts a new one.
+- `type` is `ssd`, `hdd`, `nvme` or `unknown`. `mounts` are the disk's mount points as the
+  dashboard lists them.
+- Linux: `/proc/cpuinfo` (`model name`, else `Hardware`; cores from distinct `physical id` +
+  `core id` pairs, else the thread count; threads from the live CPU count), `MemTotal` from
+  `/proc/meminfo` (procfs files read whole, up to 4 MiB), `/sys/class/dmi/id` (`sys_vendor`,
+  `product_name`, and on Lenovo `product_version` in front when it differs; placeholders such
+  as "To Be Filled By O.E.M." are dropped), else `/proc/device-tree/model`. Disks are
+  `/sys/block/*` without loop, RAM, zram, device-mapper, md, nbd and empty drives: `size`
+  (512-byte sectors), `removable`, `queue/rotational` and `device/model`; `nvme*` names are `nvme`.
+  Mounts come from `/proc/mounts`, with LVM and LUKS volumes traced to the disks under them. A disk
+  that can't be read (unplugged meanwhile, a garbled `diskutil` answer) is left out; it never
+  fails the whole answer.
+- macOS: `sysctl -n machdep.cpu.brand_string hw.physicalcpu hw.logicalcpu hw.memsize`,
+  `system_profiler SPHardwareDataType -json` once (15 s timeout; the serial number is never kept),
+  `diskutil list -plist` and `diskutil info -plist <disk>` (10 s timeouts) for the physical whole
+  disks (virtual APFS containers and disk images are skipped), with the mounts of the APFS volumes
+  stored on them. A "Not Supported" SMART answer for a drive that lists SMART keys (diskutil was
+  busy) is asked again once. diskutil's own SMART verdict (`Verified` → `passed`, `Failing` → `failed`) and,
+  where the drive reports them, its temperature and power-on hours fill `smart` without root.
+- `smart` from `smartctl -j -n standby -H -A /dev/<name>` (an argument list, 10 s timeout) only when SimpleAdmin
+  runs as root and a trusted `smartctl` is found in `/usr/sbin`, `/usr/bin`, `/sbin`, `/bin`,
+  `/usr/local/sbin` or `/usr/local/bin` (never `PATH`, never Homebrew's folders): its real path is a
+  regular, executable file owned by root that group and others can't change, and every folder up
+  to `/` is owned by root and not writable by group or others. Its exit code is a bit mask, so the
+  JSON is read whatever it is. `-n standby` leaves a sleeping disk asleep: smartctl then exits
+  with 2 and "Device is in STANDBY (or SLEEP) mode", and `smart_note` is "Asleep; health not
+  read." `health` is `smart_status.passed`; `temperature_c` is
+  `temperature.current`; `power_on_hours` is `power_on_time.hours`.
+- `smart_note` says why `smart` is `null`: "Install smartmontools and run as root to see disk
+  health." (or just one of the two when the other is met), "smartctl was found but isn't owned by
+  root, so it isn't run as root." (only untrusted copies were found), "Disk health needs
+  smartmontools 7 or newer.", "This disk doesn't report its health.", "Asleep; health not read.",
+  "Reading this disk's health didn't finish in time." or "Reading this disk's health failed."
 
 ## Users and groups
 
