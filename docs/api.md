@@ -959,7 +959,7 @@ Homebrew's check runs `brew update`, which updates Homebrew itself (not the pack
 | source | lists with | refreshes first |
 | --- | --- | --- |
 | `softwareupdate` (macOS) | `softwareupdate -l` (`Action: restart` → `restart`) | — |
-| `brew` (macOS, Linux) | `brew outdated --json=v2` as the user, pinned left out | `brew update`; the first `brew` that only this user, root or an administrator can change (the file, its link and every folder above either, checked without following links; a folder writable by group only for an administrators' group, never by others); `skipped` as root (Homebrew refuses) or when no `brew` passes (it would run another user's code) |
+| `brew` (macOS, Linux) | `brew outdated --json=v2` as the user, pinned left out | `brew update`; the first `brew` that only this user, root or an administrator can change (every folder and link on the way to the program, the program, and Homebrew's `Library`, `Library/Homebrew` and `Library/Homebrew/brew.sh` beside its `bin` folder; links followed one at a time by SimpleAdmin; each owned by this user or root, writable by group only for an administrators' group, never by others); `skipped` as root (Homebrew refuses) or when no `brew` passes (it would run another user's code) |
 | `apt` | `apt list --upgradable` (`-security` suite → `security`) | `apt-get update` as root; otherwise `note` says the lists weren't refreshed |
 | `dnf` | `dnf -q check-update` (exit 100: updates) | dnf refreshes by itself |
 | `pacman` | `checkupdates` (pacman-contrib; exit 2: none, 1: failed), else `pacman -Qu` with a `note` | — |

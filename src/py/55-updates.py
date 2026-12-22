@@ -188,35 +188,79 @@ def brew_admin_gids(platform=None):
     return gids
 
 
-def _with_folders(path):
-    out = [path]
-    while path != os.path.dirname(path):
-        path = os.path.dirname(path)
-        out.append(path)
-    return out
+_BREW_MAX_LINKS = 40
+_BREW_CODE = ("Library", "Library/Homebrew", "Library/Homebrew/brew.sh")  # what bin/brew runs
 
 
-def brew_trusted(path, uid, lstat=os.lstat, realpath=os.path.realpath, admin_gids=None):
+def _walk(path, lstat, readlink, check):
+    """The real path of path, found one name at a time from / with every link followed by
+    hand, and every entry visited on the way (/, each folder, each link) passed to check(path,
+    stat), which returns False to refuse. None when refused, missing or looping."""
+    parts = [p for p in path.split("/") if p]
+    current, hops = "/", 0
+    if not check("/", lstat("/")):
+        return None
+    while parts:
+        name = parts.pop(0)
+        if name == ".":
+            continue
+        if name == "..":
+            current = os.path.dirname(current)
+            continue
+        entry = os.path.join(current, name)
+        st = lstat(entry)
+        if not check(entry, st):
+            return None
+        if stat.S_ISLNK(st.st_mode):
+            hops += 1
+            if hops > _BREW_MAX_LINKS:
+                return None
+            target = readlink(entry)
+            if target.startswith("/"):
+                current = "/"
+            parts = [p for p in target.split("/") if p] + parts
+        else:
+            current = entry
+    return current
+
+
+def brew_trusted(path, uid, lstat=os.lstat, readlink=os.readlink, admin_gids=None):
     """True when no account but uid, root and administrators can change what running `path`
-    runs: the entry at path (a link's own mode means nothing, its owner does), the program it
-    leads to (a regular, executable file), and every folder above either up to /, each owned
-    by uid or root, not writable by others, and writable by its group only when that is an
-    administrators' group. Checked without following any link, so nobody else can swap one in
-    between this check and the run."""
+    runs: every entry on the way from / to the program (each folder, and each link, whose own
+    mode means nothing but whose owner does), the program (a regular, executable file), and the
+    Homebrew code it runs (_BREW_CODE in the folder above its bin folder). Each is owned by uid
+    or root, not writable by others, and writable by its group only when that is an
+    administrators' group. Links are followed by hand, never by the system, so nobody else can
+    swap one in between this check and the run."""
     if admin_gids is None:
         admin_gids = brew_admin_gids()
-    real = realpath(path)
-    try:
-        st = lstat(real)
-        if not stat.S_ISREG(st.st_mode) or not st.st_mode & 0o111:
+
+    def check(_entry, st):
+        if st.st_uid not in (uid, 0):
             return False
-        for entry in dict.fromkeys(_with_folders(path) + _with_folders(real)):
-            st = lstat(entry)
-            if st.st_uid not in (uid, 0):
-                return False
-            if stat.S_ISLNK(st.st_mode):
-                continue
-            if st.st_mode & 0o002 or (st.st_mode & 0o020 and st.st_gid not in admin_gids):
+        if stat.S_ISLNK(st.st_mode):
+            return True
+        return not (st.st_mode & 0o002 or (st.st_mode & 0o020 and st.st_gid not in admin_gids))
+
+    def regular(where, executable):
+        real = _walk(where, lstat, readlink, check)
+        if real is None:
+            return None
+        st = lstat(real)
+        if not stat.S_ISREG(st.st_mode) or (executable and not st.st_mode & 0o111):
+            return None
+        return real
+    try:
+        real = regular(path, True)
+        if real is None:
+            return False
+        repo = os.path.dirname(os.path.dirname(real))
+        for rel in _BREW_CODE:
+            where = os.path.join(repo, rel)
+            if rel.endswith(".sh"):
+                if regular(where, False) is None:
+                    return False
+            elif _walk(where, lstat, readlink, check) is None:
                 return False
     except OSError:
         return False

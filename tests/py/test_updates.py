@@ -189,18 +189,26 @@ class BrewTrustTests(unittest.TestCase):
              "/usr/local/Homebrew": st(DIR, 0o755, 501, 80),
              "/usr/local/Homebrew/bin": st(DIR, 0o755, 501, 80),
              "/usr/local/Homebrew/bin/brew": st(REG, 0o755, 501, 80)}
+        for repo in ("/opt/homebrew", "/usr/local/Homebrew"):  # the code brew runs
+            t[repo + "/Library"] = st(DIR, 0o755, 501, 80)
+            t[repo + "/Library/Homebrew"] = st(DIR, 0o755, 501, 80)
+            t[repo + "/Library/Homebrew/brew.sh"] = st(REG, 0o644, 501, 80)
         t.update(changes)
         return t
 
-    def ok(self, path, tree, uid=501):
-        links = {"/usr/local/bin/brew": "/usr/local/Homebrew/bin/brew"}
+    def ok(self, path, tree, uid=501, links=None):
+        links = links or {"/usr/local/bin/brew": "../Homebrew/bin/brew"}
 
         def lstat(p):
             if p not in tree:
                 raise FileNotFoundError(p)
             return tree[p]
-        return sa.brew_trusted(path, uid, lstat=lstat, realpath=lambda p: links.get(p, p),
-                               admin_gids={0, 80})
+
+        def readlink(p):
+            if p not in links:
+                raise OSError(22, "not a link")
+            return links[p]
+        return sa.brew_trusted(path, uid, lstat=lstat, readlink=readlink, admin_gids={0, 80})
 
     def test_this_users_homebrew(self):
         self.assertTrue(self.ok("/opt/homebrew/bin/brew", self.tree()))
@@ -220,6 +228,35 @@ class BrewTrustTests(unittest.TestCase):
         # the link is alice's, its target bob's
         self.assertFalse(self.ok("/usr/local/bin/brew", self.tree(
             **{"/usr/local/Homebrew/bin": st(DIR, 0o755, 502, 20)})))
+
+    def test_every_link_on_the_way_is_checked(self):
+        # /usr/local/Homebrew is itself a link, owned by bob: he could point it elsewhere
+        links = {"/usr/local/bin/brew": "../Homebrew/bin/brew", "/usr/local/Homebrew": "/srv/hb"}
+        tree = self.tree(**{"/usr/local/Homebrew": st(LNK, 0o755, 502, 20),
+                            "/srv": st(DIR, 0o755, 0, 0), "/srv/hb": st(DIR, 0o755, 501, 80),
+                            "/srv/hb/bin": st(DIR, 0o755, 501, 80),
+                            "/srv/hb/bin/brew": st(REG, 0o755, 501, 80),
+                            "/srv/hb/Library": st(DIR, 0o755, 501, 80),
+                            "/srv/hb/Library/Homebrew": st(DIR, 0o755, 501, 80),
+                            "/srv/hb/Library/Homebrew/brew.sh": st(REG, 0o644, 501, 80)})
+        self.assertFalse(self.ok("/usr/local/bin/brew", tree, links=links))
+        tree["/usr/local/Homebrew"] = st(LNK, 0o755, 501, 20)  # alice's own link: fine
+        self.assertTrue(self.ok("/usr/local/bin/brew", tree, links=links))
+        # a loop of links is refused, not followed for ever
+        self.assertFalse(self.ok("/usr/local/bin/brew", self.tree(**{
+            "/usr/local/bin/brew": st(LNK, 0o755, 501, 80)}),
+            links={"/usr/local/bin/brew": "brew"}))
+
+    def test_the_homebrew_code_it_runs_is_checked(self):
+        for rel in ("/Library", "/Library/Homebrew", "/Library/Homebrew/brew.sh"):
+            kind = REG if rel.endswith(".sh") else DIR
+            self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(
+                **{"/opt/homebrew" + rel: st(kind, 0o755, 502, 20)})), rel)
+            self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(
+                **{"/opt/homebrew" + rel: st(kind, 0o757, 501, 80)})), rel)
+        t = self.tree()
+        del t["/opt/homebrew/Library/Homebrew/brew.sh"]
+        self.assertFalse(self.ok("/opt/homebrew/bin/brew", t))  # not Homebrew as it should be
 
     def test_folders_others_or_a_plain_group_can_write(self):
         self.assertFalse(self.ok("/opt/homebrew/bin/brew", self.tree(
