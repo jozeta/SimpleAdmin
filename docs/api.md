@@ -389,15 +389,17 @@ skips folders it can't read, and goes at most 32 folders down. Other disks: a fo
 device that the mount table (`/proc/self/mountinfo` on Linux, `mount` on macOS) lists is entered
 only when its type is local, `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `zfs`, `f2fs`, `apfs` or
 `hfs`; every other listed disk (network, FUSE, overlay, squashfs, tmpfs, `/proc`, `/sys`,
-removable media on FAT, exFAT or NTFS) is left out. A device the table doesn't list isn't a mount
-but part of its parent's disk (a btrfs subvolume, a ZFS snapshot folder) and is treated like the
-parent. When the mount table can't be read, no other device is entered at all. Folders whose real
+removable media on FAT, exFAT or NTFS) is left out. On Linux, whose table lists every mount, a
+device the table doesn't list isn't a mount but part of its parent's disk (a btrfs subvolume, a
+ZFS snapshot folder) and is treated like the parent; on macOS, whose table holds only the local
+disks, a device it doesn't list is left out. When the mount table can't be read or is empty, no
+other device is entered at all. Folders whose real
 path is or is under `/var/lib/docker`, `/var/lib/containers`, `/var/snap` or `/snap` are left out
 on any disk, unless the search starts inside one of them. `skipped` counts every folder left out.
 On macOS only mount points of a local type are looked at, so a dead network mount can't hang the
 search. Contents are read on the starting disk (unless it is a pseudo filesystem, where only
-names are matched), on disks entered by type, and on unlisted devices whose parent's contents
-are read; never elsewhere. Results come folder by folder, each
+names are matched), on disks entered by type, and (on Linux) on unlisted devices whose parent's
+contents are read; never elsewhere. Results come folder by folder, each
 folder's entries by name before its subfolders. At most 100 000 entries of one folder are read (the
 clock is checked as they are). It stops at 500 results or with a folder read only in part
 (`truncated: true, reason: "limit"`), after 20 s (`reason: "time"`), or when the same session

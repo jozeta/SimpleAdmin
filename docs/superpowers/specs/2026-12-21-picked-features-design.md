@@ -224,6 +224,12 @@ F. Scheduled tasks, read-only (10).
   where it really is; a search that starts inside one of those trees may walk it (otherwise
   searching `/var/lib/docker` itself would find nothing below its top).
 
+- After the fourth review (my calls): the unlisted-device rule holds only on Linux, where
+  mountinfo lists every mount. On macOS the table holds only local mounts (non-local ones are
+  never stat'ed), so an unlisted device is an SMB share, autofs or a FAT/exFAT stick: it is left
+  out and counted in `skipped`. A readable mountinfo that parses to no entries counts as
+  unreadable (None), so nothing is crossed.
+
 ## C2. Multi-select (item 18)
 
 - Each row gets a checkbox (44 px hit area; always visible on touch, on hover/focus or once

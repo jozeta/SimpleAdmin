@@ -315,7 +315,7 @@ mode, refresh, terminals, log file) once it is merged.
     and date; click one to open it (a folder opens, a text file opens in the editor, anything else
     is shown in its folder), or right-click it for **Show in folder**. A search never follows links.
     It goes onto another disk mounted below the folder only when that is a local disk (ext4, XFS,
-    btrfs, ZFS, F2FS, APFS, HFS+; btrfs subvolumes and ZFS snapshots count as their disk);
+    btrfs, ZFS, F2FS, APFS, HFS+; on Linux btrfs subvolumes and ZFS snapshots count as their disk);
     network disks, `/proc` and `/sys`, USB sticks on FAT, exFAT or NTFS, and Docker's, Podman's
     and snap's folders are left out, and the results say how many folders that was. It shows at most 500 results and
     stops after 20 seconds, and says so. Hidden items are left out unless **Show hidden files** is

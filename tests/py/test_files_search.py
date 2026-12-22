@@ -162,14 +162,28 @@ class SearchTests(Tree):
         # a btrfs subvolume or ZFS snapshot folder: its own st_dev, no mount table entry
         self.write("docs/deep/inner.txt", "inner needle")
         other, p1, p2 = self.other_disk()
-        with p1, p2, mock.patch.object(sa, "_mount_table", return_value={}):
+        linux = mock.patch.object(sa, "_unlisted_is_parent", return_value=True)
+        with p1, p2, linux, mock.patch.object(sa, "_mount_table", return_value={}):
             body = self.area.search("", "needle", True)
         self.assertEqual((self.paths(body), body["skipped"]), (["docs/deep/inner.txt"], 0))
         # ... with the parent's rule for contents: none where the parent's aren't read
-        with p1, p2, mock.patch.object(sa, "_mount_table", return_value={}), \
+        with p1, p2, linux, mock.patch.object(sa, "_mount_table", return_value={}), \
                 mock.patch.object(sa, "_fs_type", return_value="proc"):
             body = self.area.search("", "needle", True)
         self.assertEqual(self.paths(body), [])
+
+    def test_on_macos_an_unlisted_device_is_never_entered(self):
+        # macOS lists only local mounts: an SMB share, autofs or a FAT stick is "unlisted"
+        self.write("docs/deep/inner.txt", "inner")
+        other, p1, p2 = self.other_disk()
+        with p1, p2, mock.patch.object(sa, "_unlisted_is_parent", return_value=False), \
+                mock.patch.object(sa, "_mount_table", return_value={}):
+            body = self.area.search("", "inner", False)
+        self.assertEqual((self.paths(body), body["skipped"]), ([], 1))
+        with mock.patch.object(sa.sys, "platform", "darwin"):
+            self.assertFalse(sa._unlisted_is_parent())
+        with mock.patch.object(sa.sys, "platform", "linux"):
+            self.assertTrue(sa._unlisted_is_parent())
 
     def test_an_unreadable_mount_table_never_crosses(self):
         self.write("docs/deep/inner.txt", "")
@@ -237,6 +251,10 @@ class SearchTests(Tree):
         with mock.patch.object(sa.sys, "platform", "linux"), \
                 mock.patch("builtins.open", side_effect=OSError(13, "denied")):
             self.assertIsNone(sa._mount_table())
+        for empty in ("", "garbage without the separator\n"):  # readable, but nothing in it
+            with mock.patch.object(sa.sys, "platform", "linux"), \
+                    mock.patch("builtins.open", mock.mock_open(read_data=empty)):
+                self.assertIsNone(sa._mount_table())
 
     def test_a_cancelled_search_stops(self):
         cancel = threading.Event()

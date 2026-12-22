@@ -23461,7 +23461,9 @@ class FileArea:
                 if table is None:
                     return None  # can't tell what it is: never cross
                 if dev not in table:
-                    return reads  # not a mount: a subvolume or snapshot of the parent's disk
+                    # Linux lists every mount, so this is a subvolume or snapshot of the
+                    # parent's disk; macOS lists only local disks, so a share or a stick
+                    return reads if _unlisted_is_parent() else None
                 return (needle is not None) if table[dev] in LOCAL_FS else None
 
             def walk(fd, here, here_dev, depth, reads):
@@ -23669,6 +23671,12 @@ def _under(path, top):
     return path == top or path.startswith(top.rstrip("/") + "/")
 
 
+def _unlisted_is_parent():
+    """Whether a device missing from the mount table is part of its parent's disk: on Linux,
+    where every mount is listed; never on macOS, where only local disks are."""
+    return sys.platform.startswith("linux")
+
+
 def _mount_table():
     """{st_dev: filesystem type} of the mounted disks: /proc/self/mountinfo on Linux (it has
     the device numbers), mount(8) on macOS, where only mount points of a type in LOCAL_FS are
@@ -23686,7 +23694,7 @@ def _mount_table():
                         out[os.makedev(int(major), int(minor))] = tail.split()[0]
         except (OSError, ValueError):
             return None
-        return out
+        return out or None  # readable but nothing in it: as unreadable, nothing is crossed
     try:
         import subprocess
         done = subprocess.run(["/sbin/mount"], capture_output=True, text=True, timeout=5,
