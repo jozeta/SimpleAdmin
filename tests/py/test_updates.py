@@ -4,7 +4,6 @@ import os
 import subprocess
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from tests.helpers import load_built_python
 
@@ -319,33 +318,42 @@ class BrewTrustTests(unittest.TestCase):
         self.assertTrue(self.ok(brew, tree, own_gids={1001}))
 
     def test_which_groups_are_this_users_own(self):
-        # only the user-private-group pattern: named after the user, the user's primary group,
-        # no other member, and no other group entry with the same number
-        def Pw(name, uid, gid):
-            return mock.Mock(pw_name=name, pw_uid=uid, pw_gid=gid)
+        # only a user private group in the local files themselves (never a directory's): named
+        # after the user, their primary group there, one line for it, no other member, and
+        # nobody else's primary group
+        passwd = ("root:x:0:0:root:/root:/bin/bash\n"
+                  "alice:x:1001:1001:Alice:/home/alice:/bin/bash\n"
+                  "bob:x:1002:1002::/home/bob:/bin/bash\n"
+                  "carol:x:1003:100::/home/carol:/bin/bash\n"
+                  "erin:x:1005:1005::/home/erin:/bin/bash\n"
+                  "frank:x:1006:1006::/home/frank:/bin/bash\n"
+                  "gina:x:1007:1007::/home/gina:/bin/bash\n"
+                  "hal:x:1008:1007::/home/hal:/bin/bash\n")
+        group = ("root:x:0:\nalice:x:1001:\nbob:x:1002:bob,alice\nusers:x:100:\n"
+                 "devs:x:1005:\nfrank:x:1006:\nfrank2:x:1006:\ngina:x:1007:\n")
+        files = {"/etc/passwd": passwd, "/etc/group": group}
 
-        def Gr(name, gid, mem=()):
-            return mock.Mock(gr_name=name, gr_gid=gid, gr_mem=list(mem))
-        users = [Pw("alice", 1001, 1001), Pw("bob", 1002, 1002), Pw("carol", 1003, 100),
-                 Pw("erin", 1005, 1005), Pw("frank", 1006, 1006)]
-        groups = [Gr("alice", 1001), Gr("bob", 1002, ["bob", "alice"]), Gr("users", 100),
-                  Gr("devs", 1005), Gr("frank", 1006), Gr("frank2", 1006)]
-
-        def own(uid, platform="linux"):
-            return sa.brew_own_gids(
-                uid, getpwuid=lambda u: next(p for p in users if p.pw_uid == u),
-                getgrgid=lambda g: next(x for x in groups if x.gr_gid == g),
-                getgrall=lambda: groups, getpwall=lambda: users, platform=platform)
-        self.assertEqual(own(1001), {1001})  # alice's own group
+        def own(uid, platform="linux", files=files):
+            def read(path):
+                if path not in files:
+                    raise FileNotFoundError(path)
+                return files[path]
+            return sa.brew_own_gids(uid, read=read, platform=platform)
+        self.assertEqual(own(1001), {1001})  # alice's own group, in the local files
         self.assertEqual(own(1001, "darwin"), set())  # macOS: only the admin-group rule
         self.assertEqual(own(1002), set())   # alice is a member too
         self.assertEqual(own(1003), set())   # "users": not named after carol
         self.assertEqual(own(1005), set())   # "devs": not named after erin
-        self.assertEqual(own(1006), set())   # a second group entry with the same number
-
-        def missing(_):
-            raise KeyError("no such entry")
-        self.assertEqual(sa.brew_own_gids(424242, getpwuid=missing, platform="linux"), set())
+        self.assertEqual(own(1006), set())   # two lines with that number
+        self.assertEqual(own(1007), set())   # hal's primary group as well
+        self.assertEqual(own(4242), set())   # a directory account: not in /etc/passwd
+        # alice's group not in /etc/group (from a directory): no
+        self.assertEqual(own(1001, files={"/etc/passwd": passwd,
+                                          "/etc/group": "root:x:0:\n"}), set())
+        self.assertEqual(own(1001, files={"/etc/passwd": passwd}), set())  # no /etc/group
+        # lines end at \n only: U+2028 inside a field doesn't make a second line
+        self.assertEqual(own(1001, files={"/etc/passwd": passwd, "/etc/group": (
+            "alice:x:1001:\nx:\u2028alice:x:1001:\n")}), {1001})
 
     def test_admin_groups(self):
         gids = sa.brew_admin_gids()

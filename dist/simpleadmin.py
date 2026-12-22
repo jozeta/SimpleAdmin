@@ -27018,7 +27018,6 @@ import collections
 import grp
 import json
 import os
-import pwd
 import re
 import shutil
 import stat
@@ -27239,25 +27238,46 @@ def _walk(path, lstat, readlink, check):
     return current
 
 
-def brew_own_gids(uid, getpwuid=pwd.getpwuid, getgrgid=grp.getgrgid, getgrall=grp.getgrall,
-                  getpwall=pwd.getpwall, platform=None):
-    """{uid's primary group} when it is a user private group, as Linuxbrew's installer gives its
-    folders (ug=rwx): named after the user, the user's primary group, no other member, and the
-    only group entry with that number (nor anyone else's primary group). Otherwise, on any
-    lookup error and on macOS (where membership can't be seen whole), empty."""
+def _read_text(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def _colon_rows(text, fields):
+    """The rows of an /etc/passwd or /etc/group text with at least `fields` fields; lines end
+    at \n only (str.splitlines would also break at U+2028 inside a field)."""
+    rows = []
+    for line in text.split("\n"):
+        f = line.split(":")
+        if len(f) >= fields and f[0] and not f[0].startswith(("#", "+", "-")):
+            rows.append(f)
+    return rows
+
+
+def brew_own_gids(uid, read=_read_text, platform=None):
+    """{uid's primary group} when the local /etc/passwd and /etc/group themselves (never a
+    directory service) show it as the user's private group, as Linuxbrew's installer gives its
+    folders (ug=rwx): the user's line in /etc/passwd has that group number; /etc/group has
+    exactly one line with it, named after the user, with no other member; and no other line in
+    /etc/passwd has it as primary group. Otherwise (a directory account, a missing file, any
+    error) and on macOS, empty."""
     if (platform or sys.platform) == "darwin":
         return set()
     try:
-        me = getpwuid(uid)
-        gid = me.pw_gid
-        group = getgrgid(gid)
-        if group.gr_name != me.pw_name or set(group.gr_mem) - {me.pw_name}:
+        users = _colon_rows(read("/etc/passwd"), 7)
+        groups = _colon_rows(read("/etc/group"), 4)
+        mine = [u for u in users if int(u[2]) == uid]
+        if len(mine) != 1:
             return set()
-        if sum(1 for g in getgrall() if g.gr_gid == gid) != 1:
+        name, gid = mine[0][0], int(mine[0][3])
+        lines = [g for g in groups if g[2].strip().isdigit() and int(g[2]) == gid]
+        if len(lines) != 1 or lines[0][0] != name \
+                or {m for m in lines[0][3].split(",") if m} - {name}:
             return set()
-        if any(p.pw_gid == gid and p.pw_uid != uid for p in getpwall()):
+        if any(u is not mine[0] and u[3].strip().isdigit() and int(u[3]) == gid
+               for u in users):
             return set()
-    except (KeyError, OSError, StopIteration):
+    except (OSError, ValueError):
         return set()
     return {gid}
 
