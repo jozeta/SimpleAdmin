@@ -44,6 +44,7 @@ Describe 'Security checks' {
         Get-Short 'antivirus' | Should -Match '^unknown: '
     }
     It 'reads the disk''s protection' {
+        Mock Test-SaElevated { $false }   # as administrator, 0 asks BitLocker itself (the next test)
         foreach ($pair in @(1, 'ok'), @(2, 'attention'), @(3, 'attention'), @(5, 'attention'), @(0, 'unknown'), @($null, 'unknown')) {
             $script:lock = $pair[0]
             (Get-Check 'disk_encryption').state | Should -Be $pair[1] -Because "$($pair[0])"

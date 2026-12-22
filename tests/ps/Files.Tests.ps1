@@ -278,7 +278,8 @@ Describe 'Files' {
             "$($info['items']) $($info['size']) $($info['partial'])" | Should -Be '1 6 False'
             $info = $files.Info('docs/a.txt')
             $info['attributes'] -join ',' | Should -Be 'read_only,hidden'
-            $info['owner'] | Should -Be ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+            # the owner Windows reports: an administrator's new files belong to the Administrators group
+            $info['owner'] | Should -Be (Get-Acl -LiteralPath "$root\docs\a.txt").Owner
             $info['system'] | Should -BeFalse
             [SimpleAdmin.FileArea]::new("$env:SystemDrive\").Info('Windows/explorer.exe')['system'] | Should -BeTrue
         }
