@@ -129,10 +129,10 @@ namespace SimpleAdmin
         // Throws HeadTooLargeException past max bytes and IOException if it ends mid-head.
         public string ReadHead(int max)
         {
-            int scanFrom = start;
+            int scanned = 0;  // bytes already searched, counted from start: Fill moves start
             while (true)
             {
-                for (int i = Math.Max(scanFrom, start); i + 3 < end; i++)
+                for (int i = start + scanned; i + 3 < end; i++)
                 {
                     if (buffer[i] == '\r' && buffer[i + 1] == '\n' && buffer[i + 2] == '\r' && buffer[i + 3] == '\n')
                     {
@@ -141,7 +141,7 @@ namespace SimpleAdmin
                         return head;
                     }
                 }
-                scanFrom = Math.Max(start, end - 3);
+                scanned = Math.Max(0, end - start - 3);
                 if (end - start > max) throw new HeadTooLargeException();
                 if (!Fill(max + 4))
                 {
