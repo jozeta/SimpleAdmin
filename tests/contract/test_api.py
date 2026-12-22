@@ -71,6 +71,10 @@ def read_response(sock):
     return int(lines[0].split()[1]), headers, body[:length]
 
 
+def counts(changed, skipped=0, hard_links=0):
+    return {"changed": changed, "skipped": skipped, "hard_links": hard_links}
+
+
 class ContractCase(unittest.TestCase):
     def start(self, **overrides):
         running = harness.start_server(KIND, overrides)
@@ -557,6 +561,71 @@ class FilesTests(ContractCase):
         sock.close()
         self.assertEqual(os.path.getsize(os.path.join(self.root, "docs", "slow.bin")),
                          chunks * 65536)
+
+    def test_search(self):
+        client = self.client()
+        resp = client.get(self.q("/api/files/search", path="", q="A.TXT", content="0"))
+        self.assertEqual(resp.status, 200)
+        body = resp.json()
+        self.assertEqual(set(body), {"results", "truncated", "reason", "skipped"})
+        self.assertEqual((body["truncated"], body["reason"]), (False, None))
+        self.assertEqual([r["path"] for r in body["results"]], ["docs/a.txt"])
+        self.assertEqual(set(body["results"][0]),
+                         {"path", "kind", "size", "mtime", "line", "snippet"})
+        resp = client.get(self.q("/api/files/search", path="", q="hel*", content="1"))
+        self.assertEqual(resp.json()["results"], [])  # a wildcard is for names only
+        hit = client.get(self.q("/api/files/search", path="docs", q="ELL",
+                                content="1")).json()["results"]
+        self.assertEqual([(r["path"], r["line"], r["snippet"]) for r in hit],
+                         [("docs/a.txt", 1, "hello")])
+        # the link out is never walked
+        body = client.get(self.q("/api/files/search", path="", q="secret", content="1")).json()
+        self.assertEqual(body["results"], [])
+        for params, status in (({"path": "", "q": ""}, 400), ({"path": "", "q": "x",
+                                                                "content": "2"}, 400),
+                               ({"path": "out-link", "q": "x"}, 403)):
+            resp = client.get(self.q("/api/files/search", **params))
+            self.assertEqual(resp.status, status, params)
+
+    def test_search_cancel(self):
+        client = self.client()
+        resp = client.get(self.q("/api/files/search", path="", q="a", id="page-1"))
+        self.assertEqual(resp.status, 200)
+        resp = client.post("/api/files/search/cancel", {"id": "page-1"})
+        self.assertEqual(resp.status, 204)  # nothing running any more: still fine
+        for bad in ({"id": "x" * 65}, {"id": 5}, {}):
+            self.assertEqual(client.post("/api/files/search/cancel", bad).status, 400, bad)
+        resp = client.get(self.q("/api/files/search", path="", q="a", id="bad id!"))
+        self.assertEqual(resp.status, 400)
+
+    def test_chmod(self):
+        client = self.client()
+        path = os.path.join(self.root, "docs", "a.txt")
+        resp = client.post("/api/files/chmod", {"path": "docs/a.txt", "mode": "0600",
+                                                "recursive": False})
+        self.assertEqual((resp.status, resp.json()), (200, counts(1)))
+        self.assertEqual(os.stat(path).st_mode & 0o7777, 0o600)
+        info = client.get(self.q("/api/files/info", path="docs/a.txt")).json()
+        self.assertEqual((info["mode_octal"], info["system"]), ("0600", False))
+        resp = client.post("/api/files/chmod", {"path": "docs", "mode": "0755",
+                                                "recursive": True})
+        self.assertEqual((resp.status, resp.json()), (200, counts(2)))
+        for body, status, code in (
+                ({"path": "docs/a.txt", "mode": "4755", "recursive": False}, 400, "special_bits"),
+                ({"path": "docs/a.txt", "mode": "999", "recursive": False}, 400, "bad_mode"),
+                ({"path": "out-link", "mode": "0777", "recursive": False}, 400, "is_link"),
+                ({"path": "out-link/secret.txt", "mode": "0777", "recursive": False}, 403,
+                 "outside_root"),
+                ({"path": "docs", "mode": "0755", "recursive": "yes"}, 400, "bad_request")):
+            resp = client.post("/api/files/chmod", body)
+            self.assertEqual((resp.status, resp.json()["error"]), (status, code), body)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "runs as root")
+    def test_chown_needs_root(self):
+        client = self.client()
+        resp = client.post("/api/files/chown", {"path": "docs/a.txt", "owner": "root",
+                                                "group": "", "recursive": False})
+        self.assertEqual((resp.status, resp.json()["error"]), (403, "not_elevated"))
 
     def test_changes_need_origin_and_header(self):
         client = self.client()
@@ -1722,6 +1791,9 @@ WS_UPGRADE = {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Ve
 class ReadOnlyContractTests(ContractCase):
     CHANGES = (("/api/files/mkdir", {"path": "", "name": "x"}),
                ("/api/files/text", {"path": "x", "text": ""}),
+               ("/api/files/chmod", {"path": "x", "mode": "0644", "recursive": False}),
+               ("/api/files/chown", {"path": "x", "owner": "root", "group": "",
+                                     "recursive": False}),
                ("/api/processes/end", {"pid": 1}),
                ("/api/services/action", {"id": "x", "action": "stop"}),
                ("/api/power", {"action": "restart"}),
@@ -1733,6 +1805,9 @@ class ReadOnlyContractTests(ContractCase):
         _, client = self.logged_in(READ_ONLY=True)
         self.assertIs(client.get("/api/system").json()["read_only"], True)
         self.assertEqual(client.get("/api/files?path=").status, 200)
+        self.assertEqual(client.get("/api/files/search?path=&q=x").status, 200)
+        # stopping a search only stops work: allowed
+        self.assertEqual(client.post("/api/files/search/cancel", {"id": "x"}).status, 204)
         for path, body in self.CHANGES:
             resp = client.post(path, body)
             self.assertEqual((path, resp.status, resp.json()["error"]),

@@ -459,6 +459,47 @@ body { min-height: 100dvh; }
 .sa-upload-cancel { width: var(--lg-touch); min-width: var(--lg-touch); min-height: var(--lg-touch); justify-content: center; }
 .sa-upload progress { grid-column: 1 / -1; width: 100%; height: 6px; accent-color: var(--lg-accent); }
 .sa-files-modal .sa-modal-text { overflow-wrap: anywhere; }
+/* Search in Files */
+.sa-files-search { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lg-space-xs) var(--lg-space-m); flex: 1 1 100%; margin-bottom: var(--lg-space-xs); }
+.sa-files-search .lg-search { flex: 1 1 240px; max-width: 420px; }
+.sa-files-search .lg-input { min-height: var(--lg-touch); }
+.sa-search-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lg-space-xs) var(--lg-space-m); margin: 0 0 var(--lg-space-s); }
+.sa-search-count { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.sa-search-note { margin: 0; flex-basis: 100%; }
+.sa-search-head .lg-btn { min-height: var(--lg-touch); }
+.sa-result-snippet { font-family: var(--lg-mono); color: var(--lg-text); overflow-wrap: anywhere; white-space: pre-wrap; }
+/* Selecting several: the box sits in a 44 px target; with a mouse it shows on hover, on focus or
+   once anything is selected, on touch screens always. */
+.sa-file-pick { flex: none; display: inline-flex; align-items: center; justify-content: center; width: var(--lg-touch); min-height: var(--lg-touch); margin-left: var(--lg-space-xs); cursor: pointer; }
+.sa-file-pick .lg-check { width: 20px; height: 20px; margin: 0; }
+.sa-file-pick + .sa-file-name { padding-left: var(--lg-space-xs); }
+@media (hover: hover) and (pointer: fine) {
+  .sa-files:not(.sa-selecting) .sa-file:not(:hover):not(:focus-within) .sa-file-check { opacity: 0; }
+}
+.sa-file.sa-file-selected { background: color-mix(in srgb, var(--lg-accent) 14%, transparent); }
+.sa-sel-bar { align-items: center; }
+.sa-sel-bar[hidden], .sa-head-actions[hidden] { display: none; }
+.sa-sel-count { font-weight: 600; font-variant-numeric: tabular-nums; margin-right: var(--lg-space-xs); }
+.sa-batch-names, .sa-batch-failures { margin: var(--lg-space-xs) 0; padding-left: 1.2em; overflow-wrap: anywhere; }
+.sa-batch-failures { max-height: min(40vh, 320px); overflow: auto; }
+/* The permissions editor in Properties */
+.sa-perm { margin-top: var(--lg-space-m); padding-top: var(--lg-space-m); border-top: 1px solid var(--lg-line); display: grid; gap: var(--lg-space-s); }
+.sa-perm-title { margin: 0; font-size: 1rem; }
+.sa-perm-grid { border-collapse: collapse; width: max-content; max-width: 100%; }
+.sa-perm-grid th { font-weight: 600; text-align: left; padding: 0 var(--lg-space-s) 0 0; }
+.sa-perm-grid thead th { color: var(--lg-muted); font-weight: 500; text-align: center; padding: 0 var(--lg-space-xs); }
+.sa-perm-grid td { text-align: center; padding: 0; }
+.sa-perm-cell { display: inline-flex; align-items: center; justify-content: center; width: var(--lg-touch); height: var(--lg-touch); cursor: pointer; }
+.sa-perm-cell .lg-check { width: 20px; height: 20px; margin: 0; }
+.sa-perm-line, .sa-perm-note { margin: 0; }
+.sa-perm-value { font-family: var(--lg-mono); font-variant-numeric: tabular-nums; }
+.sa-perm-owner { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--lg-space-s); }
+.sa-perm-field { margin: 0; }
+.sa-perm-ask:empty { display: none; }
+.sa-perm-ask { padding: var(--lg-space-s) var(--lg-space-m); border-radius: var(--lg-radius-control); border-left: 3px solid var(--lg-warn); background: color-mix(in srgb, var(--lg-warn) 10%, transparent); }
+.sa-perm-ask .sa-modal-text { margin: 0 0 var(--lg-space-xs); overflow-wrap: anywhere; }
+.sa-perm-ask-actions, .sa-perm-actions { display: flex; flex-wrap: wrap; gap: var(--lg-space-s); justify-content: flex-end; }
+.sa-perm .lg-btn { min-height: var(--lg-touch); }
 
 .lg-modal.sa-editor { width: min(1100px, 96vw); max-width: 96vw; height: min(90vh, 900px); max-height: 90vh; flex-direction: column; }
 .lg-modal.sa-editor[open] { display: flex; }
@@ -923,7 +964,7 @@ body { min-height: 100dvh; }
 .sa-upd-actions .lg-btn { min-height: 44px; }
 .sa-upd-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--lg-space-s); flex: 1; min-width: 0; min-height: 44px; cursor: pointer; }
 .sa-upd-check { width: 20px; height: 20px; margin: 0; align-self: center; flex: none; }
-.sa-upd-log { margin: 0; max-height: 50vh; overflow: auto; padding: var(--lg-space-s); border-radius: var(--lg-radius-s, 8px); background: var(--lg-surface-sunken, rgba(127,127,127,.12)); font: 0.8125rem/1.45 var(--lg-font-mono, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
+.sa-upd-log { margin: 0; max-height: 50vh; overflow: auto; padding: var(--lg-space-s); border-radius: var(--lg-radius-s, 8px); background: var(--lg-surface-sunken, rgba(127,127,127,.12)); font: 0.8125rem/1.45 var(--lg-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .sa-upd-log:empty::before { content: "Waiting for output…"; color: var(--lg-text-muted, inherit); }
 
 /* ---- read-only mode and sessions -------------------------------------------------------------- */

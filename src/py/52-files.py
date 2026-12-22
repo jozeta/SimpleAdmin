@@ -8,11 +8,13 @@ import grp
 import io
 import os
 import pwd
+import re
 import secrets
 import stat
 import sys
 import threading
 import time
+import unicodedata
 import urllib.parse
 
 MAX_NAME_BYTES = 255
@@ -32,6 +34,29 @@ MAX_COUNT_ENTRIES = 100_000  # Properties stops counting a folder here...
 COUNT_SECONDS = 3.0  # ...or after this long, and says the count is partial
 MAX_COPY_ENTRIES = 100_000  # a bigger copy is refused (copy it in parts, or in the terminal)
 COPY_COUNT_SECONDS = 30.0  # counting what a copy holds takes at most this long
+MAX_SEARCH_RESULTS = 500  # a search stops at this many results...
+SEARCH_SECONDS = 20.0  # ...or after this long, and says so
+MAX_SEARCH_DEPTH = 32  # folders below the start that a search looks into
+MAX_SEARCH_FOLDER_ENTRIES = 100_000  # a search reads at most this many entries of one folder
+MAX_SEARCHES = 4  # sessions searching at once
+MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024  # a content search reads files up to this size
+MAX_SEARCH_QUERY = 200  # characters
+SNIPPET_CHARS = 200
+# The real paths whose permissions or owner a change asks about first: these folders and all they
+# hold, plus the top folders below (only themselves: what is in /home is the users' own).
+SYSTEM_TREES = ("/bin", "/sbin", "/usr", "/lib", "/lib32", "/lib64", "/libx32", "/boot", "/etc",
+                "/dev", "/proc", "/sys", "/run", "/System", "/Library", "/private/etc",
+                "/private/var/db", "/var/db", "/var/lib")
+SYSTEM_FOLDERS = frozenset({"/", "/home", "/Users", "/var", "/private", "/private/var", "/opt",
+                            "/root", "/srv", "/tmp", "/private/tmp", "/mnt", "/media", "/Volumes",
+                            "/Applications", "/snap"})
+# The only disk types a search crosses onto (fail closed: anything else, or a disk whose type
+# can't be told, is left out and counted). No network, FUSE, overlay, squashfs, tmpfs or
+# removable-media (FAT, exFAT, NTFS) disks.
+LOCAL_FS = frozenset({"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "apfs", "hfs"})
+# Containers' and snaps' own trees, whatever disk they are on: a search doesn't go into them
+# (unless it starts inside one).
+CONTAINER_TREES = ("/var/lib/docker", "/var/lib/containers", "/var/snap", "/snap")
 _COPYING = threading.Lock()  # one copy at a time, so two can't both pass the free-space check
 CHUNK = 64 * 1024
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -609,7 +634,8 @@ class FileArea:
             dfd = self._folder_fd(self.inside(""))
             try:
                 st = os.fstat(dfd)
-                return self._info_of("", "", "dir", st, None, dfd, None)
+                return self._info_of("", "", "dir", st, None, dfd, None,
+                                     fd_path(dfd) or self.root)
             finally:
                 os.close(dfd)
         sfd, name, lst = self._source(rel, "read this")
@@ -632,11 +658,11 @@ class FileArea:
             elif stat.S_ISREG(lst.st_mode):
                 kind = "file"
             return self._info_of(name, self.rel(where), kind, st, link_inside, sfd,
-                                 name if kind == "dir" else None)
+                                 name if kind == "dir" else None, where)
         finally:
             os.close(sfd)
 
-    def _info_of(self, name, path, kind, st, link_inside, dfd, count_name):
+    def _info_of(self, name, path, kind, st, link_inside, dfd, count_name, real):
         hide = kind == "link" and link_inside is None  # not even the length of the target
         out = {"name": name, "path": path, "type": kind,
                "size": st.st_size if kind != "dir" and not hide else 0,
@@ -645,7 +671,9 @@ class FileArea:
                "created": getattr(st, "st_birthtime", None),
                "mode": stat.filemode(st.st_mode)[1:], "mode_octal": "%04o" % stat.S_IMODE(
                    st.st_mode), "owner": _owner(st.st_uid), "group": _group(st.st_gid),
-               "link_inside": link_inside}
+               "link_inside": link_inside, "system": False}
+        # A system file (is_system_path, or on /proc or /sys): the web app asks before changing it.
+        out["system"] = is_system_path(real) or _fs_type(st.st_dev) in PSEUDO_FS
         if kind == "dir":
             deadline = time.monotonic() + COUNT_SECONDS
             if count_name is None:  # the top folder: count what dfd itself holds
@@ -654,6 +682,190 @@ class FileArea:
                 items, size, partial = _tree_count(dfd, count_name, deadline)
             out.update(items=items, size=size, partial=partial)
         return out
+
+    # ---- search
+
+    def search(self, rel, q, content, cancel=None):
+        """Entries below the folder rel whose name matches q (case-insensitive; * and ? are
+        wildcards, otherwise any part of the name) and, with content, regular text files that
+        hold q. Never follows a link. Crosses onto another disk mounted below only when the mount
+        table lists it with a local type (LOCAL_FS); a device the table doesn't list is part of
+        its parent's disk (a btrfs subvolume, a ZFS snapshot) and is treated as the parent; with
+        no readable mount table nothing is crossed. Never goes into CONTAINER_TREES (unless it
+        starts inside one). What is left out is counted in skipped. Contents are read on the
+        start disk (unless it is /proc or /sys), on disks entered by type, and on unlisted
+        devices whose parent's are read; never elsewhere.
+        Stops at MAX_SEARCH_RESULTS results or after
+        SEARCH_SECONDS, goes at most MAX_SEARCH_DEPTH folders down, reads at most
+        MAX_SEARCH_FOLDER_ENTRIES of one folder, and stops when cancel (an Event) is set."""
+        match = _name_matcher(q)
+        needle = _fold(q) if content else None
+        real = self.inside(rel)
+        dfd = self._folder_fd(real, "search this folder")
+        results = []
+        stop = {"reason": None, "partial": False, "skipped": 0}
+        deadline = time.monotonic() + SEARCH_SECONDS
+        try:
+            folder = os.path.realpath(fd_path(dfd) or real)
+            start_dev = os.fstat(dfd).st_dev
+            table = None  # the mount table, read when the walk first meets another disk
+            # reading a /proc or /sys file can do something: there, names only
+            start_reads = needle is not None and _fs_type(start_dev) not in PSEUDO_FS
+
+            def over():
+                if stop["reason"] is not None:
+                    return True
+                if cancel is not None and cancel.is_set():
+                    stop["reason"] = "cancelled"
+                elif len(results) >= MAX_SEARCH_RESULTS:
+                    stop["reason"] = "limit"
+                elif time.monotonic() > deadline:
+                    stop["reason"] = "time"
+                return stop["reason"] is not None
+
+            def names_in(fd):
+                """The folder's names, sorted; None once the search must stop. Reads at most
+                MAX_SEARCH_FOLDER_ENTRIES, checking the clock as it goes."""
+                names = []
+                try:
+                    with os.scandir(fd) as found:
+                        for entry in found:
+                            names.append(entry.name)
+                            if len(names) % 256 == 0 and over():
+                                return None
+                            if len(names) >= MAX_SEARCH_FOLDER_ENTRIES:
+                                stop["partial"] = True
+                                break
+                except OSError:
+                    return []  # unreadable: skipped
+                names.sort(key=lambda n: (n.lower(), n))
+                return names
+
+            inside = [top for top in CONTAINER_TREES if _under(folder, top)]
+            table_read = False
+
+            def entry_rule(path, dev, here_dev, reads):
+                """None to leave the folder at path out, else whether its contents are read."""
+                nonlocal table, table_read
+                if not inside and any(_under(path, top) for top in CONTAINER_TREES):
+                    return None
+                if dev == here_dev:
+                    return reads
+                if not table_read:
+                    table, table_read = _mount_table(), True
+                if table is None:
+                    return None  # can't tell what it is: never cross
+                if dev not in table:
+                    # Linux lists every mount, so this is a subvolume or snapshot of the
+                    # parent's disk; macOS lists only local disks, so a share or a stick
+                    return reads if _unlisted_is_parent() else None
+                return (needle is not None) if table[dev] in LOCAL_FS else None
+
+            def walk(fd, here, here_dev, depth, reads):
+                names = names_in(fd)
+                if names is None:
+                    return
+                folders = []
+                for name in names:
+                    if over():
+                        return
+                    try:
+                        lst = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    except OSError:
+                        continue
+                    hit, line, snippet = match(name), None, None
+                    if reads and stat.S_ISREG(lst.st_mode) and \
+                            0 < lst.st_size <= MAX_SEARCH_FILE_BYTES:
+                        found = _find_in_file(fd, name, needle)
+                        if found is not None:
+                            hit, (line, snippet) = True, found
+                    if hit:
+                        kind, st = self._kind(here, name, lst)
+                        results.append({"path": self.rel(os.path.join(here, name)), "kind": kind,
+                                        "size": st.st_size if kind == "file" else 0,
+                                        "mtime": st.st_mtime, "line": line,
+                                        "snippet": snippet})
+                    if stat.S_ISDIR(lst.st_mode):
+                        rule = entry_rule(os.path.join(here, name), lst.st_dev, here_dev, reads)
+                        if rule is None:
+                            stop["skipped"] += 1
+                        else:
+                            folders.append((name, lst.st_dev, rule))
+                if depth >= MAX_SEARCH_DEPTH:
+                    return
+                for name, dev, sub_reads in folders:
+                    if over():
+                        return
+                    try:
+                        sub = os.open(name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW |
+                                      os.O_NONBLOCK, dir_fd=fd)
+                    except OSError:
+                        continue
+                    try:
+                        if os.fstat(sub).st_dev == dev:  # still what was checked
+                            walk(sub, os.path.join(here, name), dev, depth + 1, sub_reads)
+                    finally:
+                        os.close(sub)
+
+            walk(dfd, folder, start_dev, 0, start_reads)
+        finally:
+            os.close(dfd)
+        reason = stop["reason"] or ("limit" if stop["partial"] else None)
+        return {"results": results, "truncated": reason is not None, "reason": reason,
+                "skipped": stop["skipped"]}
+
+    # ---- permissions and owner
+
+    def chmod(self, rel, mode, recursive):
+        """Sets the permission bits of the entry rel (and, with recursive, of every file and
+        folder in it). mode is 3-4 octal digits whose special bits (setuid, setgid, sticky)
+        must be the entry's own: they are never changed here. A link is refused at the top and
+        skipped inside, never followed. Running as root, a file with other names (hard links)
+        is refused at the top and skipped inside: it could be a system file linked into a
+        user's folder. -> {changed, skipped, hard_links}"""
+        new = _parse_mode(mode)
+        sfd, name, st = self._source(rel, "change its permissions")
+        try:
+            _changeable(st)
+            if stat.S_IMODE(st.st_mode) & 0o7000 != new & 0o7000:
+                raise FilesError(400, "special_bits", "Setuid, setgid and sticky can't be changed "
+                                                      "here; keep them as they are.")
+            perm = new & 0o777
+
+            def mode_for(cur, top):
+                """The top item and folders get perm exactly; a file inside gets its read and
+                write bits, and its execute bits only if it had any (like chmod's X)."""
+                if top or stat.S_ISDIR(cur) or cur & 0o111:
+                    bits = perm
+                else:
+                    bits = perm & 0o666
+                return (cur & 0o7000) | bits
+            return _change_tree(
+                sfd, name, st, recursive,
+                lambda fd, cur, top: _fd_apply(fd, os.fchmod, os.chmod, mode_for(cur, top)),
+                lambda dfd, n, cur, top: _chmod_entry(dfd, n, mode_for(cur, top)),
+                "change its permissions")
+        finally:
+            os.close(sfd)
+
+    def chown(self, rel, owner, group, recursive):
+        """Gives the entry rel (and, with recursive, everything in it) to owner and/or group
+        (names, or numbers; "" keeps it). Root only. Links and hard links as chmod.
+        -> {changed, skipped, hard_links}"""
+        if os.geteuid() != 0:
+            raise FilesError(403, "not_elevated", CHOWN_NOT_ELEVATED_TEXT)
+        uid, gid = owner_ids(owner, group)
+        sfd, name, st = self._source(rel, "change its owner")
+        try:
+            _changeable(st)
+            return _change_tree(
+                sfd, name, st, recursive,
+                lambda fd, cur, top: _fd_apply(fd, os.fchown, os.chown, uid, gid),
+                lambda dfd, n, cur, top: os.chown(n, uid, gid, dir_fd=dfd,
+                                                  follow_symlinks=False),
+                "change its owner")
+        finally:
+            os.close(sfd)
 
     # ---- text (the editor)
 
@@ -714,6 +926,395 @@ class FileArea:
             os.close(dfd)
         return {"mtime_ns": str(after.st_mtime_ns), "size": after.st_size}
 
+
+class SearchSlots:
+    """At most one running search per session (a new one tells the old one to stop) and at
+    most limit sessions searching at once. A page that stops waiting cancels its search by the
+    id it gave it, so a late cancel never stops a newer search."""
+
+    def __init__(self, limit=None):
+        self.limit = MAX_SEARCHES if limit is None else limit
+        self._lock = threading.Lock()
+        self._running = {}  # session -> (Event, id) of its current search
+
+    def start(self, session, search_id=""):
+        """The new search's cancel Event, or None when too many sessions are searching."""
+        with self._lock:
+            old = self._running.get(session)
+            if old is None and len(self._running) >= self.limit:
+                return None
+            if old is not None:
+                old[0].set()
+            event = threading.Event()
+            self._running[session] = (event, search_id)
+            return event
+
+    def cancel(self, session, search_id):
+        with self._lock:
+            now = self._running.get(session)
+            if now is not None and now[1] == search_id:
+                now[0].set()
+
+    def done(self, session, event):
+        with self._lock:
+            now = self._running.get(session)
+            if now is not None and now[0] is event:
+                del self._running[session]
+
+
+def _under(path, top):
+    return path == top or path.startswith(top.rstrip("/") + "/")
+
+
+def _unlisted_is_parent():
+    """Whether a device missing from the mount table is part of its parent's disk: on Linux,
+    where every mount is listed; never on macOS, where only local disks are."""
+    return sys.platform.startswith("linux")
+
+
+def _mount_table():
+    """{st_dev: filesystem type} of the mounted disks: /proc/self/mountinfo on Linux (it has
+    the device numbers), mount(8) on macOS, where only mount points of a type in LOCAL_FS are
+    stat'ed to learn their device (a stat on a dead network or autofs mount can hang). None
+    when the table can't be read; then no other disk is entered."""
+    out = {}
+    if sys.platform.startswith("linux"):
+        try:
+            with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    head, _, tail = line.partition(" - ")
+                    fields = head.split()
+                    if len(fields) > 4 and tail.split() and ":" in fields[2]:
+                        major, minor = fields[2].split(":", 1)
+                        out[os.makedev(int(major), int(minor))] = tail.split()[0]
+        except (OSError, ValueError):
+            return None
+        return out or None  # readable but nothing in it: as unreadable, nothing is crossed
+    try:
+        import subprocess
+        done = subprocess.run(["/sbin/mount"], capture_output=True, text=True, timeout=5,
+                              check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    listing = done.stdout or ""
+    if done.returncode != 0 or not listing.strip():
+        return None  # an empty table would make every disk look unmounted
+    for line in listing.splitlines():
+        # "/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled)"
+        head, sep, rest = line.rpartition(" (")
+        where = head.partition(" on ")[2]
+        kind = rest.split(",")[0].strip(" )")
+        if not sep or not where or kind not in LOCAL_FS:
+            continue
+        try:
+            out[os.stat(where).st_dev] = kind
+        except OSError:
+            continue
+    return out
+
+CHOWN_NOT_ELEVATED_TEXT = ("Changing the owner needs administrator rights. Start SimpleAdmin with "
+                           "sudo.")
+
+
+def _fold(text):
+    return unicodedata.normalize("NFC", text).casefold()
+
+
+def _name_matcher(q):
+    """match(name) for a search: case-insensitive, * and ? wildcards over the whole name,
+    otherwise any part of it."""
+    if not isinstance(q, str) or not q.strip() or len(q) > MAX_SEARCH_QUERY or \
+            any(ord(ch) < 32 or ord(ch) == 127 for ch in q):
+        raise FilesError(400, "bad_request", "Type what to look for: up to %d characters on one "
+                                             "line." % MAX_SEARCH_QUERY)
+    want = _fold(q)
+    if "*" in want or "?" in want:
+        while "**" in want:
+            want = want.replace("**", "*")
+        return lambda name: glob_match(want, _fold(name))
+    return lambda name: want in _fold(name)
+
+
+def glob_match(pattern, name):
+    """True when name matches pattern as a whole, with * (any run) and ? (any one character)
+    and nothing else special. Two pointers, going back only to the last *: at most
+    len(pattern) * len(name) steps, never the exponential backtracking of a regex."""
+    p = n = 0
+    star, mark = -1, 0
+    while n < len(name):
+        if p < len(pattern) and pattern[p] == "*":
+            star, mark = p, n
+            p += 1
+        elif p < len(pattern) and (pattern[p] == "?" or pattern[p] == name[n]):
+            p += 1
+            n += 1
+        elif star >= 0:
+            p, mark = star + 1, mark + 1
+            n = mark
+        else:
+            return False
+    while p < len(pattern) and pattern[p] == "*":
+        p += 1
+    return p == len(pattern)
+
+
+def _find_in_file(dfd, name, needle):
+    """(line number, snippet) of the first line of the regular file name (in dfd) that holds
+    needle (folded), or None: also for a file that isn't text (a NUL in its first 8 KiB) or
+    can't be read. Never through a link, never anything but a regular file."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | _O_NOFOLLOW, dir_fd=dfd)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_SEARCH_FILE_BYTES:
+            return None
+        chunks, total = [], 0
+        while total <= MAX_SEARCH_FILE_BYTES:
+            chunk = os.read(fd, CHUNK)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    if total > MAX_SEARCH_FILE_BYTES or b"\x00" in data[:8192]:
+        return None
+    for number, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
+        line = line.strip()
+        folded = _fold(line)
+        at = folded.find(needle)
+        if at < 0:
+            continue
+        if len(line) <= SNIPPET_CHARS:
+            return number, line
+        if len(folded) != len(line):  # folding changed the length (ß -> ss): the place is near
+            at = at * len(line) // max(len(folded), 1)
+        start = max(0, min(at - SNIPPET_CHARS // 3, len(line) - SNIPPET_CHARS))
+        return number, line[start:start + SNIPPET_CHARS]
+    return None
+
+
+def is_system_path(real):
+    """True for a real path whose permissions or owner matter to the system as a whole: in
+    SYSTEM_TREES, or one of SYSTEM_FOLDERS itself. The web app asks before changing one."""
+    real = real.rstrip("/") or "/"
+    return real in SYSTEM_FOLDERS or any(real == top or real.startswith(top + "/")
+                                         for top in SYSTEM_TREES)
+
+
+def _parse_mode(mode):
+    if not isinstance(mode, str) or not re.fullmatch(r"[0-7]{3,4}", mode):
+        raise FilesError(400, "bad_mode", "Give the permissions as 3 or 4 octal digits, such as "
+                                          "0644.")
+    return int(mode, 8)
+
+
+def owner_ids(owner, group):
+    """(uid, gid) for chown from user and group names (or numbers); "" keeps that one (-1)."""
+    for value in (owner, group):
+        if not isinstance(value, str) or len(value) > 256 or \
+                any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise FilesError(400, "bad_request", "Send owner and group as names.")
+    if not owner and not group:
+        raise FilesError(400, "bad_request", "Give an owner, a group or both.")
+    return (_id_of(owner, pwd.getpwnam, "pw_uid", "unknown_user", "user"),
+            _id_of(group, grp.getgrnam, "gr_gid", "unknown_group", "group"))
+
+
+def _id_of(name, lookup, field, code, word):
+    if not name:
+        return -1
+    try:
+        return getattr(lookup(name), field)
+    except KeyError:
+        if name.isdigit() and name.isascii() and int(name) < 2 ** 32 - 1:
+            return int(name)  # a number with no name, as chown takes it
+        raise FilesError(400, code, "There's no %s with that name on this computer." % word) \
+            from None
+
+
+def _changeable(st):
+    if stat.S_ISLNK(st.st_mode):
+        raise FilesError(400, "is_link", "A link's own permissions and owner aren't changed "
+                                         "here. Change what it points to instead.")
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+        raise FilesError(400, "not_a_file", "Only files and folders can be changed here.")
+
+
+def _chmod_entry(dfd, name, mode):
+    """chmod of the entry name in dfd itself, never through a link: fchmodat without following
+    (macOS), or on Linux, which has no such call, through an O_PATH descriptor of it."""
+    if os.chmod in os.supports_follow_symlinks:
+        os.chmod(name, mode, dir_fd=dfd, follow_symlinks=False)
+        return
+    o_path = getattr(os, "O_PATH", None)
+    if o_path is None:
+        raise FilesError(500, "not_supported", "This system can't change permissions safely.")
+    fd = os.open(name, o_path | _O_NOFOLLOW, dir_fd=dfd)
+    try:
+        if stat.S_ISLNK(os.fstat(fd).st_mode):
+            raise FilesError(409, "changed", "It changed while this was being done.")
+        os.chmod("/proc/self/fd/%d" % fd, mode)  # the open object, not a name that could change
+    finally:
+        os.close(fd)
+
+
+class _HardLink(Exception):
+    """A regular file with other names, met while running as root."""
+
+
+def _hard_link_refused():
+    return FilesError(409, "hard_link", "This file has other names (hard links), so it may be "
+                                        "a file elsewhere on the system. Running as root, "
+                                        "SimpleAdmin doesn't change it; use the terminal if you "
+                                        "are sure.")
+
+
+def _fd_apply(fd, by_fd, by_path, *args):
+    """fchmod/fchown on fd, or, for a Linux O_PATH descriptor (which those refuse), the same
+    through /proc/self/fd: still the open object, never a name that could have changed."""
+    try:
+        by_fd(fd, *args)
+    except OSError as exc:
+        if exc.errno != errno.EBADF or not getattr(os, "O_PATH", 0):
+            raise
+        by_path("/proc/self/fd/%d" % fd, *args)
+
+
+def _change_entry(dfd, name, mode, on_fd, on_entry, top):
+    """Changes the file or folder name in dfd through a descriptor of it (Linux O_PATH, which
+    needs no read permission, else a plain open without following links), so what is checked is
+    what is changed. As root a regular file with st_nlink > 1 raises _HardLink. Where it can't
+    be opened (macOS, a file its owner can't read) on_entry changes it by name, never through a
+    link: only for someone not root, whom the kernel lets change only their own files."""
+    o_path = getattr(os, "O_PATH", 0)
+    flags = (o_path | _O_NOFOLLOW) if o_path else (os.O_RDONLY | os.O_NONBLOCK | _O_NOFOLLOW)
+    root = os.geteuid() == 0
+    try:
+        fd = os.open(name, flags, dir_fd=dfd)
+    except PermissionError:
+        if root:
+            raise
+        on_entry(dfd, name, mode, top)
+        return
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:  # a link swapped in
+            raise FilesError(409, "changed", "It changed while this was being done.") from None
+        raise
+    try:
+        st = os.fstat(fd)
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise FilesError(409, "changed", "It changed while this was being done.")
+        if root and stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+            raise _HardLink()
+        on_fd(fd, st.st_mode, top)
+    finally:
+        os.close(fd)
+
+
+def _change_tree(dfd, name, st, recursive, on_fd, on_entry, doing):
+    """Runs a permission or owner change on name in dfd (lstat st) and, with recursive, first on
+    everything in it: on_fd(fd, mode, top) through a descriptor, on_entry(dfd, name, mode, top)
+    by name where it can't be opened (never as root). A bigger tree than copy takes is refused
+    before anything changes. Inside, links, special files, other disks, hard-linked files (as
+    root) and anything that fails are skipped and counted; the walk goes on.
+    -> {changed, skipped, hard_links}"""
+    counts = {"changed": 0, "skipped": 0, "hard_links": 0}
+    if recursive and stat.S_ISDIR(st.st_mode):
+        deadline = time.monotonic() + COPY_COUNT_SECONDS
+        seen, _, partial = _tree_count(dfd, name, deadline, MAX_COPY_ENTRIES)
+        if partial and (seen >= MAX_COPY_ENTRIES or time.monotonic() > deadline):
+            raise FilesError(400, "too_many", "This folder holds too much to change here (over "
+                             "%d items). Change it in parts, or use the terminal."
+                             % MAX_COPY_ENTRIES)
+    try:
+        if not (recursive and stat.S_ISDIR(st.st_mode)):
+            _change_entry(dfd, name, st.st_mode, on_fd, on_entry, True)
+            counts["changed"] += 1
+        else:
+            _change_folder(dfd, name, st, on_fd, on_entry, 0, counts, st.st_dev, True)
+    except _HardLink:
+        raise _hard_link_refused() from None
+    except FileNotFoundError:
+        raise _not_found() from None
+    except PermissionError:
+        raise _denied(doing) from None
+    return counts
+
+
+def _change_folder(dfd, name, st, on_fd, on_entry, depth, counts, dev, top=False):
+    """A folder: its contents first, then itself through its open descriptor, so a mode that
+    takes away the way in still reaches everything. One that can't be opened is changed by name
+    first, which may open it (not as root: then nothing is changed by name, it is skipped)."""
+    flags = os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        cfd = os.open(name, flags, dir_fd=dfd)
+    except PermissionError:
+        if os.geteuid() == 0:
+            if top:
+                raise
+            counts["skipped"] += 1
+            return
+        on_entry(dfd, name, st.st_mode, top)
+        try:
+            cfd = os.open(name, flags, dir_fd=dfd)
+        except PermissionError:
+            counts["changed"] += 1
+            counts["skipped"] += 1  # what it holds
+            return
+    try:
+        here = os.fstat(cfd)
+        if here.st_dev != dev or not stat.S_ISDIR(here.st_mode):
+            if top:
+                raise FilesError(409, "changed", "It changed while this was being done.")
+            counts["skipped"] += 1  # another disk mounted here meanwhile
+            return
+        if depth >= MAX_DELETE_DEPTH:
+            counts["skipped"] += 1  # what it holds, too deep to reach
+        else:
+            try:
+                children = os.listdir(cfd)
+            except OSError:
+                children = None
+                counts["skipped"] += 1  # what it holds
+            for child in children or ():
+                _change_child(cfd, child, on_fd, on_entry, depth + 1, counts, dev)
+        on_fd(cfd, here.st_mode, top)
+    finally:
+        os.close(cfd)
+    counts["changed"] += 1
+
+
+def _change_child(dfd, name, on_fd, on_entry, depth, counts, dev):
+    """One entry inside a recursive change; whatever goes wrong is counted as skipped."""
+    try:
+        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    except OSError:
+        counts["skipped"] += 1
+        return
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)) or st.st_dev != dev:
+        counts["skipped"] += 1  # a link (never followed), a device, a FIFO, another disk
+        return
+    try:
+        if stat.S_ISDIR(st.st_mode):
+            _change_folder(dfd, name, st, on_fd, on_entry, depth, counts, dev)
+        else:
+            _change_entry(dfd, name, st.st_mode, on_fd, on_entry, False)
+            counts["changed"] += 1
+    except _HardLink:
+        counts["skipped"] += 1
+        counts["hard_links"] += 1
+    except FileNotFoundError:
+        return
+    except (OSError, FilesError):
+        counts["skipped"] += 1
 
 def _same_entry(dfd, a, b):
     sa_, sb = (os.stat(n, dir_fd=dfd, follow_symlinks=False) for n in (a, b))

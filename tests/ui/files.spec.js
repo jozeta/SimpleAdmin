@@ -639,7 +639,7 @@ test.describe("the file manager", () => {
     await pick(page, "photo.bin", "Properties");
     const dialog = page.getByRole("dialog", { name: "photo.bin" });
     await expect(dialog.getByText("4 B")).toBeVisible();
-    await expect(dialog.getByText("rw-r----- (0640)")).toBeVisible();
+    await expect(dialog.locator(".sa-perm-value")).toHaveText("0640 · rw-r-----");
     await expect(dialog.getByText(/\b\d{2}:\d{2}\b/).first()).toBeVisible();
     await dialog.getByRole("button", { name: "Close" }).click();
     await pick(page, "docs", "Properties");

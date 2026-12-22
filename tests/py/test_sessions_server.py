@@ -87,7 +87,7 @@ class ReadOnlyTests(ServerCase):
         self.assertLessEqual(set(sa.READ_ONLY_POSTS), posts)
         self.assertEqual(set(sa.READ_ONLY_POSTS), {
             "/api/login", "/api/logout", "/api/keepalive", "/api/stop", "/api/sessions/end",
-            "/api/updates/check"})
+            "/api/updates/check", "/api/files/search/cancel"})
 
     def test_every_other_post_route_is_refused(self):
         self.start(READ_ONLY=True)

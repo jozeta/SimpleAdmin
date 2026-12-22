@@ -188,6 +188,48 @@ F. Scheduled tasks, read-only (10).
   "Search contents too" checkbox; Escape or clearing returns to the folder. Loading state with a
   Cancel (aborts the fetch).
 
+- Built (my calls): `q` is 1–200 characters on one line; names are compared NFC and case-folded;
+  the content search treats `*` and `?` as plain text; results come folder by folder (a folder's
+  entries before its subfolders) so nearer items come first; hidden entries are returned and the
+  page leaves them out unless **Show hidden files** is ticked, saying how many; folders that can't
+  be read are skipped silently; contents are never read when the search starts on a pseudo
+  filesystem. A result opens like a row (folder, editor) and anything else is shown in its folder;
+  right-click on a result offers **Show in folder** and **Back to the folder**. A quiet refresh
+  (an upload finishing) keeps the results on screen.
+
+- After review (my calls): the search goes onto other local disks (btrfs subvolumes, ZFS
+  datasets, USB disks) and skips only system and network filesystems by type (mount table),
+  answering `skipped` with how many folders were left out; it reads at most 100 000 entries of one
+  folder, checking the clock as it reads; one search per session (a new one stops the last,
+  `reason: "cancelled"`) and at most 4 sessions searching at once (`429 busy`).
+
+- After the second review (my calls, replacing the "skip only system and network disks" rule):
+  the search fails closed. It crosses onto another device only when the mount table gives it a
+  type in LOCAL_FS (`ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `zfs`, `f2fs`, `apfs`, `hfs`) and its
+  mount point is outside `/var/lib/docker`, `/var/lib/containers`, `/var/snap` and `/snap`;
+  everything else, removable media on FAT/exFAT/NTFS and any disk of unknown type (a btrfs
+  subvolume that isn't mounted, an unreadable mount table) included, is left out and counted in
+  `skipped`. Contents are read only on the start disk (unless pseudo) and on disks entered that
+  way. On macOS only local-type mount points are stat'ed (a stat on a dead network or autofs
+  mount hangs). The page cancels its search on the server when it stops waiting:
+  `POST /api/files/search/cancel {id}`, allowed in read-only mode, matched by the id the page
+  gave the search so a late cancel never stops a newer one.
+
+- After the third review (my calls, refining the rule above): a device the mount table doesn't
+  list (while the table was read) isn't a mount but a subvolume or snapshot of the parent's disk
+  (btrfs, ZFS `.zfs/snapshot`), so it inherits the parent's status, contents included; an
+  unreadable table (or, on macOS, a failing or empty `mount`) still means never crossing. Listed
+  devices follow LOCAL_FS. The container/snap rule checks the real path being entered (any disk),
+  not a mount point, so a local disk with a bind mount under `/var/lib/docker` is still entered
+  where it really is; a search that starts inside one of those trees may walk it (otherwise
+  searching `/var/lib/docker` itself would find nothing below its top).
+
+- After the fourth review (my calls): the unlisted-device rule holds only on Linux, where
+  mountinfo lists every mount. On macOS the table holds only local mounts (non-local ones are
+  never stat'ed), so an unlisted device is an SMB share, autofs or a FAT/exFAT stick: it is left
+  out and counted in `skipped`. A readable mountinfo that parses to no entries counts as
+  unreadable (None), so nothing is crossed.
+
 ## C2. Multi-select (item 18)
 
 - Each row gets a checkbox (44 px hit area; always visible on touch, on hover/focus or once
@@ -198,6 +240,12 @@ F. Scheduled tasks, read-only (10).
   item gets the same checks, and a partial failure is reported per item), with progress
   ("Deleting 3 of 12…") and a summary listing failures with their messages.
 - Delete confirmation names the count and the first five names.
+- Built (my calls): the bar takes the place of New file/New folder/Upload in the page header; an
+  item whose name is taken at the destination fails with the server's `exists` message (no
+  per-item "Keep both" question), copies into their own folder get "… copy" names; items that
+  failed stay selected for another try; the selection is forgotten when another folder opens;
+  Delete (or ⌘⌫) on the keyboard with items selected deletes the selection; checkboxes stay
+  usable in read-only mode (the actions are locked).
 
 ## C3. Permissions editor (item 21)
 
@@ -211,8 +259,34 @@ F. Scheduled tasks, read-only (10).
 - Both through folder descriptors; symlinks are never changed or followed (skipped in recursion
   and refused at the top). Recursive walks reuse the depth and count limits of copy and report
   how many items changed and how many were skipped.
-- Recursive is behind a confirmation ("Change 1,204 items inside …?"). Changing a path SimpleAdmin
+- Hard links (my call, after review): running as root, a regular file with `st_nlink > 1` is
+  refused at the top (`409 hard_link`) and skipped inside a recursive change (counted in
+  `skipped` and in `hard_links`, so the page can say how many were left as they were): it may be
+  a system file a user linked into their folder. Checked on the descriptor that is changed
+  (Linux `O_PATH`, else an open without following links). Without root, no such rule.
+- Wildcards are matched by a linear two-pointer matcher (repeated `*` collapsed), never a regular
+  expression, so one name check can't outlast the 20 s limit. (my call, after review)
+- Recursive is behind a confirmation ("Change 1,204 items inside …?").
+- Built (my calls): the confirmation is shown inside the Properties dialog, not a second dialog;
+  the item count comes from Properties' own count (with "at least" when partial). "System file"
+  is defined here, since editing has no such check: a path in `/bin`, `/sbin`, `/usr`, `/lib*`,
+  `/boot`, `/etc`, `/dev`, `/proc`, `/sys`, `/run`, `/System`, `/Library`, `/private/etc`,
+  `/var/db`, `/private/var/db`, `/var/lib`, a top folder such as `/`, `/home`, `/Users`, `/var`,
+  `/opt` itself, or anything on a pseudo filesystem (`/api/files/info` `system`). `chown` takes
+  numbers too, `""` keeps the owner or group, and it doesn't restore setuid/setgid the system
+  clears (as `chown` doesn't). Devices, FIFOs and sockets are refused at the top and skipped
+  inside; the top folder (`FILE_ROOT`) can't be changed; a folder that can't be opened even after
+  its own change counts as one skipped; recursive changes go contents-first so a mode that takes
+  away the way in still reaches everything, and each item keeps its own special bits. Changing a path SimpleAdmin
   flags as a system file asks for confirmation as editing does.
+
+- After review (my calls): a recursive `chmod` gives the top item and folders inside the mode
+  exactly, files inside its read/write bits and its execute bits only where they had one (like
+  `chmod`'s `X`); `chown` from the page sends only the field that was changed (`""` keeps the
+  other), both when nothing changed but everything inside is included; any error on an item
+  inside is counted as skipped and the walk goes on; other disks mounted inside are skipped; as
+  root nothing is ever changed by name (a folder that won't open is skipped); the confirmation
+  takes every value when it is asked and is withdrawn as soon as a box or field changes.
 
 ## D. Terminal preferences and saved commands (item 11)
 

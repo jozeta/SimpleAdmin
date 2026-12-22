@@ -77,6 +77,16 @@ The design limits who can reach the login, protects the session, and keeps each 
    with the page. At most 8 are open at once. Output reaches the page only through xterm.js,
    which draws text, never markup; a link in it opens only after a confirmation that shows where
    it really goes.
+   Files search walks below one folder through descriptors, never through a link or onto another
+   disk, reads only regular text files up to 2 MiB for a content search, and stops at 500 results
+   or 20 s; `*` and `?` are matched by a linear two-pointer matcher, never a regular expression,
+   so a pattern can't make one name check run for ever.
+   Permissions and owner (chmod, chown): changed through a descriptor of the entry, never through
+   a link (refused at the top, skipped inside). Owner changes are root only. Running as root, a
+   regular file with other names (hard links, `st_nlink > 1`, checked on the descriptor that is
+   changed) is refused (`409 hard_link`) or, inside a folder, skipped and counted: a user could
+   have linked a system file such as `/etc/shadow` into their own folder. Without root there is no
+   such rule, since the kernel only lets an account change its own files.
    Services: start, stop and restart take a unit or job id that must be in the current listing
    before any tool runs.
    Logs: searches are read-only; a regular expression that could run for ever (a repeat inside a
