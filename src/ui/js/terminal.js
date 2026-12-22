@@ -133,11 +133,15 @@ export function createTerminal() {
   // open one. The terminal's own answers to queries are told by origin: a parser handler for each
   // query xterm answers sets answering, xterm's own handler then answers in the same parse step
   // (synchronously, through onData), and a microtask clears it; an answer passes as it is.
+  // A key (Esc, Ctrl+C, even pressed mid-composition) is told the same way: xterm fires onKey just
+  // before it sends the key, which sets fromKey until a microtask. committedText only ever sees
+  // text from the text area.
   // This relies on screenReaderMode: without it xterm sends text from an input event at once,
   // outside any commit window (a test fails if it is turned off).
   let composing = false;
   let commitWindow = 0;
   let answering = false;
+  let fromKey = false;
   let pasting = false;
   let state = "connecting";   // connecting | open | ended | lost | failed
   let resizeObserver = null;
@@ -350,8 +354,14 @@ export function createTerminal() {
     for (const id of ANSWERED_CSI) term.parser.registerCsiHandler(id, answers);
     term.parser.registerDcsHandler({ intermediates: "$", final: "q" }, answers);
     for (const id of ANSWERED_OSC) term.parser.registerOscHandler(id, answers);
+    term.onKey(() => {
+      if (!fromKey) {
+        fromKey = true;
+        Promise.resolve().then(() => { fromKey = false; });
+      }
+    });
     term.onData((data) => {
-      if (pasting || answering || !(composing || commitWindow > 0)) return void send(data);
+      if (pasting || answering || fromKey || !(composing || commitWindow > 0)) return void send(data);
       const { text, paste } = committedText(data);
       if (paste) pasteClean(data);
       else if (text) send(text);

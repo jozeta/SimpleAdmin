@@ -590,3 +590,19 @@ test("desktop keys: a letter, then Escape and Ctrl+C all arrive", async ({ page,
   await page.keyboard.press("Control+C");
   await expect.poll(() => shell.typed()).toBe("x\x1b\x03");
 });
+
+test("keys pressed while a composition is open still reach the shell", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  const area = page.locator(".xterm-helper-textarea");
+  await area.focus();
+  await area.evaluate((el) => {
+    el.value = "";
+    el.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+  });
+  shell.sent.length = 0;
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+C");
+  await page.keyboard.press("Control+D");
+  await expect.poll(() => shell.typed()).toBe("\x1b\x03\x04");
+});
