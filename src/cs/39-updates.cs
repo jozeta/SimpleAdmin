@@ -157,7 +157,8 @@ namespace SimpleAdmin
                 {
                     IDictionary<string, object> u = item as IDictionary<string, object>;
                     Guid id;
-                    if (u != null && Guid.TryParseExact(Text(u, "id"), "D", out id)) listing.Updates.Add(UpdateListing.Item(Text(u, "id"), Text(u, "name"), null, null, On(u, "restart"), On(u, "security")));
+                    if (u != null && Guid.TryParseExact(Text(u, "id"), "D", out id))
+                        listing.Updates.Add(UpdateListing.Item(Text(u, "id"), Text(u, "name"), null, null, On(u, "restart"), On(u, "security")));
                 }
             return listing;
         }
