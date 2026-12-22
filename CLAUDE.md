@@ -22,7 +22,7 @@ and Security ahead of schedule (0.7), and Logs steps 2 (overview, ready-made sea
 `docs/superpowers/specs/2026-12-21-logs-design.md`, and 0.6 (Power, and Updates: listing and
 installing, per `docs/superpowers/specs/2026-12-21-updates-and-power-design.md`). 1.0 polish (steady tests, threat model, screenshots of every section, a responsive and an
 accessibility review) is done on the Python server; tagging 1.0 waits for the Windows server. The Windows server (C# core in `src/cs`, PowerShell host in `src/ps`) is on this
-branch, unmerged: it runs sign-in, the dashboard, Files with the editor, Processes, the Terminal, Services and Power, and gets each section's Windows backend in turn. Milestones: 0.2 foundation and
+branch, unmerged: it runs sign-in, the dashboard, Files with the editor, Processes, the Terminal, Services, Logs and Power, and gets each section's Windows backend in turn. Milestones: 0.2 foundation and
 dashboard → 0.3 files and processes → 0.4 terminal → 0.5 services and logs → 0.6 updates and power →
 1.0 polish.
 

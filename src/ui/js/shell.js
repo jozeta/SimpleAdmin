@@ -435,7 +435,7 @@ export async function startShell(root, { onLoggedOut, onStopped }) {
     } else if (sec.id === "power") {
       view = mountPower(page, { system });
     } else if (sec.id === "logs") {
-      view = mountLogs(page, { params: new URLSearchParams(location.hash.split("?").slice(1).join("?")) });
+      view = mountLogs(page, { os: system && system.os, params: new URLSearchParams(location.hash.split("?").slice(1).join("?")) });
     } else if (sec.id === "processes") {
       view = mountProcesses(page, {
         // Starting a command is as strong as the terminal: off with it, and in read-only mode.

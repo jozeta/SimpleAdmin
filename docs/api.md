@@ -784,8 +784,7 @@ Implemented by both servers. Read-only: nothing here starts, changes or removes 
 
 ## Logs
 
-Implemented by the Python server (macOS and Linux); the Windows server gets the same route with the
-Event Log (contract tests skip for `ps` until then). Read-only.
+Read-only. On Windows the log is the Event Log: see "On Windows" at the end.
 
 `GET /api/logs?source=&last=&since=&until=&levels=&q=&mode=&case=&exclude=&unit=&pid=&user=&limit=&skip=&before=`
 → `{source, kind, since, until, reached, entries:[{id, time, level, source, pid, user, uid, unit, message,
@@ -930,6 +929,25 @@ errors as `/api/logs`.
   Logging out closes it with 1008 within about a second (a few with a regular expression,
   which may take up to 2 s on a batch); stopping the
   server with 1001. The page's messages are ignored (Pause is the page's). It isn't activity.
+
+**On Windows** the same routes read the Event Log (`kind: "eventlog"`):
+
+- `source=system` is the System, Application, Setup and Security logs together, sorted by time.
+  Security (sign-ins, among others) can only be read as administrator; without, a note says so.
+- `source=file&file=<name>` is one log, by the name `GET /api/logs/files` gives it (404 for a name
+  that isn't there, 403 `forbidden` for one that needs an administrator). The list has the logs
+  with something in them that can be read, `root: "Event Log"`, `gz` false, and leaves out
+  developers' traces (`/Analytic`, `/Debug`). Every entry has a time, so `before` isn't used and
+  `untimed` is 0.
+- An entry's `source` is the program that wrote it, `unit` the log it is in, `uid` the account's
+  SID as text, and `user` its name (`COMPUTER\name`; the filter also takes the name alone, or the
+  SID, in any case). `message` starts with the event's number (`7036: ...`), so `^7036: ` finds it
+  in any language; the text itself is in Windows' language. `fields` has `EventID`, `Record`,
+  `Log`, `Computer` and the event's own data.
+- Levels are the event's own; one without a level is `info`, except a failed audit (a failed
+  sign-in, say), which is `warning`.
+- A regular expression is .NET's, looks at the first 4096 characters, and may take 1 s an entry.
+- Following gets each event as Windows writes it.
 
 ## Power
 

@@ -1,7 +1,7 @@
 // Browser tests for the Logs section. /api/logs is faked with page.route, except where a test
 // reads SimpleAdmin's real record.
 import fs from "node:fs";
-import { test, expect, login } from "./fixtures.js";
+import { test, expect, login, fetchReal } from "./fixtures.js";
 
 const T0 = Date.UTC(2026, 11, 21, 9, 30, 15) / 1000;
 const e = (over) => ({ id: `id-${Math.random()}`, time: T0, level: "error", source: "sshd", pid: 812, user: "root", unit: "ssh.service", message: "", fields: {}, ...over });
@@ -529,6 +529,23 @@ test.describe("files in /var/log", () => {
     await page.getByLabel("Source", { exact: true }).selectOption("file");
     await page.getByRole("button", { name: "Search", exact: true }).click();
     await expect(page.getByText("Choose a file in /var/log.")).toBeVisible();
+  });
+
+  test("on Windows it is a log of the Event Log, with surrounding entries", async ({ page, server }) => {
+    const calls = await fake(page, (params) => answer({ kind: "eventlog", source: params.source || "system", entries: [e({ id: "e:Setup:4", unit: "Setup", source: "Servicing", user: "PC\\alex", message: "4: done" })] }));
+    await page.route("**/api/system", async (route) => {
+      const res = await fetchReal(route);
+      await route.fulfill({ response: res, json: { ...(await res.json()), os: "Windows" } });
+    });
+    await page.route("**/api/logs/files", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ root: "Event Log", files: [{ path: "Setup", size: 1052672, mtime: T0, gz: false }] }) }));
+    await openLogs(page, server);
+    await page.getByLabel("Source", { exact: true }).selectOption({ label: "One log of the Event Log…" });
+    await page.getByLabel("Log", { exact: true }).selectOption("Setup");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await rows(page).first().getByRole("button").first().click();
+    await page.locator("dialog.sa-log-details").getByRole("button", { name: "Show surrounding entries" }).click();
+    await expect(page.getByText(/Every entry from 2 minutes before/)).toBeVisible();
+    await expect.poll(() => calls.filter((c) => c.source === "file" && c.file === "Setup").length).toBeGreaterThanOrEqual(3);
   });
 
   test("no files to read", async ({ page, server }) => {

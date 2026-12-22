@@ -2,7 +2,8 @@
 // SimpleAdmin's own record, newest first, with levels, a time range and more filters; matches and
 // up to five highlight terms are marked; a row opens every field with Copy, Filter to this source
 // and Show surrounding entries; the loaded rows export as CSV or JSON.
-//   mountLogs(page, {params}) -> {destroy()}   params: the search in the page address
+//   mountLogs(page, {params, os}) -> {destroy()}   os: from /api/system (on Windows the "files" are
+//   the other logs of the Event Log); params: the search in the page address
 //   (#/logs?q=…&levels=…&last=…), applied before the first search; each new search writes it.
 // Log text comes from the computer: it is only ever set as text, and marks are built from text
 // nodes and <mark> elements.
@@ -39,6 +40,17 @@ const FOLLOW_KEEP = 2000;  // entries kept on the page while following
 const AROUND_S = 120;
 const AROUND_LIMIT = 1000;  // per side
 const REGEX_SCAN = 4096;
+// The words for source=file: a text file in /var/log, or on Windows another log of the Event Log.
+const FILE_WORDS = {
+  option: "File in /var/log…", label: "File in /var/log", choose: "Choose a file in /var/log.", pick: "Choose a file…",
+  none: "No readable files in /var/log", reading: "Reading the list of files…", failed: "The list of files in /var/log couldn't be read",
+  gone: (file) => [`The file in this link, ${file}, isn't in /var/log any more`, "Logs are rotated and renamed: choose a file from the list above."],
+};
+const WINDOWS_WORDS = {
+  option: "One log of the Event Log…", label: "Log", choose: "Choose a log.", pick: "Choose a log…",
+  none: "No readable logs", reading: "Reading the list of logs…", failed: "The list of logs couldn't be read",
+  gone: (file) => [`The log in this link, ${file}, isn't here, is empty or can't be read`, "Choose a log from the list above."],
+};
 
 const pad = (n, w = 2) => String(n).padStart(w, "0");
 
@@ -148,7 +160,9 @@ const PAGE_ID = (() => {
 // The parts of a search that go in the page address, so it can be shared or kept.
 const SHARED = ["source", "file", "q", "mode", "case", "levels", "last", "since", "until", "unit", "pid", "user", "exclude"];
 
-export function mountLogs(page, { params } = {}) {
+export function mountLogs(page, { params, os } = {}) {
+  const windows = os === "Windows";
+  const words = windows ? WINDOWS_WORDS : FILE_WORDS;
   let destroyed = false;
   let seq = 0;
   let utc = false;
@@ -171,12 +185,12 @@ export function mountLogs(page, { params } = {}) {
   const sourceSel = h("select", { class: "lg-select", attrs: { id: sourceId } }, [
     h("option", { text: "System log", attrs: { value: "system" } }),
     h("option", { text: "SimpleAdmin", attrs: { value: "simpleadmin" } }),
-    h("option", { text: "File in /var/log…", attrs: { value: "file" } }),
+    h("option", { text: words.option, attrs: { value: "file" } }),
   ]);
-  // A file in /var/log (Source "File in /var/log…"): the list is read when first needed.
+  // One file or log (words): the list is read when first needed.
   const fileId = uid("sa-lfile");
   const fileSel = h("select", { class: "lg-select sa-log-file", attrs: { id: fileId } });
-  const filePick = h("div", { class: "sa-log-pick", attrs: { hidden: true } }, [h("label", { class: "lg-sr-only", text: "File in /var/log", attrs: { for: fileId } }), fileSel]);
+  const filePick = h("div", { class: "sa-log-pick", attrs: { hidden: true } }, [h("label", { class: "lg-sr-only", text: words.label, attrs: { for: fileId } }), fileSel]);
   let filesLoaded = false;
   const sizeText = (n) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${Math.round(n / (1024 * 1024))} MB`);
   // true when the list is there (read now or before), false when it couldn't be read. A second
@@ -200,9 +214,9 @@ export function mountLogs(page, { params } = {}) {
     filesLoaded = true;
     if (destroyed) return true;
     fileSel.replaceChildren(...(list.length
-      ? [h("option", { text: "Choose a file…", attrs: { value: "" } }),
+      ? [h("option", { text: words.pick, attrs: { value: "" } }),
         ...list.map((f) => h("option", { text: `${f.path} (${sizeText(f.size)}${f.gz ? ", compressed" : ""})`, attrs: { value: f.path } }))]
-      : [h("option", { text: "No readable files in /var/log", attrs: { value: "" } })]));
+      : [h("option", { text: words.none, attrs: { value: "" } })]));
     return true;
   }
   const rangeId = uid("sa-lrange");
@@ -379,7 +393,7 @@ export function mountLogs(page, { params } = {}) {
     if (pid && !/^[1-9]\d*$/.test(pid)) return { problem: "PID must be a whole number." };
     const excl = lines(excludeBox);
     if (excl.length > 10) return { problem: "Leave out at most 10 terms." };
-    if (sourceSel.value === "file" && !fileSel.value) return { problem: "Choose a file in /var/log." };
+    if (sourceSel.value === "file" && !fileSel.value) return { problem: words.choose };
     const q = {
       source: sourceSel.value, file: sourceSel.value === "file" ? fileSel.value : "", levels: lv.join(","), q: searchBox.value.trim(), mode: mode(),
       case: caseBox.checked ? "1" : "", exclude: excl.join("\n"), unit: unitBox.value.trim(),
@@ -475,7 +489,7 @@ export function mountLogs(page, { params } = {}) {
         return;
       }
       loadFiles().then((ok) => {
-        if (!destroyed && ok && sourceSel.value === "file") toast("Choose a file in /var/log.", { type: "ok" });
+        if (!destroyed && ok && sourceSel.value === "file") toast(words.choose, { type: "ok" });
       });
       return;
     }
@@ -787,14 +801,14 @@ export function mountLogs(page, { params } = {}) {
     const closeBtn = h("button", { class: "lg-btn lg-btn-icon sa-modal-x", attrs: { type: "button", "aria-label": "Close", title: "Close" } }, [icon("x")]);
     const copyBtn = h("button", { class: "lg-btn", attrs: { type: "button" } }, [icon("copy"), h("span", { text: "Copy" })]);
     const sourceBtn = h("button", { class: "lg-btn", attrs: { type: "button", ...(e.source ? {} : { hidden: true }) } }, [icon("search"), h("span", { text: "Filter to this source" })]);
-    // A file in /var/log is already shown in file order: no surrounding entries there.
-    const inFile = (asked && asked.source === "file") || e.time === null;
+    // A text file is already shown in its own order: no surrounding entries there.
+    const inFile = (!windows && asked && asked.source === "file") || e.time === null;
     const aroundBtn = h("button", { class: "lg-btn lg-btn-primary", attrs: { type: "button", ...(inFile ? { hidden: true } : {}) } }, [icon("clock"), h("span", { text: "Show surrounding entries" })]);
     const facts = [
       ["Time", e.time === null ? "No time in this line" : `${stamp(e.time, false, true, true)} local · ${stamp(e.time, true, true, true)} UTC`],
       ["Level", lv.word],
       ["Source", e.source],
-      ["Unit", e.unit],
+      [windows ? "Log" : "Unit", e.unit],
       ["PID", e.pid ? String(e.pid) : null],
       ["User", e.user],
       ...Object.entries(e.fields || {}),
@@ -867,16 +881,16 @@ export function mountLogs(page, { params } = {}) {
       back,
     );
     aroundBar.hidden = false;
-    const source = asked && (asked.around ? asked.around.source : asked.source);
-    search({ around: { entry: e, source: source || "system" } });
+    const { source, file } = (asked && asked.around) || asked || {};
+    search({ around: { entry: e, source: source || "system", file: file || "" } });
     back.focus();
   }
 
   // The entries after and before e, asked apart: newest first, one ask over the whole span could
   // fill up with later entries on a busy log and never reach e. The after side narrows until all
   // of it fits.
-  async function aroundPage({ entry: e, source }) {
-    const base = { source, levels: LEVELS.map((l) => l.id).join(","), limit: String(AROUND_LIMIT) };
+  async function aroundPage({ entry: e, source, file }) {
+    const base = { source, ...(file ? { file } : {}), levels: LEVELS.map((l) => l.id).join(","), limit: String(AROUND_LIMIT) };
     let span = AROUND_S;
     let after = await logsApi.search({ ...base, since: String(e.time), until: String(e.time + span) });
     while (after.more && span > 2) {
@@ -940,20 +954,21 @@ export function mountLogs(page, { params } = {}) {
   let linked = null;
   function openLinkedFile() {
     const card = (s) => listHost.replaceChildren(h("section", { class: "lg-card" }, [state(s)]));
-    card({ kind: "loading", title: "Reading the list of files…" });
+    card({ kind: "loading", title: words.reading });
     const before = seq;
     loadFiles().then((ok) => {
       // The person may have moved on (another source, a search) while the list was read.
       if (destroyed || seq !== before || sourceSel.value !== "file" || !linked) return;
       if (!ok) {
-        card({ kind: "error", title: "The list of files in /var/log couldn't be read", text: "Try again with Search, or choose another source." });
+        card({ kind: "error", title: words.failed, text: "Try again with Search, or choose another source." });
         return;
       }
       const { file, regex } = linked;
       linked = null;
       if ([...fileSel.options].some((o) => o.value === file && o.value)) fileSel.value = file;
       if (!fileSel.value) {
-        card({ kind: "empty", iconName: "file", title: `The file in this link, ${file || "(none)"}, isn't in /var/log any more`, text: "Logs are rotated and renamed: choose a file from the list above." });
+        const [title, text] = words.gone(file || "(none)");
+        card({ kind: "empty", iconName: "file", title, text });
       } else if (regex) {
         card({ kind: "empty", iconName: "search", title: "This link searches with a regular expression", text: "Check the search above, then press Search to run it." });
       } else {

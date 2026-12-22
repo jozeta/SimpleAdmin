@@ -14,6 +14,9 @@ namespace SimpleAdmin
         static readonly object Gate = new object();
         static string file;
 
+        // The same lines in memory, for the Logs section.
+        public static readonly ActivityRecord Record = new ActivityRecord();
+
         // Also write every console line to this file (LOG_FILE), or stop with null.
         public static void SetFile(string path)
         {
@@ -24,6 +27,7 @@ namespace SimpleAdmin
         // any thread. A log file that can't be written is reported once and then left alone.
         public static void Say(string line)
         {
+            Record.Add(line);
             lock (Gate)
             {
                 Print(line);

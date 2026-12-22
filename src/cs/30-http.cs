@@ -294,7 +294,7 @@ namespace SimpleAdmin
         const string FeatureOffText = "This feature is turned off in the settings (FEATURES).";
         const string ReadOnlyText = "SimpleAdmin runs in read-only mode (READ_ONLY in its settings).";
         // The sections with a Windows backend: the others are reported off, so the menu hides them.
-        static readonly HashSet<string> Built = new HashSet<string>(StringComparer.Ordinal) { "dashboard", "files", "editor", "processes", "terminal", "services", "power" };
+        static readonly HashSet<string> Built = new HashSet<string>(StringComparer.Ordinal) { "dashboard", "files", "editor", "processes", "terminal", "services", "logs", "power" };
         // ?auto=1 on these: a page refreshing itself, not activity
         static readonly HashSet<string> AutoRefreshPaths = new HashSet<string>(StringComparer.Ordinal) {
             "/api/processes", "/api/processes/ports", "/api/updates", "/api/updates/job", "/api/security" };
@@ -595,7 +595,8 @@ namespace SimpleAdmin
                 r.Close = true;
                 Exception inner = e;
                 while (inner.InnerException != null) inner = inner.InnerException;
-                Log.Say("Warning: internal error on " + r.Method + " " + Log.Printable(r.Path, 200) + ": "
+                if (Session(r) == null) SayOnce(r.Ip, ActivityRecord.OutsideError + " (from {0})");
+                else Log.Say("Warning: internal error on " + r.Method + " " + Log.Printable(r.Path, 200) + ": "
                     + inner.GetType().Name + ": " + Log.Printable(inner.Message, 200));
                 if (!r.Responded)
                 {
@@ -779,6 +780,7 @@ namespace SimpleAdmin
             if (path == "/api/files/text") return "editor";
             if (path == "/api/files" || path.StartsWith("/api/files/", StringComparison.Ordinal)) return "files";
             if (path == "/api/power") return "power";
+            if (path == "/api/logs" || path.StartsWith("/api/logs/", StringComparison.Ordinal) || path == "/ws/logs") return "logs";
             if (path == "/ws/terminal" || path.StartsWith("/api/terminal/", StringComparison.Ordinal)) return "terminal";
             return null;
         }
@@ -815,7 +817,7 @@ namespace SimpleAdmin
         {
             string path = r.Path;
             string method = r.Method;
-            if (method == "GET" && !r.IsApi && path != "/ws/stats" && path != "/ws/terminal")
+            if (method == "GET" && !r.IsApi && path != "/ws/stats" && path != "/ws/terminal" && path != "/ws/logs")
             {
                 Asset asset;
                 if (o.Assets.TryGetValue(path, out asset)) Respond(c, r, 200, asset.Body, asset.ContentType, null);
@@ -826,6 +828,7 @@ namespace SimpleAdmin
             switch (path)
             {
                 case "/api/session": case "/api/system": case "/api/stats": case "/ws/stats": case "/ws/terminal":
+                case "/ws/logs": case "/api/logs": case "/api/logs/summary": case "/api/logs/files":
                 case "/api/security": case "/api/hardware": case "/api/sessions":
                 case "/api/processes": case "/api/processes/ports": case "/api/processes/info":
                 case "/api/services": case "/api/services/info": case "/api/services/scheduled":
@@ -858,6 +861,7 @@ namespace SimpleAdmin
             if (path == "/api/login") { ApiLogin(c, r); return; }
             if (path == "/ws/stats") { WsStats(c, r); return; }
             if (path == "/ws/terminal") { WsTerminal(c, r); return; }
+            if (path == "/ws/logs") { WsLogs(c, r); return; }
             string token = Session(r);
             if (token == null) { SendJsonError(c, r, 401, "not_logged_in", "Log in first."); return; }
             if (method == "POST" && !PostChecksOk(r))
@@ -910,6 +914,7 @@ namespace SimpleAdmin
                 case "/api/sessions": SendJson(c, r, 200, Obj("sessions", Sessions.Listing(token)), null); break;
                 case "/api/sessions/end": EndSessions(c, r, token); break;
                 case "/api/power": ApiPower(c, r); break;
+                case "/api/logs": case "/api/logs/summary": case "/api/logs/files": ApiLogs(c, r, token); break;
                 case "/api/terminal/commands": ApiCommands(c, r); break;
                 case "/api/files": case "/api/files/download": case "/api/files/info": case "/api/files/search": case "/api/files/upload":
                 case "/api/files/mkdir": case "/api/files/new": case "/api/files/rename": case "/api/files/move": case "/api/files/copy":

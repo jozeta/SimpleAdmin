@@ -1775,9 +1775,9 @@ class NotOnWindowsYetTests(ContractCase):
         features = client.get("/api/system").json()["features"]
         self.assertEqual([name for name, on in features.items() if on],
                          ["dashboard", "files", "editor", "processes", "terminal", "services",
-                          "power"])
+                          "logs", "power"])
         self.assertEqual({name for name, on in features.items() if not on},
-                         {"logs", "users", "updates"})
+                         {"users", "updates"})
 
     def test_a_command_can_be_started_before_the_terminal_is_built(self):
         _, client = self.logged_in()
@@ -1850,7 +1850,9 @@ class ProcessPathTests(ContractCase):
         self.assertIsNone(self.server_row(running, client)["files_path"])
 
 
-@unittest.skipIf(KIND == "ps", "Windows logs follow the Windows server (CLAUDE.md)")
+LOG_KINDS = ("eventlog",) if KIND == "ps" else ("journald", "unified", "file")
+
+
 class LogsTests(ContractCase):
     KEYS = {"source", "kind", "entries", "more", "next", "partial", "partial_reason", "elevated",
             "notes", "since", "until", "reached"}
@@ -1862,7 +1864,7 @@ class LogsTests(ContractCase):
         body = resp.json()
         self.assertEqual(set(body), self.KEYS)
         self.assertEqual(body["source"], "system")
-        self.assertIn(body["kind"], ("journald", "unified", "file", None))
+        self.assertIn(body["kind"], LOG_KINDS + (None,))
         self.assertLessEqual(len(body["entries"]), 5)
         for e in body["entries"]:
             self.assertEqual(set(e), {"id", "time", "level", "source", "pid", "user", "uid",
@@ -1916,7 +1918,7 @@ class LogsTests(ContractCase):
             self.assertEqual(start["error"], "no_log")  # no system log here
             return
         self.assertEqual(start["type"], "start")
-        self.assertIn(start["kind"], ("journald", "unified", "file"))
+        self.assertIn(start["kind"], LOG_KINDS)
 
     def test_follow_refusals(self):
         running, client = self.logged_in()
@@ -2016,7 +2018,8 @@ class LogsTests(ContractCase):
             if resp.status == 200:
                 page = resp.json()
                 self.assertEqual((page["source"], page["kind"], page["file"]),
-                                 ("file", "logfile", plain[0]["path"]))
+                                 ("file", "eventlog" if KIND == "ps" else "logfile",
+                                  plain[0]["path"]))
 
     def test_summary(self):
         _, client = self.logged_in()
