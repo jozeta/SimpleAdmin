@@ -522,12 +522,47 @@ test("committed text: one character is a key; longer text is cleaned, or sent as
   await openTerminal(page, server);
   const out = await page.evaluate(async () => {
     const { committedText } = await import("/assets/js/terminal.js");
-    return ["\x7f", "\r", "\x04", "\x1b", "a", "ls\x1b[201~", "a\rb"].map((d) => committedText(d));
+    return ["\x7f", "\b", "\r", "\t", "a", "é", "\x04", "\x03", "\x1a", "\x1b", "\x9b", "ls\x1b[201~", "a\rb"].map((d) => committedText(d));
   });
   expect(out).toEqual([
-    { text: "\x7f", paste: false }, { text: "\r", paste: false }, { text: "\x04", paste: false }, { text: "\x1b", paste: false },
-    { text: "a", paste: false }, { text: "ls[201~", paste: false }, { text: "a\rb", paste: true },
+    { text: "\x7f", paste: false }, { text: "\b", paste: false }, { text: "\r", paste: false }, { text: "\t", paste: false },
+    { text: "a", paste: false }, { text: "é", paste: false },
+    { text: "", paste: false }, { text: "", paste: false }, { text: "", paste: false }, { text: "", paste: false }, { text: "", paste: false },
+    { text: "ls[201~", paste: false }, { text: "a\rb", paste: true },
   ]);
+});
+
+test("committed text shaped like a terminal answer, while output streams, is still cleaned", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  const area = page.locator(".xterm-helper-textarea");
+  // Output is still being parsed (a long write, parsed over many tasks) while a keyboard commits
+  // DCS-shaped text: it isn't the terminal's answer, so it is cleaned.
+  shell.sent.length = 0;
+  for (let i = 0; i < 2000; i += 1) shell.socket.send(Buffer.from("\x1b[31mx\x1b[0m".repeat(2000)));
+  await expect(page.locator(".sa-term-host .xterm-rows")).toContainText("xxxxxxxxxx");  // parsing has begun
+  await area.evaluate((el) => {
+    el.value = "";
+    el.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+    el.value = "\x1bP1$r0m\x1b\\";
+    el.dispatchEvent(new CompositionEvent("compositionend", { data: el.value }));
+  });
+  await expect.poll(() => shell.typed()).toBe("P1$r0m\\");
+});
+
+// Cleaning committed text relies on screenReaderMode: without it xterm sends text from an input
+// event straight away, past the commit window. This fails if it is turned off.
+test("text from an input event alone never reaches the shell (screenReaderMode)", async ({ page, server }) => {
+  const shell = await fakeShell(page);
+  await openTerminal(page, server);
+  const area = page.locator(".xterm-helper-textarea");
+  shell.sent.length = 0;
+  await area.evaluate((el) => {
+    el.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "\x1b[201~evil\r", bubbles: true, composed: false }));
+  });
+  await area.focus();
+  await page.keyboard.press("z");
+  await expect.poll(() => shell.typed()).toBe("z");
 });
 
 test("the terminal's answer to a query reaches the shell intact during a composition", async ({ page, server }) => {
@@ -539,8 +574,9 @@ test("the terminal's answer to a query reaches the shell intact during a composi
     el.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
   });
   shell.sent.length = 0;
-  shell.socket.send(Buffer.from("\x1b[c\x1b[6n"));   // device attributes and cursor position
-  await expect.poll(() => shell.typed()).toMatch(/^\x1b\[\?[0-9;]+c\x1b\[\d+;\d+R$/);
+  // Device attributes, cursor position and the background colour (OSC 11).
+  shell.socket.send(Buffer.from("\x1b[c\x1b[6n\x1b]11;?\x07"));
+  await expect.poll(() => shell.typed()).toMatch(/^\x1b\[\?[0-9;]+c\x1b\[\d+;\d+R\x1b\]11;rgb:[0-9a-f/]+(\x07|\x1b\\)$/);
   await area.evaluate((el) => el.dispatchEvent(new CompositionEvent("compositionend", { data: "" })));
 });
 

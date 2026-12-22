@@ -99,13 +99,25 @@ export function cleanPaste(text) {
 }
 
 // Text a phone or IME keyboard commits through the text area (a composition, a word, a clipboard
-// chip), not typed as keys: one character is a key (a phone's Backspace is DEL) and passes as it
-// is; longer text is cleaned like a paste, and with a line break in it is sent as one.
+// chip), not typed as keys. One character is a key: DEL (a phone's Backspace), BS, CR, Tab and
+// printable characters pass as they are, any other control character is dropped. Longer text is
+// cleaned like a paste, and with a line break in it is sent as one.
 //   committedText(data) -> {text, paste}
+const COMMITTED_KEYS = new Set(["\x7f", "\b", "\r", "\t"]);
 export function committedText(data) {
-  if (data.length <= 1) return { text: data, paste: false };
+  if (data.length <= 1) return { text: COMMITTED_KEYS.has(data) ? data : cleanPaste(data), paste: false };
   return { text: cleanPaste(data), paste: /[\r\n]/.test(data) };
 }
+
+// The queries xterm answers by itself: device attributes, status and cursor position, modes,
+// window reports (CSI), settings (DCS $q) and colours (OSC 4, 10, 11, 12).
+const ANSWERED_CSI = [
+  { final: "c" }, { prefix: ">", final: "c" }, { prefix: "=", final: "c" },
+  { final: "n" }, { prefix: "?", final: "n" },
+  { intermediates: "$", final: "p" }, { prefix: "?", intermediates: "$", final: "p" },
+  { final: "t" },
+];
+const ANSWERED_OSC = [4, 10, 11, 12];
 
 export function createTerminal() {
   let term = null;
@@ -118,11 +130,14 @@ export function createTerminal() {
   // a paste event. It may be on its way while composing, and for a couple of ticks (past xterm's
   // own timers) after a composition ends or after a keydown with keyCode 229 (a phone keyboard):
   // commitWindow counts those stretches. In them, onData goes by committedText. Desktop keys never
-  // open one. The terminal's own answers to queries are told by origin: they come while output
-  // is parsed (parsing counts the writes not yet parsed) and match REPORT; they pass as they are.
+  // open one. The terminal's own answers to queries are told by origin: a parser handler for each
+  // query xterm answers sets answering, xterm's own handler then answers in the same parse step
+  // (synchronously, through onData), and a microtask clears it; an answer passes as it is.
+  // This relies on screenReaderMode: without it xterm sends text from an input event at once,
+  // outside any commit window (a test fails if it is turned off).
   let composing = false;
   let commitWindow = 0;
-  let parsing = 0;
+  let answering = false;
   let pasting = false;
   let state = "connecting";   // connecting | open | ended | lost | failed
   let resizeObserver = null;
@@ -277,12 +292,7 @@ export function createTerminal() {
         }
         return;
       }
-      parsing += 1;
-      try {
-        term.write(new Uint8Array(e.data), () => { parsing -= 1; });
-      } catch {
-        parsing -= 1;
-      }
+      term.write(new Uint8Array(e.data));
     });
     socket.addEventListener("close", (e) => {
       if (ws !== socket) return;      // replaced by a newer connection
@@ -319,7 +329,7 @@ export function createTerminal() {
       cursorBlink: !matchMedia("(prefers-reduced-motion: reduce)").matches,
       scrollback: 5000,
       minimumContrastRatio: 4.5,   // ANSI colours stay readable on both themes
-      screenReaderMode: true,
+      screenReaderMode: true,   // also keeps an input event's text out of onData (see answering)
       // Links printed in the terminal (OSC 8): only web addresses, after asking (openLink).
       linkHandler: {
         activate: (_event, uri) => openLink(uri, term.textarea),  // focus comes back to typing
@@ -329,9 +339,19 @@ export function createTerminal() {
     });
     fit = new FitAddon();
     term.loadAddon(fit);
+    // Returns false, so xterm's own handler still answers.
+    const answers = () => {
+      if (!answering) {
+        answering = true;
+        Promise.resolve().then(() => { answering = false; });
+      }
+      return false;
+    };
+    for (const id of ANSWERED_CSI) term.parser.registerCsiHandler(id, answers);
+    term.parser.registerDcsHandler({ intermediates: "$", final: "q" }, answers);
+    for (const id of ANSWERED_OSC) term.parser.registerOscHandler(id, answers);
     term.onData((data) => {
-      const answer = parsing > 0 && isTerminalReport(data);
-      if (pasting || answer || !(composing || commitWindow > 0)) return void send(data);
+      if (pasting || answering || !(composing || commitWindow > 0)) return void send(data);
       const { text, paste } = committedText(data);
       if (paste) pasteClean(data);
       else if (text) send(text);
