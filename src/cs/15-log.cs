@@ -413,11 +413,7 @@ namespace SimpleAdmin
             // so the saved commands aren't taken for none and overwritten by the next save.
             IDisposable held;
             try { held = OpenFolder(full, ShareReadWrite); }
-            catch (Win32Exception e)
-            {
-                if (e.NativeErrorCode != 32) throw;  // only a sharing violation falls back
-                held = null;
-            }
+            catch (Exception) { held = null; }  // the strict read below still refuses a file reached through a link
             using (held)
             {
                 bool checkedFolder = held != null;

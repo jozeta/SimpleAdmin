@@ -397,9 +397,26 @@ class LinuxBackend:
             pass
 
     def delete_user(self, name: str, keep_home: bool) -> None:
-        self._run("userdel", ([] if keep_home else ["-r"]) + [name])
-        # forget the account's lock records, so a new account of the same name doesn't get its
-        # old end date or lingering back at its first unlock
+        try:
+            self._run("userdel", ([] if keep_home else ["-r"]) + [name])
+        except AccountError:
+            # userdel can remove the account and then fail on its home folder or mail spool
+            if self._account_gone(name):
+                self._forget_locks(name)
+            raise
+        self._forget_locks(name)
+
+    def _account_gone(self, name: str) -> bool:
+        """True only when getent says there is no such account (exit 2)."""
+        try:
+            code, _out, _err = self._call("getent", ["passwd", name])
+        except AccountError:
+            return False
+        return code == 2
+
+    def _forget_locks(self, name: str) -> None:
+        """Forget an account's lock records, so a new account of the same name doesn't get its
+        old end date or lingering back at its first unlock."""
         locks = self._read_locks()
         if name in locks or "linger:" + name in locks:
             locks.pop(name, None)

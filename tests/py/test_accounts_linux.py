@@ -356,6 +356,25 @@ class LockUnlockTests(unittest.TestCase):
         b.unlock("alice")
         self.assertNotIn(["enable-linger", "alice"], self.loginctls(r))
 
+    def test_a_delete_that_removed_the_account_but_failed_later_forgets_the_records(self):
+        r, b = self.lingering(expire="20005")
+        b.lock("alice")
+        b.end_sessions("alice")
+        r.replies["userdel"] = (12, "", "userdel: error removing directory /home/alice")
+        r.replies["getent"] = (2, "", "")  # the account is gone
+        with self.assertRaises(sa.AccountError):
+            b.delete_user("alice", keep_home=False)
+        self.assertEqual(self.records(), {})
+
+    def test_a_delete_that_failed_keeps_the_records_of_an_account_still_there(self):
+        r, b = self.lingering(expire="20005")
+        b.lock("alice")
+        r.replies["userdel"] = (8, "", "userdel: user alice is currently used by process 1")
+        r.replies["getent"] = (0, "alice:x:1001:1001::/home/alice:/bin/bash\n", "")
+        with self.assertRaises(sa.AccountError):
+            b.delete_user("alice", keep_home=False)
+        self.assertIn("alice", self.records())
+
     def test_a_user_who_didnt_linger_isnt_made_to(self):
         r, b = self.lingering(linger=False)
         b.lock("alice")
