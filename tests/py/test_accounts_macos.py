@@ -449,7 +449,9 @@ class ChangeTests(unittest.TestCase):
         self.assertEqual(p.kinds(), [])
 
     def test_end_sessions_with_none_is_ok(self):
-        backend(FakeRunner({"pgrep": (1, "", ""), "pkill": (1, "", "")})).end_sessions("dave")
+        b = backend(FakeRunner({"pgrep": (1, "", ""), "pkill": (1, "", "")}))
+        b.sleep = lambda s: None
+        b.end_sessions("dave")
 
     def test_end_sessions_failure(self):
         r = FakeRunner({"pgrep": (0, "100\n", ""), "pkill": (2, "", "bad")})
@@ -474,6 +476,24 @@ class ChangeTests(unittest.TestCase):
         b, _r = self.procs_backend(p)
         with self.assertRaises(sa.AccountError):
             b.end_sessions("dave")
+
+    def test_end_sessions_says_so_when_launchd_starts_one_again_later(self):
+        # launchd waits about 10 s before it starts a KeepAlive agent again, so the kill rounds
+        # can see none; a look after that wait must still find it and say so
+        p = FakeProcs(["plain"])
+        b, _r = self.procs_backend(p)
+        b.sleep = lambda s: p._add("agent") if s >= b.LAUNCHD_RESTART_S else None
+        with self.assertRaises(sa.AccountError):
+            b.end_sessions("dave")
+
+    def test_end_sessions_looks_again_after_launchds_restart_wait(self):
+        p = FakeProcs(["plain"])
+        b, _r = self.procs_backend(p)
+        waits = []
+        b.sleep = waits.append
+        b.end_sessions("dave")
+        self.assertIn(b.LAUNCHD_RESTART_S, waits)
+        self.assertEqual(p.kinds(), [])
 
     def test_end_sessions_says_so_when_one_survives_with_the_same_pid(self):
         p = FakeProcs(["stuck"])

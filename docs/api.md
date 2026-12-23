@@ -374,7 +374,7 @@ Lock and unlock:
   gui/<uid>` and `user/<uid>` (nothing loaded is no failure). On Linux, after `terminate-user`
   worked, its programs get up to 5 seconds to close by themselves (logind asks them to, so they
   can save their work). On macOS and Linux each round then stops (`SIGSTOP`) all of the user's
-  programs, so none can start another, and kills them. A lock that worked but whose open
+  programs, so none can start another, and kills them. On macOS it looks once more 11 seconds later, longer than launchd waits before starting an agent again, so an agent bootout didn't remove is still caught. A lock that worked but whose open
   sessions couldn't be ended, or where any program of the user is still running at the end
   (also one started again with a new process ID), answers
   `200 {"warning": "<name> is locked, but their open sessions couldn't be ended."}` instead of

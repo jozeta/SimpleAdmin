@@ -277,6 +277,8 @@ class MacBackend(LinuxBackend):
         raise AccountError(502, "system_refused",
                            "sysadminctl did not delete the user %s." % name)
 
+    LAUNCHD_RESTART_S = 11.0  # longer than launchd waits before starting an agent again
+
     def end_sessions(self, name: str) -> None:
         """Boots out the user's launchd domains first (their login session and per-user
         agents), so launchd doesn't start a KeepAlive agent of theirs again, then ends
@@ -292,6 +294,14 @@ class MacBackend(LinuxBackend):
                 except AccountError:
                     pass  # the kill rounds still run, and say so if programs are left
         self._kill_all(name)
+        # launchd waits about 10 s before it starts a KeepAlive agent again, so the rounds can
+        # find none while a domain that bootout didn't remove still holds one: look once more
+        # after that wait, and say so if anything of theirs is back.
+        self.sleep(self.LAUNCHD_RESTART_S)
+        if self._pids(name):
+            self._kill_all(name)
+            raise AccountError(502, "system_refused",
+                               "Some of %s's programs are still running." % name)
 
     def filevault_on(self) -> bool:
         try:
