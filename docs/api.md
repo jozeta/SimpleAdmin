@@ -368,9 +368,15 @@ Lock and unlock:
   `pwpolicy disableuser` and Unlock `enableuser`.
 - With `end_sessions: true`, the user's sessions are signed out and their programs ended round
   after round (a program may start another meanwhile) until none is left, for about 5 seconds at
-  most. A lock that worked but whose open sessions couldn't be ended, or whose programs are still
-  running then, answers `200 {"warning": "<name> is locked, but their open sessions couldn't be ended."}`
-  instead of `204`; the console line is the normal `User <name> locked (from …)`.
+  most. On Linux, after `loginctl terminate-user` worked, its programs first get up to 5 seconds
+  to close by themselves (logind asks them to, so they can save their work). On macOS and Linux
+  each round stops (`SIGSTOP`) all of the user's programs, so none can start another, then kills
+  them; a program that a system supervisor running as root starts again afterwards, with a new
+  process ID (launchd's per-user agents, a lingering user's systemd manager), is not counted as
+  still running. A lock that worked but whose open sessions couldn't be ended, or whose programs
+  are still running then (the same process still there after being killed), answers
+  `200 {"warning": "<name> is locked, but their open sessions couldn't be ended."}` instead of
+  `204`; the console line is the normal `User <name> locked (from …)`.
 
 A create that fails part-way (for example, a group can't be joined) deletes the account it
 made. The home folder goes too only when this create made it: one that was already there (such

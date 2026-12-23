@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from tests.helpers import load_built_python
+from tests.py.fake_procs import FakeProcs
 
 sa = load_built_python()
 FIX = Path(__file__).parent / "fixtures"
@@ -416,23 +417,43 @@ class ChangeTests(unittest.TestCase):
             backend(r).delete_user("dave", False)
         self.assertIn("no admin rights", cm.exception.message)
 
-    def test_end_sessions_until_none_is_left(self):
-        codes = [0, 0]
-        r = FakeRunner({"pkill": lambda argv, _input: (codes.pop(0) if codes else 1, "", "")})
+    def test_end_sessions_stops_then_kills_every_program(self):
+        p = FakeProcs(["plain", "plain"])
+        r = FakeRunner({"pgrep": p, "pkill": p})
         b = backend(r)
         b.sleep = lambda s: None
         b.end_sessions("dave")
-        self.assertEqual(r.argvs(), [["/usr/sbin/pkill", "-KILL", "-u", "dave"]] * 3)
+        self.assertEqual(p.kinds(), [])
+        self.assertIn(["/usr/sbin/pgrep", "-u", "dave"], r.argvs())
+        self.assertIn(["/usr/sbin/pkill", "-STOP", "-u", "dave"], r.argvs())
+        self.assertIn(["/usr/sbin/pkill", "-KILL", "-u", "dave"], r.argvs())
 
     def test_end_sessions_with_none_is_ok(self):
-        backend(FakeRunner({"pkill": (1, "", "")})).end_sessions("dave")
+        backend(FakeRunner({"pgrep": (1, "", ""), "pkill": (1, "", "")})).end_sessions("dave")
 
     def test_end_sessions_failure(self):
+        r = FakeRunner({"pgrep": (0, "100\n", ""), "pkill": (2, "", "bad")})
         with self.assertRaises(sa.AccountError):
-            backend(FakeRunner({"pkill": (2, "", "bad")})).end_sessions("dave")
+            backend(r).end_sessions("dave")
 
-    def test_end_sessions_says_so_when_some_are_still_running(self):
-        b = backend(FakeRunner({"pkill": (0, "", "")}))
+    def test_end_sessions_ends_a_respawning_chain(self):
+        p = FakeProcs(["chain", "plain"])
+        b = backend(FakeRunner({"pgrep": p, "pkill": p}))
+        b.sleep = lambda s: None
+        b.end_sessions("dave")
+        self.assertEqual(p.kinds(), [])
+
+    def test_end_sessions_agents_launchd_restarts_are_no_failure(self):
+        p = FakeProcs(["agent", "agent", "agent", "plain"])
+        b = backend(FakeRunner({"pgrep": p, "pkill": p}))
+        b.sleep = lambda s: None
+        b.end_sessions("dave")  # no AccountError
+        self.assertEqual(p.kinds(), ["agent"] * 3)
+        self.assertFalse(set(p.procs) & {100, 101, 102, 103})
+
+    def test_end_sessions_says_so_when_one_survives_with_the_same_pid(self):
+        p = FakeProcs(["stuck"])
+        b = backend(FakeRunner({"pgrep": p, "pkill": p}))
         b.sleep = lambda s: None
         with self.assertRaises(sa.AccountError):
             b.end_sessions("dave")

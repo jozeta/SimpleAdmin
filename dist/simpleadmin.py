@@ -23171,26 +23171,88 @@ class LinuxBackend:
 
     def end_sessions(self, name: str) -> None:
         try:
-            self._call("loginctl", ["terminate-user", name])
+            code, _out, _err = self._call("loginctl", ["terminate-user", name])
         except AccountError:
-            pass  # no systemd: pkill does it all
+            code = None  # no systemd: the kill rounds do it all
+        if code == 0:
+            self._wait_for_exit(name)
         self._kill_all(name)
+
+    END_GRACE_S = 5.0  # how long logind's SIGTERM gets before anything is killed
 
     END_ROUNDS = 20  # with END_PAUSE_S between them: about 5 s
 
     END_PAUSE_S = 0.25
 
-    def _kill_all(self, name: str) -> None:
-        """Ends every process of the user, round after round, since one can start another while
-        the last ones are ended: until pkill finds none, or the rounds are used up (then raises)."""
-        for _ in range(self.END_ROUNDS):
-            code, _out, err = self._call("pkill", ["-KILL", "-u", name])
-            if code == 1:  # no processes left to end
+    FREEZE_TRIES = 5
+
+    def _pids(self, name: str) -> Set[int]:
+        """The PIDs of every process the user owns."""
+        code, out, err = self._call("pgrep", ["-u", name])
+        if code == 1:  # none
+            return set()
+        if code != 0:
+            raise AccountError(502, "system_refused",
+                               "pgrep failed: %s" % self._clean(err, None))
+        return {int(line) for line in out.split() if line.isdigit()}
+
+    def _signal(self, sig: str, name: str) -> None:
+        code, _out, err = self._call("pkill", ["-" + sig, "-u", name])
+        if code not in (0, 1):  # 1: none matched
+            raise AccountError(502, "system_refused",
+                               "pkill failed: %s" % self._clean(err, None))
+
+    def _wait_for_exit(self, name: str) -> None:
+        """loginctl terminate-user sends SIGTERM and kills only after a while, so programs
+        can save their work: give the ones it is ending up to END_GRACE_S to go first."""
+        first = self._pids(name)
+        for _ in range(int(self.END_GRACE_S / self.END_PAUSE_S)):
+            if not first:
                 return
-            if code != 0:
-                raise AccountError(502, "system_refused",
-                                   "pkill failed: %s" % self._clean(err, None))
             self.sleep(self.END_PAUSE_S)
+            first &= self._pids(name)
+
+    def _freeze(self, name: str) -> Tuple[Set[int], bool]:
+        """Stops (SIGSTOP) every process of the user and lists them again, until two listings
+        in a row are the same. Then each one was running before and after a SIGSTOP sent to all,
+        so all are stopped, and a stopped process cannot start another: none can slip away
+        from the SIGKILL that follows. Returns the PIDs, and whether the listing came steady."""
+        pids = self._pids(name)
+        for _ in range(self.FREEZE_TRIES):
+            if not pids:
+                return pids, True
+            self._signal("STOP", name)
+            again = self._pids(name)
+            if again == pids:
+                return pids, True
+            pids = again
+        return pids, False
+
+    def _kill_all(self, name: str) -> None:
+        """Ends every process of the user: each round stops them all, then kills them all.
+
+        What counts as still running: only a process that keeps its PID after a SIGKILL. A
+        process with a new PID after a round whose stop was steady can't have been started by
+        any of the user's own processes (they were all stopped, then killed), so a system
+        supervisor that runs as root started it: launchd restarting a per-user agent, or
+        systemd starting a lingering user's manager again. It is killed too, but it is no
+        failure of ours, and the rounds end there. When the stop never came steady (a chain
+        of the user's own outrunning it), the rounds go on, and use up raises."""
+        killed = set()  # type: Set[int]
+        steady = True
+        for _ in range(self.END_ROUNDS):
+            pids, now_steady = self._freeze(name)
+            if not pids:
+                return
+            if killed and steady and not pids & killed:
+                self._signal("KILL", name)  # restarted by the system: end these once more
+                return
+            self._signal("KILL", name)
+            killed |= pids
+            steady = now_steady
+            self.sleep(self.END_PAUSE_S)
+        if steady and not self._pids(name) & killed:
+            return
         raise AccountError(502, "system_refused",
                            "Some of %s's programs are still running." % name)
 

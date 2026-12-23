@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 from tests.helpers import load_built_python
+from tests.py.fake_procs import FakeProcs
 
 sa = load_built_python()
 FIX = Path(__file__).parent / "fixtures"
@@ -529,7 +530,7 @@ class ActionTests(unittest.TestCase):
         b.set_password("alice", pw)
         b.lock("alice")
         b.unlock("alice")
-        r.replies["pkill"] = (1, "", "")  # nothing left to end
+        r.replies["pgrep"] = (1, "", "")  # nothing left to end
         b.end_sessions("alice")
         for argv in r.argvs():
             self.assertFalse(any(pw in a for a in argv), argv)
@@ -580,57 +581,113 @@ class ActionTests(unittest.TestCase):
         self.assertNotIn(pw, str(cm.exception))
 
 
-def pkill_rounds(*codes):
-    """pkill answers these exit codes in turn (0: ended some, 1: none left), then 1."""
-    left = list(codes)
-    return lambda argv, _input: (left.pop(0) if left else 1, "", "")
+def procs_runner(procs, loginctl=None):
+    """A runner whose loginctl, pgrep and pkill act on the pretend process table."""
+    return FakeRunner({"loginctl": loginctl if loginctl is not None else procs,
+                       "pgrep": procs, "pkill": procs})
 
 
 def quiet(b):
-    b.sleep = lambda s: None
+    b.slept = []
+    b.sleep = b.slept.append
     return b
 
 
 class EndSessionsTests(unittest.TestCase):
     def test_loginctl_then_whatever_is_left(self):
-        r = FakeRunner({"pkill": pkill_rounds(1)})
+        p = FakeProcs(["plain"])
+        r = procs_runner(p, loginctl=(0, "", ""))
         quiet(backend(r)).end_sessions("alice")
-        self.assertEqual(r.argvs(), [["/usr/sbin/loginctl", "terminate-user", "alice"],
-                                     ["/usr/sbin/pkill", "-KILL", "-u", "alice"]])
+        self.assertEqual(r.argvs()[0], ["/usr/sbin/loginctl", "terminate-user", "alice"])
+        self.assertIn(["/usr/sbin/pkill", "-KILL", "-u", "alice"], r.argvs())
+        self.assertEqual(p.kinds(), [])
 
-    def test_falls_back_to_pkill_when_loginctl_fails(self):
-        r = FakeRunner({"loginctl": (1, "", "no"), "pkill": pkill_rounds(0)})
+    def test_lists_and_signals_as_argument_lists(self):
+        p = FakeProcs(["plain"])
+        r = procs_runner(p, loginctl=(1, "", "no"))
         quiet(backend(r)).end_sessions("alice")
-        self.assertEqual(r.argvs()[-1], ["/usr/sbin/pkill", "-KILL", "-u", "alice"])
+        self.assertIn(["/usr/sbin/pgrep", "-u", "alice"], r.argvs())
+        self.assertIn(["/usr/sbin/pkill", "-STOP", "-u", "alice"], r.argvs())
+
+    def test_waits_for_loginctl_to_end_them_before_any_kill(self):
+        # logind sends SIGTERM first, so programs can save their work: none is killed meanwhile
+        p = FakeProcs(["term", "term"], term_calls=3)
+        b = quiet(backend(procs_runner(p)))
+        b.end_sessions("alice")
+        self.assertEqual(p.kinds(), [])
+        self.assertEqual(p.killed, [])
+        self.assertNotIn("-KILL", p.signals())
+        self.assertNotIn("-STOP", p.signals())
+        self.assertTrue(b.slept)
+
+    def test_the_wait_for_loginctl_is_bounded_then_the_rest_is_killed(self):
+        p = FakeProcs(["term", "plain"], term_calls=10 ** 6)  # one ignores SIGTERM
+        b = quiet(backend(procs_runner(p)))
+        b.end_sessions("alice")
+        self.assertEqual(p.kinds(), [])
+        self.assertIn("plain", p.killed)
+        self.assertLessEqual(sum(b.slept), b.END_GRACE_S + b.END_ROUNDS * b.END_PAUSE_S)
+
+    def test_no_wait_when_loginctl_fails(self):
+        p = FakeProcs(["term"], term_calls=10 ** 6)
+        b = quiet(backend(procs_runner(p, loginctl=(1, "", "no"))))
+        b.end_sessions("alice")
+        self.assertEqual(p.killed, ["term"])
+        self.assertEqual(r_tools(p)[0], "pgrep")
 
     def test_falls_back_to_pkill_when_loginctl_missing(self):
-        r = FakeRunner({"pkill": pkill_rounds(1)})
-        b = quiet(backend(r, finder=lambda n: None if n == "loginctl" else find(n)))
+        p = FakeProcs(["plain"])
+        b = quiet(backend(procs_runner(p),
+                          finder=lambda n: None if n == "loginctl" else find(n)))
         b.end_sessions("alice")
-        self.assertEqual(r.argvs(), [["/usr/sbin/pkill", "-KILL", "-u", "alice"]])
+        self.assertNotIn("loginctl", r_tools(p))
+        self.assertEqual(p.kinds(), [])
 
     def test_end_sessions_with_none_is_ok(self):
-        r = FakeRunner({"loginctl": (1, "", ""), "pkill": (1, "", "")})
+        r = FakeRunner({"loginctl": (1, "", ""), "pgrep": (1, "", ""), "pkill": (1, "", "")})
         quiet(backend(r)).end_sessions("alice")
+        self.assertNotIn("/usr/sbin/pkill", [a[0] for a in r.argvs()])
 
-    def test_pkill_real_failure(self):
-        r = FakeRunner({"loginctl": (1, "", ""), "pkill": (2, "", "bad")})
+    def test_pgrep_real_failure(self):
+        r = FakeRunner({"loginctl": (1, "", ""), "pgrep": (2, "", "bad")})
         with self.assertRaises(sa.AccountError) as cm:
             quiet(backend(r)).end_sessions("alice")
         self.assertEqual(cm.exception.code, "system_refused")
 
-    def test_ends_programs_started_while_the_last_ones_were_ended(self):
-        r = FakeRunner({"loginctl": (1, "", ""), "pkill": pkill_rounds(0, 0, 0)})
-        quiet(backend(r)).end_sessions("alice")
-        self.assertEqual(r.argvs().count(["/usr/sbin/pkill", "-KILL", "-u", "alice"]), 4)
+    def test_pkill_real_failure(self):
+        r = FakeRunner({"loginctl": (1, "", ""), "pgrep": (0, "100\n", ""),
+                        "pkill": (2, "", "bad")})
+        with self.assertRaises(sa.AccountError) as cm:
+            quiet(backend(r)).end_sessions("alice")
+        self.assertEqual(cm.exception.code, "system_refused")
 
-    def test_says_so_when_some_are_still_running(self):
-        r = FakeRunner({"pkill": (0, "", "")})  # always finds more
-        b = quiet(backend(r))
+    def test_a_respawning_chain_of_the_users_own_cannot_outrun_it(self):
+        p = FakeProcs(["chain", "chain", "plain"])
+        quiet(backend(procs_runner(p, loginctl=(1, "", "")))).end_sessions("alice")
+        self.assertEqual(p.kinds(), [])
+        self.assertEqual(sorted(p.killed), ["chain", "chain", "plain"])
+
+    def test_programs_a_system_supervisor_restarts_are_no_failure(self):
+        # a systemd --user manager kept by linger, or agents it restarts, come back with new PIDs
+        p = FakeProcs(["agent", "agent", "plain"])
+        b = quiet(backend(procs_runner(p, loginctl=(1, "", ""))))
+        b.end_sessions("alice")
+        self.assertEqual(p.kinds(), ["agent", "agent"])  # restarted, not the ones we ended
+        self.assertNotIn(100, p.procs)
+        self.assertLess(len(b.slept), b.END_ROUNDS)
+
+    def test_says_so_when_one_survives_with_the_same_pid(self):
+        p = FakeProcs(["stuck", "agent"])
+        b = quiet(backend(procs_runner(p, loginctl=(1, "", ""))))
         with self.assertRaises(sa.AccountError) as cm:
             b.end_sessions("alice")
         self.assertEqual(cm.exception.code, "system_refused")
-        self.assertLessEqual(len(r.argvs()), 25)  # a bounded number of rounds
+        self.assertIn("still running", cm.exception.message)
+        self.assertLessEqual(len(b.slept), b.END_ROUNDS)  # a bounded number of rounds
+
+
+def r_tools(p):
+    return [c[0] for c in p.calls]
 
 
 class CleanTests(unittest.TestCase):
