@@ -26090,9 +26090,27 @@ namespace SimpleAdmin
         }
 
         // The entry itself: a link is opened as the link. An empty name opens the folder again.
+        // Another program's oplock on it is waited for only briefly (OpenWithoutWaiting).
         public static SafeFileHandle Open(SafeFileHandle folder, string name, uint access, uint options)
         {
-            return Create(folder, name, access, OpenExisting, options | OpenReparsePoint, null, 0x80);
+            return OpenNotWaiting(folder, name, access, options | OpenReparsePoint, 10);
+        }
+
+        // Never blocks on an oplock: Windows answers at once (FILE_COMPLETE_IF_OPLOCKED) and the
+        // open is tried again after 50 ms, up to tries times in all, while the program that holds
+        // it lets go; then it throws STATUS_OPLOCK_BREAK_IN_PROGRESS (shown as "in use"). A program
+        // that never lets go can't hold the server.
+        static SafeFileHandle OpenNotWaiting(SafeFileHandle folder, string name, uint access, uint options, int tries)
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                uint status;
+                SafeFileHandle handle = Create(folder, name, access, OpenExisting, options | CompleteIfOplocked, null, 0x80, out status);
+                if (status != OplockBreakInProgress) return handle;
+                handle.Dispose();
+                if (attempt >= tries) throw new NtException(status);
+                Thread.Sleep(50);
+            }
         }
 
         // A file to read, opened without waiting for a program that holds it (an oplock): then it
@@ -26100,14 +26118,11 @@ namespace SimpleAdmin
         // for as long as it likes.
         public static SafeFileHandle OpenWithoutWaiting(SafeFileHandle folder, string name, uint access, uint options)
         {
-            uint status;
-            SafeFileHandle handle = Create(folder, name, access, OpenExisting, options | OpenReparsePoint | CompleteIfOplocked, null, 0x80, out status);
-            if (status == OplockBreakInProgress) { handle.Dispose(); throw new NtException(status); }
-            return handle;
+            return OpenNotWaiting(folder, name, access, options | OpenReparsePoint, 1);
         }
 
         // A file kept in the cloud, opened so that Windows fetches it. Only for one just seen to be a file.
-        public static SafeFileHandle OpenAway(SafeFileHandle file, uint access) { return Create(file, "", access, OpenExisting, FileOnly, null, 0x80); }
+        public static SafeFileHandle OpenAway(SafeFileHandle file, uint access) { return OpenNotWaiting(file, "", access, FileOnly, 10); }
 
         public static SafeFileHandle MakeFile(SafeFileHandle folder, string name, uint access, byte[] security)
         {
@@ -26410,28 +26425,66 @@ namespace SimpleAdmin
             rootPath = Regex.IsMatch(root, "^[A-Za-z]:$") ? root + @"\" : Path.GetFullPath(root);
             try { Pin(); }
             catch (NtException) { }  // not there: each request says so (and learns it once it is)
+            catch (ApiException) { }  // a link: each request refuses it
         }
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetLongPathNameW(string shortPath, StringBuilder longPath, int size);
+
+        // The configured path with short (8.3) names written out, as Windows gives a final path.
+        static string LongPath(string path)
+        {
+            if (path.IndexOf('~') < 0) return path;
+            StringBuilder sb = new StringBuilder(33000);
+            int n = GetLongPathNameW(path, sb, sb.Capacity);
+            return n > 0 && n < sb.Capacity ? sb.ToString() : path;
+        }
+
+        static bool SamePath(string a, string b) { return string.Equals(a.TrimEnd('\\'), b.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase); }
+
+        // A disk mounted in a folder, rather than a link (opened as itself).
+        static bool IsVolumeLink(SafeFileHandle link)
+        {
+            try { return Encoding.Unicode.GetString(NtFile.LinkData(link), 16, 22) == @"\??\Volume{"; }
+            catch (NtException) { return false; }
+            catch (ArgumentException) { return false; }
+        }
+
+        // Learns the root, never through a link: the root opened as itself must be the configured
+        // folder (its final path, so a link in a folder above it is refused too), and not a link
+        // itself unless it is a disk mounted in that folder.
         void Pin()
         {
             lock (pinning)
             {
                 if (rootId != null) return;
-                using (SafeFileHandle h = NtFile.OpenRoot(rootPath, false))
+                string wanted = LongPath(rootPath);
+                using (SafeFileHandle h = NtFile.OpenRoot(wanted, true))
                 {
-                    string final = NtFile.PathOf(h);
+                    string at = NtFile.PathOf(h);
+                    if (at == null || !SamePath(at, wanted)) throw RootIsLink();
+                    FileFacts f = NtFile.Facts(h);
+                    bool mount = (f.Attributes & 0x400) != 0;
+                    if (mount && (f.Tag != 0xA0000003 || !IsVolumeLink(h))) throw RootIsLink();
                     string id;
-                    try { id = NtFile.Identity(h); }
-                    catch (NtException) { id = ""; }
-                    bool mount;
-                    using (SafeFileHandle own = NtFile.OpenRoot(final ?? rootPath, true)) mount = (NtFile.Facts(own).Attributes & 0x400) != 0;
-                    if (final != null) rootPath = final;
-                    rootPathKnown = final != null;
+                    using (SafeFileHandle disk = mount ? NtFile.OpenRoot(wanted, false) : null)
+                    {
+                        try { id = NtFile.Identity(disk ?? h); }
+                        catch (NtException) { id = ""; }
+                    }
+                    rootPath = at;
+                    rootPathKnown = true;
                     rootMount = mount;
                     rootParts = null;
                     rootId = id;
                 }
             }
+        }
+
+        static ApiException RootIsLink()
+        {
+            return new ApiException(403, "outside_root",
+                "FILE_ROOT is a link, or goes through one, so SimpleAdmin won't use it. Set FILE_ROOT to the folder the link points to.");
         }
 
         static ApiException RootChanged()
@@ -26470,7 +26523,7 @@ namespace SimpleAdmin
             {
                 case 0xC0000034: case 0xC000003A: case 0xC000000F: case 0xC0000056: case 0xC0000123: return NotFound();
                 case 0xC0000022: case 0xC0000061: case 0xC0000121: return Denied(doing);
-                case 0xC0000043: case 0xC0000054: return InUse(doing);
+                case 0xC0000043: case 0xC0000054: case NtFile.OplockBreakInProgress: return InUse(doing);
                 case 0xC0000035: return Exists();
                 case 0xC0000033: case 0xC0000106: return new ApiException(400, "bad_name", "Windows can't use that name here.");
                 case 0xC0000101: return new ApiException(409, "not_empty", "The folder isn't empty.");
@@ -26680,21 +26733,22 @@ namespace SimpleAdmin
             try
             {
                 FileFacts f = Try(doing, delegate { return NtFile.Facts(h); });
+                if (rootPathKnown)
+                {
+                    // where the root itself is (not followed), so a link above it is caught too
+                    string at = NtFile.PathOf(h);
+                    if (at == null || !SamePath(at, path)) throw RootChanged();
+                }
                 if ((f.Attributes & 0x400) != 0)
                 {
                     // only a disk mounted there at start is gone through, to that disk
-                    if (!rootMount || f.Tag != 0xA0000003) throw RootChanged();
+                    if (!rootMount || f.Tag != 0xA0000003 || !IsVolumeLink(h)) throw RootChanged();
                     SafeFileHandle followed = Try(doing, delegate { return NtFile.OpenRoot(path, false); });
                     h.Dispose();
                     h = followed;
                 }
                 else if (rootMount) throw RootChanged();
                 if (id.Length > 0 && Try(doing, delegate { return NtFile.Identity(h); }) != id) throw RootChanged();
-                if (rootPathKnown)
-                {
-                    string at = NtFile.PathOf(h);
-                    if (at == null || !string.Equals(at.TrimEnd('\\'), path.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) throw RootChanged();
-                }
                 return h;
             }
             catch (Exception) { h.Dispose(); throw; }

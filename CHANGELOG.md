@@ -4,10 +4,10 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
-- Windows: Fixed (security): Files checks on every request that `FILE_ROOT` is still the folder it was at start, so a local user who swaps it (or a folder above it) for a link can't send saves, uploads, deletes or downloads somewhere else. A root that was moved or replaced is refused with a message.
+- Windows: Fixed (security): Files checks on every request that `FILE_ROOT` is still the folder it was at start, so a local user who swaps it (or a folder above it) for a link can't send saves, uploads, deletes or downloads somewhere else. A root that was moved or replaced is refused with a message, and so is a `FILE_ROOT` that is a link or goes through one (set it to the folder the link points to).
 - Fixed (security): the editor saves only over the very file it opened. Another file put at the same name, even with the same size and time, is refused as changed. On Windows the saved file takes its permissions and extra streams from that file, never from whatever is at the name by then.
 - Fixed (security): a folder listing shows at most 50,000 items and reads for at most 10 seconds, and says when it stopped early; links found after 5 seconds are shown as links without being followed. On Windows a link more than 256 folders deep is not followed. A folder another account filled with links can no longer hold the server.
-- Windows: Fixed (security): a content search passes over a file another program holds (an oplock) instead of waiting for it, and a search stuck long past its 20 seconds no longer keeps others from searching.
+- Windows: Fixed (security): Files never waits for a program that holds a file (an oplock): a content search passes over it, and a download, save, copy or delete says the file is in use after half a second, and a search stuck long past its 20 seconds no longer keeps others from searching.
 
 ## 1.0.0 (2026-12-23)
 

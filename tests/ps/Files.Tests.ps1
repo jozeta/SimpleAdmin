@@ -117,6 +117,25 @@ Describe 'Files' {
             [IO.Directory]::Move("$base\moved", $root)
             $files.Listing('')['entries'][0]['name'] | Should -Be 'docs'
         }
+        It 'never takes a root that is a link, or goes through one' {
+            New-Link "$base\rootlink" $root
+            Get-Refusal { [SimpleAdmin.FileArea]::new("$base\rootlink").Listing('') } | Should -Be '403 outside_root'
+            New-Link "$base\up" $base
+            Get-Refusal { [SimpleAdmin.FileArea]::new("$base\up\root").NewFile('', 'x.txt') } | Should -Be '403 outside_root'
+            Get-Names $root | Should -Be 'docs'
+        }
+        It 'learns a root made after start, never through a link' {
+            $later = [SimpleAdmin.FileArea]::new("$base\later")
+            Get-Refusal { $later.Listing('') } | Should -Be '404 not_found'
+            New-Link "$base\later" $outside
+            Get-Refusal { $later.Listing('') } | Should -Be '403 outside_root'
+            Get-Refusal { $later.NewFile('', 'x.txt') } | Should -Be '403 outside_root'
+            Get-Names $outside | Should -Be 'secret.txt'
+            [IO.Directory]::Delete("$base\later")
+            [void](New-Item -ItemType Directory -Path "$base\later")
+            $later.NewFile('', 'x.txt')
+            Get-Names "$base\later" | Should -Be 'x.txt'
+        }
         It 'works in a root that is a whole disk' {
             $disk = [SimpleAdmin.FileArea]::new("$env:SystemDrive\")
             @($disk.Listing('')['entries']).Count | Should -BeGreaterThan 0

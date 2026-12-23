@@ -602,12 +602,14 @@ On Windows:
 - Each folder is opened relative to its parent's handle with `NtCreateFile` and `OBJ_DONT_REPARSE`,
   which refuses any link, also one an open folder is turned into meanwhile. Taking a free name is one
   step (no check followed by the act), also for folders and for rename.
-- `FILE_ROOT` is learnt once, at start (or when first found): its final path and which folder it is
-  (volume and file ID). Every request opens it again without following a link at its end and checks
-  both, so a root (or a folder above it) swapped for a link, or for another folder, is refused with
+- `FILE_ROOT` is learnt once, at start (or when first found), never through a link: a root that is
+  a link (other than a disk mounted in that folder) or whose final path differs from the configured
+  one (a link in a folder above it) is refused with `403 outside_root`; set `FILE_ROOT` to the
+  folder the link points to. What is learnt is its final path and which folder it is (volume and
+  file ID). Every request opens it again without following a link at its end and checks both, so a root (or a folder above it) swapped for a link, or for another folder, is refused with
   `403 outside_root` and nothing is done. A link more than 256 folders deep is never followed. A
-  content search passes over a file that another program holds with an oplock rather than wait for it,
-  and a search still running a minute after it started no longer counts against the 4 at once.
+  file another program holds with an oplock is never waited for: a content search passes over it,
+  and anything else tries again for half a second, then answers `409 in_use`. A search still running a minute after it started no longer counts against the 4 at once.
 - A file another program holds gives `409 in_use`. So does replacing one that is open in a program
   that doesn't share it. A read-only file is never replaced (`403 permission_denied`), also as
   administrator, but is deleted when asked.
