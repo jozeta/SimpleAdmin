@@ -153,6 +153,13 @@ Describe 'Passwords in the settings block' {
 Describe 'Get-SaCertificate' {
     BeforeAll {
         $script:stateDir = Join-Path ([IO.Path]::GetTempPath()) ('sa-cert-' + [guid]::NewGuid())
+        $script:made = @(); $script:others = @(); $script:dirs = @()
+        function New-StateDir {
+            $dir = Join-Path ([IO.Path]::GetTempPath()) ('sa-cert-' + [guid]::NewGuid())
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            $script:dirs += $dir
+            $dir
+        }
     }
     AfterAll {
         $meta = Join-Path $script:stateDir 'cert.json'
@@ -160,8 +167,8 @@ Describe 'Get-SaCertificate' {
             $thumb = [SimpleAdmin.Json]::Parse([IO.File]::ReadAllText($meta))['thumbprint']
             [void][SimpleAdmin.CertStore]::Delete($thumb)
         }
-        foreach ($t in $script:made) { [void][SimpleAdmin.CertStore]::Delete($t) }
-        Remove-Item -LiteralPath $script:stateDir -Recurse -Force -ErrorAction SilentlyContinue
+        foreach ($t in $script:made + $script:others) { [void][SimpleAdmin.CertStore]::Delete($t) }
+        foreach ($d in @($script:stateDir) + $script:dirs) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
     }
     It 'certificate created then reused' {
         $script:made = @()
@@ -184,6 +191,48 @@ Describe 'Get-SaCertificate' {
         $san = ($cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' }).Format($false)
         $san | Should -Match 'otherbox'
         $san | Should -Match '127\.0\.0\.1'
+    }
+    It 'replaces a cert.json that is a hard link or a symbolic link, never the file it leads to' {
+        $dir = New-StateDir
+        $victim = Join-Path $dir 'victim.txt'
+        [IO.File]::WriteAllText($victim, 'keep')
+        $meta = Join-Path $dir 'cert.json'
+        New-Item -ItemType HardLink -Path $meta -Value $victim | Out-Null
+        $cert = Get-SaCertificate -StateDir $dir -Hostnames @('localhost') -IPs @('127.0.0.1')
+        $script:made += $cert.Thumbprint
+        [IO.File]::ReadAllText($victim) | Should -BeExactly 'keep'
+        [SimpleAdmin.Json]::Parse([IO.File]::ReadAllText($meta))['thumbprint'] | Should -Be $cert.Thumbprint
+
+        $dir = New-StateDir
+        $meta = Join-Path $dir 'cert.json'
+        try { New-Item -ItemType SymbolicLink -Path $meta -Value $victim -ErrorAction Stop | Out-Null }
+        catch { Set-ItResult -Skipped -Because 'making a symbolic link needs administrator rights or developer mode'; return }
+        $cert = Get-SaCertificate -StateDir $dir -Hostnames @('localhost') -IPs @('127.0.0.1')
+        $script:made += $cert.Thumbprint
+        [IO.File]::ReadAllText($victim) | Should -BeExactly 'keep'
+        (Get-Item -LiteralPath $meta).LinkType | Should -BeNullOrEmpty
+    }
+    It 'removes no certificate it did not make, whatever cert.json names' {
+        $other = New-SelfSignedCertificate -CertStoreLocation 'Cert:\CurrentUser\My' -Subject 'CN=sa-test-other' -FriendlyName 'sa-test-other' `
+            -KeyAlgorithm 'ECDSA_nistP256' -NotAfter (Get-Date).AddDays(2) -ErrorAction Stop
+        $script:others += $other.Thumbprint
+        $dir = New-StateDir
+        [IO.File]::WriteAllText((Join-Path $dir 'cert.json'), '{"thumbprint":"' + $other.Thumbprint + '","names":[]}')
+        $cert = Get-SaCertificate -StateDir $dir -Hostnames @('localhost') -IPs @('127.0.0.1')
+        $script:made += $cert.Thumbprint
+        $cert.Thumbprint | Should -Not -Be $other.Thumbprint
+        Test-Path -LiteralPath "Cert:\CurrentUser\My\$($other.Thumbprint)" | Should -BeTrue
+    }
+    It 'serves no certificate it did not make, whatever cert.json names' {
+        $other = New-SelfSignedCertificate -CertStoreLocation 'Cert:\CurrentUser\My' -Subject 'CN=sa-test-other' -FriendlyName 'sa-test-other' `
+            -KeyAlgorithm 'ECDSA_nistP256' -NotAfter (Get-Date).AddDays(30) -TextExtension @('2.5.29.17={text}DNS=localhost&IPAddress=127.0.0.1') -ErrorAction Stop
+        $script:others += $other.Thumbprint
+        $dir = New-StateDir
+        [IO.File]::WriteAllText((Join-Path $dir 'cert.json'), '{"thumbprint":"' + $other.Thumbprint + '","names":["DNS=localhost","IPAddress=127.0.0.1"]}')
+        $cert = Get-SaCertificate -StateDir $dir -Hostnames @('localhost') -IPs @('127.0.0.1')
+        $script:made += $cert.Thumbprint
+        $cert.Thumbprint | Should -Not -Be $other.Thumbprint
+        $cert.FriendlyName | Should -Be 'SimpleAdmin'
     }
 }
 

@@ -1033,7 +1033,8 @@ or Windows PowerShell, in a pseudo-console (ConPTY; `501 not_supported` before W
 
 Implemented by both servers. The Terminal's saved commands, one list for everyone who signs in, kept in
 `STATE_DIR/terminal-commands.json` (mode 0600, the folder 0700; on Windows the file is
-for the account alone; written to a temporary file and
+for the account alone, read only when it is that account's file with one name, and otherwise
+counts as an empty list; written to a temporary file and
 renamed over the old one, never through a link). Feature `terminal`; the `POST` is refused in
 read-only mode like every change.
 

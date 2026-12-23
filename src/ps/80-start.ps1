@@ -42,6 +42,13 @@ function Invoke-SaMain {
         return 1
     }
     [SimpleAdmin.Log]::SetFile($settings.LogFile)
+    try {
+        # STATE_DIR is made private if missing; one another account could change is refused.
+        [SimpleAdmin.StateFolder]::Prepare($settings.StateDir)
+    } catch {
+        Write-SaLine ('Error: ' + (Get-SaInnermostMessage $_))
+        return 1
+    }
     if ($settings.Password -eq '') {
         Write-SaLine 'Warning: PASSWORD is empty. Anyone on the allowed networks can log in.'
     }

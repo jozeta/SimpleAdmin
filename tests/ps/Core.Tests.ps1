@@ -789,3 +789,69 @@ Describe 'LOG_FILE' {
         [IO.File]::ReadAllText($target) | Should -BeExactly 'keep'
     }
 }
+
+Describe 'Log.Printable' {
+    It 'replaces control characters, line and paragraph separators, and direction marks' {
+        foreach ($code in 0x0A, 0x0D, 0x1B, 0x85, 0x2028, 0x2029, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0xFEFF) {
+            [SimpleAdmin.Log]::Printable("a$([char]$code)b", 100) | Should -BeExactly 'a?b' -Because ('U+{0:X4}' -f $code)
+        }
+        $text = "r$([char]0xE4)ksm$([char]0xF6)rg$([char]0xE5)s 1"
+        [SimpleAdmin.Log]::Printable($text, 100) | Should -BeExactly $text
+        [SimpleAdmin.Log]::Printable('abcdef', 3) | Should -BeExactly 'abc'
+    }
+}
+
+Describe 'STATE_DIR' {
+    BeforeAll {
+        $script:base = Join-Path ([IO.Path]::GetTempPath()) ('sa-state-' + [guid]::NewGuid())
+        New-Item -ItemType Directory -Path $script:base | Out-Null
+        $script:me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        function Grant-Users([string]$Path, [string]$Rights) {
+            icacls $Path /grant "*S-1-5-32-545:$Rights" | Out-Null
+            $LASTEXITCODE | Should -Be 0
+        }
+    }
+    AfterAll { Remove-Item -LiteralPath $script:base -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'makes a missing folder for this account, SYSTEM and administrators only, and uses it again' {
+        $dir = Join-Path $script:base 'new\state'
+        [SimpleAdmin.StateFolder]::Prepare($dir)
+        $acl = Get-Acl -LiteralPath $dir
+        $acl.AreAccessRulesProtected | Should -BeTrue
+        $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value | Should -Be $script:me
+        $who = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+        ($who -join ',') | Should -Be ((@($script:me, 'S-1-5-18', 'S-1-5-32-544') | Sort-Object -Unique) -join ',')
+        { [SimpleAdmin.StateFolder]::Prepare($dir) } | Should -Not -Throw
+    }
+    It 'uses an existing folder that only this account and administrators can change, as 1.0.0 made it' {
+        $dir = Join-Path $script:base 'existing'
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        { [SimpleAdmin.StateFolder]::Prepare($dir) } | Should -Not -Throw
+        (Get-Acl -LiteralPath $dir).AreAccessRulesProtected | Should -BeFalse  # left as it was
+    }
+    It 'refuses a folder reached through a junction' {
+        $real = Join-Path $script:base 'real'
+        New-Item -ItemType Directory -Path $real | Out-Null
+        $junction = Join-Path $script:base 'junction'
+        New-Item -ItemType Junction -Path $junction -Value $real | Out-Null
+        { [SimpleAdmin.StateFolder]::Prepare($junction) } | Should -Throw '*STATE_DIR * can''t be used (it is reached through a link or junction, as *real)*'
+        { [SimpleAdmin.StateFolder]::Prepare((Join-Path $junction 'state')) } | Should -Throw '*link or junction*'
+    }
+    It 'refuses a folder another group can change, and one in a folder another group can change' {
+        $shared = Join-Path $script:base 'shared'
+        New-Item -ItemType Directory -Path $shared | Out-Null
+        Grant-Users $shared '(OI)(CI)M'
+        { [SimpleAdmin.StateFolder]::Prepare($shared) } | Should -Throw '*STATE_DIR * can''t be used (other accounts can change it: *). Choose a folder*'
+        { [SimpleAdmin.StateFolder]::Prepare((Join-Path $shared 'state')) } | Should -Throw "*other accounts can change *shared: *"
+        $parent = Join-Path $script:base 'parent'
+        New-Item -ItemType Directory -Path $parent | Out-Null
+        Grant-Users $parent '(DC)'  # may remove or rename what is in it
+        { [SimpleAdmin.StateFolder]::Prepare((Join-Path $parent 'state')) } | Should -Throw "*other accounts can change *parent: *"
+    }
+    It 'refuses a folder whose new files another group could change' {
+        $dir = Join-Path $script:base 'inherits'
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        Grant-Users $dir '(OI)(IO)M'
+        { [SimpleAdmin.StateFolder]::Prepare($dir) } | Should -Throw '*other accounts can change it*'
+    }
+}

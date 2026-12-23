@@ -6,6 +6,7 @@ namespace SimpleAdmin
     using System.Globalization;
     using System.IO;
     using System.Runtime.InteropServices;
+    using System.Security.AccessControl;
     using System.Security.Principal;
     using System.Text;
     using Microsoft.Win32.SafeHandles;
@@ -78,13 +79,21 @@ namespace SimpleAdmin
             Console.Out.Flush();
         }
 
-        // Request data made safe for one console line (no control characters).
+        // Request data made safe for one console line: no control characters, no line or paragraph
+        // separators (some viewers start a new line there) and no invisible format characters such
+        // as direction overrides (they change how the rest of the line reads).
         public static string Printable(string text, int limit)
         {
             if (text == null) return "";
             if (text.Length > limit) text = text.Substring(0, limit);
             StringBuilder sb = new StringBuilder(text.Length);
-            foreach (char c in text) sb.Append(char.IsControl(c) ? '?' : c);
+            foreach (char c in text)
+            {
+                UnicodeCategory kind = char.GetUnicodeCategory(c);
+                bool hidden = kind == UnicodeCategory.Control || kind == UnicodeCategory.LineSeparator
+                    || kind == UnicodeCategory.ParagraphSeparator || kind == UnicodeCategory.Format;
+                sb.Append(hidden ? '?' : c);
+            }
             return sb.ToString();
         }
     }
@@ -97,8 +106,8 @@ namespace SimpleAdmin
     // Administrators group, as 0.9.0 made it), and its permissions are left as they are.
     static class PrivateFile
     {
-        const uint AppendData = 0x4, ReadAttributes = 0x80, Delete = 0x10000, ReadControl = 0x20000, Synchronize = 0x100000;
-        const uint ShareReadWrite = 0x3, ShareAll = 0x7, OpenExisting = 3, OpenAlways = 4, AlreadyExists = 183;
+        const uint AppendData = 0x4, ReadAttributes = 0x80, Delete = 0x10000, ReadControl = 0x20000, Synchronize = 0x100000, GenericRead = 0x80000000;
+        const uint ShareRead = 0x1, ShareReadWrite = 0x3, ShareAll = 0x7, OpenExisting = 3, OpenAlways = 4, AlreadyExists = 183;
         // Open a link itself, not its target; a pipe's owner can't act as this account.
         const uint OpenReparsePoint = 0x200000, AnonymousPipes = 0x100000, BackupSemantics = 0x2000000;
         const uint TypeDisk = 1, AttributeDirectory = 0x10, AttributeReparsePoint = 0x400;
@@ -133,6 +142,8 @@ namespace SimpleAdmin
         static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInfo info);
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool WriteFile(SafeFileHandle handle, byte[] data, int length, out int written, IntPtr overlapped);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool ReadFile(SafeFileHandle handle, byte[] data, int length, out int read, IntPtr overlapped);
         [DllImport("kernel32.dll")]
         static extern IntPtr LocalFree(IntPtr memory);
         [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -140,8 +151,19 @@ namespace SimpleAdmin
         [DllImport("advapi32.dll")]
         static extern int GetSecurityInfo(SafeFileHandle handle, int type, uint what, out IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl, out IntPtr descriptor);
 
-        static void Check(bool ok) { if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error()); }
+        internal static void Check(bool ok) { if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error()); }
         static void Check(int error) { if (error != 0) throw new Win32Exception(error); }
+
+        // This account, and the owner it gives what it makes (run as administrator, the
+        // Administrators group, owner of 0.9.0's files).
+        internal static void Me(out SecurityIdentifier user, out SecurityIdentifier owner)
+        {
+            using (WindowsIdentity me = WindowsIdentity.GetCurrent())
+            {
+                user = me.User;
+                owner = me.Owner;
+            }
+        }
 
         public static SafeFileHandle Open(string path)
         {
@@ -161,11 +183,7 @@ namespace SimpleAdmin
                     throw new InvalidOperationException("its folder is reached through a link or junction, as " + reached);
             }
             SecurityIdentifier user, owner;
-            using (WindowsIdentity me = WindowsIdentity.GetCurrent())
-            {
-                user = me.User;
-                owner = me.Owner;  // run as administrator: the Administrators group, owner of 0.9.0's files
-            }
+            Me(out user, out owner);
             IntPtr mine = IntPtr.Zero;
             // Owned by this account, also run as administrator; this account alone, nothing inherited.
             Check(ConvertStringSecurityDescriptorToSecurityDescriptorW("O:" + user.Value + "D:P(A;;FA;;;" + user.Value + ")", 1, out mine, IntPtr.Zero));
@@ -184,17 +202,7 @@ namespace SimpleAdmin
                 Check(!handle.IsInvalid);
                 try
                 {
-                    FileInfo info = new FileInfo();
-                    bool regular = GetFileType(handle) == TypeDisk;
-                    if (regular) Check(GetFileInformationByHandle(handle, out info));
-                    // One link only: a planted hard link would name another file.
-                    if (!regular || (info.Attributes & (AttributeDirectory | AttributeReparsePoint)) != 0 || info.Links != 1)
-                        throw new InvalidOperationException("not a regular file with one name");
-                    string reached = FinalPath(handle);
-                    if (!string.Equals(reached, expected, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidOperationException("it is reached through a link or junction, as " + reached);
-                    if (!OwnedBy(handle, user, owner))
-                        throw new InvalidOperationException("it belongs to another account");
+                    Verify(handle, expected, user, owner);
                 }
                 catch
                 {
@@ -211,6 +219,63 @@ namespace SimpleAdmin
             {
                 if (!keep && handle != null && !handle.IsClosed) handle.Dispose();
                 LocalFree(mine);
+            }
+        }
+
+        // A regular file with one name (a planted hard link would name another file), reached by
+        // exactly the path expected and owned by this account; its size.
+        static long Verify(SafeFileHandle handle, string expected, SecurityIdentifier user, SecurityIdentifier owner)
+        {
+            FileInfo info = new FileInfo();
+            bool regular = GetFileType(handle) == TypeDisk;
+            if (regular) Check(GetFileInformationByHandle(handle, out info));
+            if (!regular || (info.Attributes & (AttributeDirectory | AttributeReparsePoint)) != 0 || info.Links != 1)
+                throw new InvalidOperationException("not a regular file with one name");
+            string reached = FinalPath(handle);
+            if (!string.Equals(reached, expected, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("it is reached through a link or junction, as " + reached);
+            if (!OwnedBy(handle, user, owner))
+                throw new InvalidOperationException("it belongs to another account");
+            return ((long)info.SizeHigh << 32) | info.SizeLow;
+        }
+
+        // The whole of a file kept by this account (cert.json, the saved Terminal commands), by the
+        // same rules as Open, so a file another account put there, or a link to one, is never
+        // taken for this account's own. Null when there is no such file.
+        public static byte[] Read(string path, int max)
+        {
+            string full = Path.GetFullPath(path);
+            string folder = Path.GetDirectoryName(full);
+            if (string.IsNullOrEmpty(folder) || string.IsNullOrEmpty(Path.GetFileName(full)))
+                throw new InvalidOperationException("not a file path");
+            SafeFileHandle handle = CreateFileW(full, GenericRead | ReadAttributes | ReadControl | Synchronize,
+                ShareRead, IntPtr.Zero, OpenExisting, OpenReparsePoint | AnonymousPipes, IntPtr.Zero);
+            if (handle.IsInvalid)
+            {
+                int error = Marshal.GetLastWin32Error();
+                handle.Dispose();
+                if (error == 2 || error == 3) return null;  // no such file or folder
+                throw new Win32Exception(error);
+            }
+            using (handle)
+            {
+                SecurityIdentifier user, owner;
+                Me(out user, out owner);
+                long size = Verify(handle, Path.Combine(LongName(folder), Path.GetFileName(full)), user, owner);
+                if (size > max) throw new InvalidOperationException("it is larger than " + max + " bytes");
+                using (MemoryStream data = new MemoryStream())
+                {
+                    byte[] buffer = new byte[65536];
+                    int read;
+                    while (true)
+                    {
+                        Check(ReadFile(handle, buffer, buffer.Length, out read, IntPtr.Zero));
+                        if (read == 0) break;
+                        data.Write(buffer, 0, read);
+                        if (data.Length > max) throw new InvalidOperationException("it is larger than " + max + " bytes");
+                    }
+                    return data.ToArray();
+                }
             }
         }
 
@@ -238,7 +303,7 @@ namespace SimpleAdmin
         }
 
         // The path Windows reached the open file or folder by, as C:\... or \\server\share\...
-        static string FinalPath(SafeFileHandle handle)
+        internal static string FinalPath(SafeFileHandle handle)
         {
             StringBuilder sb = new StringBuilder(1024);
             int n = GetFinalPathNameByHandleW(handle, sb, sb.Capacity, 0);
@@ -251,7 +316,7 @@ namespace SimpleAdmin
         }
 
         // A path with its short (8.3) names written out, as Windows' own temp folder may have them.
-        static string LongName(string path)
+        internal static string LongName(string path)
         {
             StringBuilder sb = new StringBuilder(1024);
             int n = GetLongPathNameW(path, sb, sb.Capacity);
@@ -270,6 +335,201 @@ namespace SimpleAdmin
                 return found.Equals(user) || found.Equals(owner);
             }
             finally { LocalFree(descriptor); }
+        }
+    }
+
+    // STATE_DIR, where cert.json and the saved Terminal commands are kept. No other local account
+    // may change it, or a file put there would be taken for this account's own, and a folder
+    // swapped for a junction would send what is written there into another file. A new folder is
+    // made private (this account, SYSTEM and Administrators, nothing inherited); an existing one,
+    // such as 1.0.0's default in %LOCALAPPDATA%, is used only when it is reached by its own path
+    // and neither it nor a folder above it can be changed by another account.
+    public static class StateFolder
+    {
+        const uint ReadAttributes = 0x80, ReadControl = 0x20000;
+        const uint ShareReadWrite = 0x3, ShareAll = 0x7, OpenExisting = 3, BackupSemantics = 0x2000000;
+        const int AlreadyExists = 183;
+        const int WriteData = 0x2, AppendData = 0x4, WriteEa = 0x10, DeleteChild = 0x40, WriteAttributes = 0x100;
+        const int Delete = 0x10000, WriteDac = 0x40000, WriteOwner = 0x80000, GenericAll = 0x10000000, GenericWrite = 0x40000000;
+        // Adds, removes or changes what is in the folder, or the folder itself.
+        const int ChangesFolder = WriteData | AppendData | WriteEa | DeleteChild | WriteAttributes | Delete | WriteDac | WriteOwner | GenericAll | GenericWrite;
+        // Moves or removes a folder inside this one, or this one itself.
+        const int MovesChild = DeleteChild | WriteDac | WriteOwner | GenericAll, MovesItself = Delete;
+        const string TrustedInstaller = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct SecurityAttributes { public int Length; public IntPtr Descriptor; public int Inherit; }
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern bool CreateDirectoryW(string name, ref SecurityAttributes security);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern bool MoveFileExW(string from, string to, uint flags);
+        [DllImport("kernel32.dll")]
+        static extern IntPtr LocalFree(IntPtr memory);
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string sddl, uint revision, out IntPtr descriptor, IntPtr size);
+
+        // Makes STATE_DIR if it is missing and checks it; throws with what to do when it can't be used.
+        public static void Prepare(string path)
+        {
+            string full = Full(path);
+            try
+            {
+                if (!Directory.Exists(full)) Create(full);
+                if (!Directory.Exists(full)) throw new InvalidOperationException("it is not a folder");
+                using (OpenFolder(full, ShareAll)) { }
+                CheckAccess(full);
+            }
+            catch (Exception e)
+            {
+                throw new InvalidOperationException("STATE_DIR " + full + " can't be used (" + e.Message.Trim().TrimEnd('.') + "). " +
+                    "Choose a folder that only this account and administrators can change, or leave STATE_DIR empty for " +
+                    "%LOCALAPPDATA%\\SimpleAdmin.");
+            }
+        }
+
+        // A file kept in STATE_DIR, or null when there is none; see PrivateFile.Read.
+        public static byte[] ReadFile(string folder, string name, int max)
+        {
+            return PrivateFile.Read(Path.Combine(Full(folder), name), max);
+        }
+
+        // Replaces a file in STATE_DIR at once: written privately beside it, then renamed over it.
+        // The folder is checked again and held open without delete sharing until the rename is
+        // done, so it can't be moved away or swapped for a junction in between; the rename itself
+        // replaces a link at the name, never what it points to.
+        public static void WriteFile(string folder, string name, byte[] data)
+        {
+            Prepare(folder);
+            string full = Full(folder);
+            string target = Path.Combine(full, name);
+            string temporary = Path.Combine(full, Path.GetFileNameWithoutExtension(name) + "-" + Guid.NewGuid().ToString("N") + ".tmp");
+            using (OpenFolder(full, ShareReadWrite))
+            {
+                try
+                {
+                    PrivateFile.Append(temporary, data);
+                    // written through to the disk
+                    PrivateFile.Check(MoveFileExW(temporary, target, 1 | 8));
+                }
+                catch (Exception)
+                {
+                    try { File.Delete(temporary); } catch (Exception) { }
+                    throw;
+                }
+            }
+        }
+
+        static string Full(string path)
+        {
+            string full = Path.GetFullPath(path);
+            string root = Path.GetPathRoot(full);
+            if (full.Length > root.Length) full = full.TrimEnd('\\');
+            return full;
+        }
+
+        static void Create(string full)
+        {
+            string parent = Path.GetDirectoryName(full);
+            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+            SecurityIdentifier user, owner;
+            PrivateFile.Me(out user, out owner);
+            IntPtr descriptor;
+            PrivateFile.Check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                "O:" + user.Value + "D:P(A;OICI;FA;;;" + user.Value + ")(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", 1, out descriptor, IntPtr.Zero));
+            try
+            {
+                SecurityAttributes security = new SecurityAttributes();
+                security.Length = Marshal.SizeOf(typeof(SecurityAttributes));
+                security.Descriptor = descriptor;
+                if (!CreateDirectoryW(full, ref security))
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    if (error != AlreadyExists) throw new Win32Exception(error);
+                }
+            }
+            finally { LocalFree(descriptor); }
+        }
+
+        // The folder, opened only if Windows reaches it by exactly this path (no junction or link
+        // anywhere on the way).
+        static SafeFileHandle OpenFolder(string full, uint share)
+        {
+            SafeFileHandle folder = CreateFileW(full, ReadAttributes | ReadControl, share, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
+            if (folder.IsInvalid)
+            {
+                int error = Marshal.GetLastWin32Error();
+                folder.Dispose();
+                throw new Win32Exception(error);
+            }
+            try
+            {
+                string reached = PrivateFile.FinalPath(folder);
+                if (!string.Equals(reached.TrimEnd('\\'), PrivateFile.LongName(full).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("it is reached through a link or junction, as " + reached);
+                return folder;
+            }
+            catch
+            {
+                folder.Dispose();
+                throw;
+            }
+        }
+
+        static void CheckAccess(string full)
+        {
+            SecurityIdentifier user, owner;
+            PrivateFile.Me(out user, out owner);
+            // The folder itself, also what its new files and folders would inherit.
+            Inspect(full, full, ChangesFolder, true, user, owner);
+            // Every folder above it: nobody else may move the folder below it away, or itself.
+            for (string above = Path.GetDirectoryName(full); !string.IsNullOrEmpty(above); above = Path.GetDirectoryName(above))
+            {
+                bool root = Path.GetDirectoryName(above) == null;
+                Inspect(above, full, root ? MovesChild : MovesChild | MovesItself, false, user, owner);
+            }
+        }
+
+        static void Inspect(string folder, string stateDir, int rights, bool inherited, SecurityIdentifier user, SecurityIdentifier owner)
+        {
+            string which = folder == stateDir ? "it" : folder;
+            RawSecurityDescriptor security;
+            using (SafeFileHandle handle = CreateFileW(folder, ReadControl, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero))
+            {
+                if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                security = new RawSecurityDescriptor(NtFile.Security(handle, 1 | 4), 0);  // owner and permissions
+            }
+            if (security.Owner == null || !Trusted(security.Owner, user, owner))
+                throw new InvalidOperationException(which + " belongs to " + Name(security.Owner));
+            if (security.DiscretionaryAcl == null)
+                throw new InvalidOperationException("every account can change " + which);
+            foreach (GenericAce ace in security.DiscretionaryAcl)
+            {
+                QualifiedAce allowed = ace as QualifiedAce;
+                if (allowed == null || allowed.AceQualifier != AceQualifier.AccessAllowed) continue;
+                // An entry only passed on to what is made inside counts for STATE_DIR, not for a folder above.
+                if (!inherited && (allowed.AceFlags & AceFlags.InheritOnly) != 0) continue;
+                if ((allowed.AccessMask & rights) == 0 || Trusted(allowed.SecurityIdentifier, user, owner)) continue;
+                throw new InvalidOperationException("other accounts can change " + which + ": " + Name(allowed.SecurityIdentifier));
+            }
+        }
+
+        static bool Trusted(SecurityIdentifier sid, SecurityIdentifier user, SecurityIdentifier owner)
+        {
+            if (sid.Equals(user) || sid.Equals(owner)) return true;
+            if (sid.IsWellKnown(WellKnownSidType.LocalSystemSid) || sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid)) return true;
+            // Whoever makes something inside (and the owner) gets these: no one else.
+            if (sid.IsWellKnown(WellKnownSidType.CreatorOwnerSid) || sid.IsWellKnown(WellKnownSidType.CreatorGroupSid) || sid.Value == "S-1-3-4") return true;
+            return sid.Value == TrustedInstaller;
+        }
+
+        static string Name(SecurityIdentifier sid)
+        {
+            if (sid == null) return "no account";
+            try { return sid.Translate(typeof(NTAccount)).Value; }
+            catch (Exception) { return sid.Value; }
         }
     }
 }

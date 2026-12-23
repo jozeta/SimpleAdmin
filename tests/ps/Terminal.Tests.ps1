@@ -99,6 +99,24 @@ Describe 'Saved commands' {
         $store.Read()['version'] | Should -Be 0
         [IO.Directory]::Delete($file)
     }
+    It 'ignores a file with a second name, and replaces only its own name' {
+        [void]$store.Replace(0, (ConvertTo-List '[{"name":"a","command":"dir"}]'))
+        $store.Read()['version'] | Should -Be 1
+        $other = Join-Path $TestDrive ([Guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType HardLink -Path $other -Value $file)
+        $store.Read()['version'] | Should -Be 0
+        [void]$store.Replace(0, (ConvertTo-List '[{"name":"b","command":"dir"}]'))
+        $store.Read()['commands'][0]['name'] | Should -Be 'b'
+        [IO.File]::ReadAllText($other) | Should -Match '"name": *"a"'
+    }
+    It 'ignores a file another account owns' {
+        [void](New-Item -ItemType Directory $dir)
+        [IO.File]::WriteAllText($file, '{"version":4,"commands":[{"name":"a","command":"dir"}]}')
+        $store.Read()['version'] | Should -Be 4
+        icacls $file /setowner '*S-1-5-32-545' 2>&1 | Out-Null  # the Users group
+        if ($LASTEXITCODE -ne 0) { Set-ItResult -Skipped -Because 'giving a file to another account needs administrator rights'; return }
+        $store.Read()['version'] | Should -Be 0
+    }
     It 'takes names and commands up to their limits, counted in characters' {
         $smile = [char]::ConvertFromUtf32(0x1F600)
         [void]$store.Replace(0, (ConvertTo-List ('[{"name":"' + $smile * 60 + '","command":"' + 'a' * 2000 + '"}]')))

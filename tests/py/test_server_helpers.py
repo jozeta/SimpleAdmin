@@ -77,6 +77,18 @@ class HostTests(unittest.TestCase):
         self.assertFalse(ok("https://127.0.0.1:8443", None, allowed, 8443, "https"))
 
 
+class PrintableTests(unittest.TestCase):
+    def test_line_breaks_and_direction_marks_are_replaced(self):
+        # Line and paragraph separators would start a forged line in some log viewers, and
+        # direction marks and overrides would change how the rest of the line reads.
+        for ch in "\n\r\x1b\x85\u2028\u2029\u200e\u200f\u202a\u202b\u202c\u202d\u202e" \
+                  "\u2066\u2067\u2068\u2069\ufeff":
+            self.assertEqual(sa._printable("a" + ch + "b"), "a?b", repr(ch))
+        text = "r\u00e4ksm\u00f6rg\u00e5s \U0001F600"
+        self.assertEqual(sa._printable(text), text)
+        self.assertEqual(sa._printable("x" * 300), "x" * 200)
+
+
 class RefusalLogTests(unittest.TestCase):
     def test_one_line_per_ip_per_window_with_count(self):
         clock = Clock()
