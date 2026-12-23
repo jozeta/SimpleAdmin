@@ -70,6 +70,7 @@ LOG_REGEX_ENTRY_S = 1.0  # longest a regular expression may take on one entry
 LOG_SLOT_WAIT_S = LOG_READ_LIMIT_S + 10
 LOG_MAX_WAITING = 4  # searches waiting for a slot; more are told the log is busy
 LOG_MAX_LAST_S = 400 * 86400
+LOG_MAX_AHEAD_S = 86400  # since and until are held to 1970 .. a day from now
 LOG_MAX_FOLLOWS = 4       # logs followed at once (WS /ws/logs)
 LOG_FOLLOW_BATCH = 200    # entries sent at most every LOG_FOLLOW_EVERY_S
 LOG_FOLLOW_EVERY_S = 0.5
@@ -161,6 +162,8 @@ def parse_log_query(raw, now=None):
                                                                                       "since")
     if out["since"] > out["until"]:
         raise _log_bad("since must be before until.")
+    for name in ("since", "until"):  # nothing is logged before 1970 or after tomorrow
+        out[name] = min(max(out[name], 0.0), float(now) + LOG_MAX_AHEAD_S)
     levels = raw.get("levels")
     names = LOG_DEFAULT_LEVELS if levels is None else [x.strip() for x in levels.split(",")]
     if not names or not all(n in LOG_LEVELS for n in names):
@@ -518,6 +521,8 @@ def summary_bucket(span):
     for size in _BUCKETS:
         if span / size <= 60:
             return size
+    if not span < 1e15:  # far past any range a query can give
+        span = 1e15
     return math.ceil(span / 60 / 86400) * 86400  # whole days, however long the range
 
 
@@ -528,8 +533,10 @@ def log_summary(entries, q, deadline=None, cap=LOG_SUMMARY_CAP, stop=None):
     since, until = q["since"], q["until"]
     size = summary_bucket(until - since)
     first = math.floor(since / size) * size
-    buckets = [{"t": first + i * size, "counts": {}}
-               for i in range(int((until - first) // size) + 1)]
+    count = int((until - first) // size) + 1
+    if not 1 <= count <= 61:
+        raise _log_bad("The range is too long to count.")
+    buckets = [{"t": first + i * size, "counts": {}} for i in range(count)]
     levels, sources = collections.Counter(), collections.Counter()
     total, partial, reached, last, untimed = 0, None, None, None, 0
     helper = matches = None

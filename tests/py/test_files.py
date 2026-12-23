@@ -94,6 +94,27 @@ class ListingTests(Tree):
         text = repr(self.area.listing("docs"))
         self.assertNotIn(self.root, text)
 
+    def test_listing_stops_at_its_limit_and_says_so(self):
+        self.assertIs(self.area.listing("")["truncated"], False)
+        for i in range(5):
+            self.write(f"docs/deep/f{i}", "x")
+        old = sa.MAX_LIST_ENTRIES
+        sa.MAX_LIST_ENTRIES = 3
+        self.addCleanup(setattr, sa, "MAX_LIST_ENTRIES", old)
+        body = self.area.listing("docs/deep")
+        self.assertIs(body["truncated"], True)
+        self.assertEqual(len(body["entries"]), 3)
+
+    def test_links_are_shown_unresolved_once_the_time_for_them_is_spent(self):
+        old = sa.LIST_LINK_SECONDS
+        sa.LIST_LINK_SECONDS = 0
+        self.addCleanup(setattr, sa, "LIST_LINK_SECONDS", old)
+        body = self.area.listing("")
+        by = {e["name"]: e for e in body["entries"]}
+        link = by["docs-link"]
+        self.assertEqual((link["type"], link["link"], link["link_to"]), ("link", True, None))
+        self.assertEqual(by["docs"]["type"], "dir")
+
     def test_root_name_is_the_roots_own_name_only(self):
         self.assertEqual(self.area.listing("docs")["root_name"], "root")
         self.assertEqual(sa.FileArea("/").listing("")["root_name"], "/")
@@ -291,6 +312,8 @@ class TextTests(Tree):
         self.assertEqual(body["text"], "hello\n")
         self.assertEqual(body["size"], 6)
         self.assertRegex(body["mtime_ns"], r"^\d+$")
+        st = os.stat(os.path.join(self.root, "docs", "a.txt"))
+        self.assertEqual(body["file_id"], f"{st.st_dev}:{st.st_ino}")
 
     def test_not_text_and_too_large(self):
         self.refused(self.area.read_text, "b.bin", codes=("not_text",))
@@ -313,6 +336,21 @@ class TextTests(Tree):
         self.area.write_text("docs/a.txt", "forced\n", None)
         with open(path) as f:
             self.assertEqual(f.read(), "forced\n")
+
+    def test_save_refuses_another_file_with_the_same_size_and_time(self):
+        body = self.area.read_text("docs/a.txt")
+        expect = {"mtime_ns": body["mtime_ns"], "size": body["size"], "file_id": body["file_id"]}
+        path = os.path.join(self.root, "docs", "a.txt")
+        st = os.stat(path)
+        os.rename(path, path + ".old")
+        self.write("docs/a.txt", "HELLO\n")  # as long as the old one, with its time
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.refused(self.area.write_text, "docs/a.txt", "mine\n", expect, codes=("changed",))
+        with open(path) as f:
+            self.assertEqual(f.read(), "HELLO\n")
+        saved = self.area.write_text("docs/a.txt", "x\n", None)
+        st = os.stat(path)
+        self.assertEqual(saved["file_id"], f"{st.st_dev}:{st.st_ino}")
 
     def test_save_new_file_and_limits(self):
         self.area.write_text("docs/new.txt", "n\n", None)

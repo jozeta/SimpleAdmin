@@ -4,6 +4,26 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+## 1.0.1 (2026-12-23)
+
+Security fixes from a full review of the Windows server; where the macOS/Linux server had the same weakness, it is fixed there too.
+
+- Fixed (security): Logs holds a search's From and To to the range from 1970 to a day from now, so a far-off time can no longer make the overview set aside memory for millions of time slots (on Windows, the slot size could wrap round). Both servers answer the same.
+- Fixed (security): **Lock** with **End sessions** ends the user's programs round after round until none is left (for about 5 seconds at most), each round first stopping them all so a program that keeps starting copies of itself can no longer get away, and says so when one is still running after being ended. Before, it ended the programs it found once. It first stops what could start their programs again (on Linux it turns lingering off and ends their systemd manager, and **Unlock** turns lingering back on for a user who had it, so their services that run without a login come back; on macOS it boots out their launchd agents), and on Linux programs get up to 5 seconds to close by themselves first, so they can save their work.
+- Windows (security): `STATE_DIR` is made readable and changeable only by the account running SimpleAdmin, SYSTEM and administrators when it is created, and SimpleAdmin refuses to start, saying why, when `STATE_DIR` is reached through a junction or link, or when another account can change it or move a folder above it. The default `%LOCALAPPDATA%\SimpleAdmin`, also one made by 1.0.0, keeps working.
+- Windows (security): `cert.json` is written beside itself and renamed into place, so a link at its name can no longer send the write into another file, and it is read only when it is a file of the account running SimpleAdmin.
+- Windows (security): when the certificate is renewed, the old one is removed only if SimpleAdmin made it, so a changed `cert.json` can no longer have another certificate and its key deleted (or served).
+- Windows (security): the Terminal's saved commands are read only from a file of the account running SimpleAdmin with one name; any other file counts as no saved commands, with a warning in the console, and the next save replaces it.
+- Windows (security): a save of the Terminal's commands keeps `STATE_DIR` open until the new file is in place, so the folder can't be swapped for a junction in between.
+- Windows (security): the console and `LOG_FILE` replace line and paragraph separators and invisible direction marks in names and other request data, as they already did control characters, so a file name can't fake a log line or reorder one.
+- Windows (security): Files checks on every request that `FILE_ROOT` is still the folder it was at start, so a local user who swaps it (or a folder above it) for a link can't send saves, uploads, deletes or downloads somewhere else. A root that was moved or replaced is refused with a message, and so is a `FILE_ROOT` that is a link or goes through one (set it to the folder the link points to).
+- Fixed (security): the editor saves only over the very file it opened. Another file put at the same name, even with the same size and time, is refused as changed. On Windows the saved file takes its permissions and extra streams from that file, never from whatever is at the name by then.
+- Fixed (security): a folder listing shows at most 50,000 items and reads for at most 10 seconds, and says when it stopped early; links found after 5 seconds are shown as links without being followed. On Windows a link more than 256 folders deep is not followed. A folder another account filled with links can no longer hold the server.
+- Windows (security): Files never waits for a program that holds a file (an oplock): a content search passes over it, and a download, save, copy or delete says the file is in use after half a second, and a search stuck long past its 20 seconds no longer keeps others from searching.
+- Fixed (security): a connection that hasn't signed in gets one answer and is then closed, and such connections can take only part of the connection places (40 of 64 in all, 12 per address; an address that is signed in may use the rest), so a device on the network that never signs in can no longer keep the owner's browser out. All link-local IPv6 addresses count as one address.
+- Fixed (security): with an IPv4 `BIND` (the default `0.0.0.0`, or `127.0.0.1`), SimpleAdmin also holds the port's IPv6 side, so another user on the computer can't answer `https://localhost:8443` or the computer's name over IPv6 with a fake login page. If another program already has it, SimpleAdmin says so and doesn't start.
+- Windows (security): the temporary firewall rule lets in only SimpleAdmin's own PowerShell and only the networks `ALLOWED_NETWORKS` admits, and it is also removed when the console window is closed.
+
 ## 1.0.0 (2026-12-23)
 
 - Windows: Files and Processes match a path written with short (8.3) names, such as `C:\Users\RUNNER~1`, to `FILE_ROOT`, so a link inside the root opens and **Go to file** works there.

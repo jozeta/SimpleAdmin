@@ -40,6 +40,7 @@ namespace SimpleAdmin
         public string Name;
         public uint Attributes, Tag, Links;
         public long Size, Created, Written, Changed;  // times as Windows counts them (FILETIME)
+        public string Id;  // which file it is (NtFile.Identity), where it was asked for
 
         const uint Directory = 0x10, Device = 0x40, Reparse = 0x400;
         const uint Surrogate = 0x20000000;  // a reparse tag that stands for another place
@@ -66,7 +67,8 @@ namespace SimpleAdmin
         public const uint ReadData = 0x1, WriteData = 0x2, ReadAttributes = 0x80, WriteAttributes = 0x100, Delete = 0x10000, ReadControl = 0x20000, WriteDac = 0x40000;
         const uint Synchronize = 0x100000;
         public const uint FolderOnly = 0x1, FileOnly = 0x40;
-        const uint SynchronousIo = 0x20, OpenReparsePoint = 0x200000;
+        const uint SynchronousIo = 0x20, OpenReparsePoint = 0x200000, CompleteIfOplocked = 0x100;
+        public const uint OplockBreakInProgress = 0x108;
         const uint CaseInsensitive = 0x40, DontReparse = 0x1000;
         const uint OpenExisting = 1, CreateNew = 2;
         public const uint Encrypted = 0x4000;
@@ -105,6 +107,13 @@ namespace SimpleAdmin
 
         static SafeFileHandle Create(SafeFileHandle folder, string name, uint access, uint disposition, uint options, byte[] security, uint attributes)
         {
+            uint status;
+            return Create(folder, name, access, disposition, options, security, attributes, out status);
+        }
+
+        // status: how it went, also when it went well (a success code other than 0 says more).
+        static SafeFileHandle Create(SafeFileHandle folder, string name, uint access, uint disposition, uint options, byte[] security, uint attributes, out uint status)
+        {
             IntPtr text = Marshal.StringToHGlobalUni(name), nameMemory = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(UnicodeString)));
             GCHandle securityPin = new GCHandle();
             bool held = false;
@@ -127,7 +136,7 @@ namespace SimpleAdmin
                 }
                 SafeFileHandle handle;
                 IoStatus io;
-                uint status = NtCreateFile(out handle, access | Synchronize, ref o, out io, IntPtr.Zero, attributes, 7, disposition, options | SynchronousIo, IntPtr.Zero, 0);
+                status = NtCreateFile(out handle, access | Synchronize, ref o, out io, IntPtr.Zero, attributes, 7, disposition, options | SynchronousIo, IntPtr.Zero, 0);
                 if ((int)status < 0) { if (handle != null) handle.SetHandleAsInvalid(); throw new NtException(status); }
                 return handle;
             }
@@ -141,13 +150,39 @@ namespace SimpleAdmin
         }
 
         // The entry itself: a link is opened as the link. An empty name opens the folder again.
+        // Another program's oplock on it is waited for only briefly (OpenWithoutWaiting).
         public static SafeFileHandle Open(SafeFileHandle folder, string name, uint access, uint options)
         {
-            return Create(folder, name, access, OpenExisting, options | OpenReparsePoint, null, 0x80);
+            return OpenNotWaiting(folder, name, access, options | OpenReparsePoint, 10);
+        }
+
+        // Never blocks on an oplock: Windows answers at once (FILE_COMPLETE_IF_OPLOCKED) and the
+        // open is tried again after 50 ms, up to tries times in all, while the program that holds
+        // it lets go; then it throws STATUS_OPLOCK_BREAK_IN_PROGRESS (shown as "in use"). A program
+        // that never lets go can't hold the server.
+        static SafeFileHandle OpenNotWaiting(SafeFileHandle folder, string name, uint access, uint options, int tries)
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                uint status;
+                SafeFileHandle handle = Create(folder, name, access, OpenExisting, options | CompleteIfOplocked, null, 0x80, out status);
+                if (status != OplockBreakInProgress) return handle;
+                handle.Dispose();
+                if (attempt >= tries) throw new NtException(status);
+                Thread.Sleep(50);
+            }
+        }
+
+        // A file to read, opened without waiting for a program that holds it (an oplock): then it
+        // throws (STATUS_OPLOCK_BREAK_IN_PROGRESS) at once, rather than waiting for that program
+        // for as long as it likes.
+        public static SafeFileHandle OpenWithoutWaiting(SafeFileHandle folder, string name, uint access, uint options)
+        {
+            return OpenNotWaiting(folder, name, access, options | OpenReparsePoint, 1);
         }
 
         // A file kept in the cloud, opened so that Windows fetches it. Only for one just seen to be a file.
-        public static SafeFileHandle OpenAway(SafeFileHandle file, uint access) { return Create(file, "", access, OpenExisting, FileOnly, null, 0x80); }
+        public static SafeFileHandle OpenAway(SafeFileHandle file, uint access) { return OpenNotWaiting(file, "", access, FileOnly, 10); }
 
         public static SafeFileHandle MakeFile(SafeFileHandle folder, string name, uint access, byte[] security)
         {
@@ -184,10 +219,13 @@ namespace SimpleAdmin
         }
 
         // The top folder by its full path, any link in it followed: it is what the settings say.
-        public static SafeFileHandle OpenRoot(string path)
+        public static SafeFileHandle OpenRoot(string path) { return OpenRoot(path, false); }
+
+        // asLink: a link at the end of path is opened as the link, not followed.
+        public static SafeFileHandle OpenRoot(string path, bool asLink)
         {
             string full = path.StartsWith(@"\\", StringComparison.Ordinal) ? path : @"\\?\" + path;
-            SafeFileHandle handle = CreateFileW(full, ReadAttributes | Synchronize, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+            SafeFileHandle handle = CreateFileW(full, ReadAttributes | Synchronize, 7, IntPtr.Zero, 3, 0x02000000u | (asLink ? 0x00200000u : 0u), IntPtr.Zero);
             if (!handle.IsInvalid) return handle;
             int error = Marshal.GetLastWin32Error();
             throw new NtException(error == 5 ? 0xC0000022 : 0xC0000034);
@@ -241,12 +279,21 @@ namespace SimpleAdmin
         // What a folder (opened with ReadData) holds. Null once stop says so.
         public static List<FileFacts> Entries(SafeFileHandle folder, int max, Func<bool> stop)
         {
+            bool stopped;
+            List<FileFacts> found = Entries(folder, max, stop, out stopped);
+            return stopped ? null : found;
+        }
+
+        // The same, giving what was read before stop said so (then stopped is true).
+        public static List<FileFacts> Entries(SafeFileHandle folder, int max, Func<bool> stop, out bool stopped)
+        {
             List<FileFacts> found = new List<FileFacts>();
             byte[] data = new byte[64 * 1024];
             bool first = true;
+            stopped = false;
             while (true)
             {
-                if (stop != null && stop()) return null;
+                if (stop != null && stop()) { stopped = true; return found; }
                 if (!GetFileInformationByHandleEx(folder, first ? 11 : 10, data, data.Length))
                 {
                     int error = Marshal.GetLastWin32Error();
@@ -411,21 +458,120 @@ namespace SimpleAdmin
     {
         public const int MaxText = 1024 * 1024;  // the editor's limit
         const int MaxDepth = 64, MaxLinks = 40, Chunk = 64 * 1024;
-        const int MaxCount = 100000, MaxCopy = 100000;
-        const double CountSeconds = 3, CopyCountSeconds = 30;
+        const int MaxCount = 100000, MaxCopy = 100000, MaxListing = 50000, MaxLinkParts = 256;
+        const double CountSeconds = 3, CopyCountSeconds = 30, ListingSeconds = 10, ListingLinkSeconds = 5;
         const string TextDoing = "write in this folder";
 
-        readonly string rootPath;
+        // The root as it was found at start (or, if it wasn't there yet, when first opened): its
+        // final path, which folder it is, and whether it is a disk mounted in a folder. Every
+        // request checks that it still is that folder, so a link put in its place (or in place of
+        // a folder above it) since then can't send a change somewhere else.
+        volatile string rootPath;
+        volatile string rootId;  // null until known; "" on a disk that can't say
+        bool rootMount, rootPathKnown;
+        readonly object pinning = new object();
+
+        // How much one listing reads, and how long it follows links (settable for tests).
+        int listingLimit = MaxListing;
+        double listingLinkBudget = ListingLinkSeconds;
+        public int ListingLimit { get { return listingLimit; } set { listingLimit = value; } }
+        public double ListingLinkBudget { get { return listingLinkBudget; } set { listingLinkBudget = value; } }
         readonly object copying = new object();
         static readonly Regex Reserved = new Regex(@"^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[1-9\u00B9\u00B2\u00B3])( *\.|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         public FileArea(string root)
         {
             // "D:" alone would mean the folder last used on that disk
-            string path = Regex.IsMatch(root, "^[A-Za-z]:$") ? root + @"\" : Path.GetFullPath(root);
-            try { using (SafeFileHandle h = NtFile.OpenRoot(path)) path = NtFile.PathOf(h) ?? path; }
-            catch (NtException) { }  // not there: each request says so
-            rootPath = path;
+            rootPath = Regex.IsMatch(root, "^[A-Za-z]:$") ? root + @"\" : Path.GetFullPath(root);
+            try { Pin(); }
+            catch (NtException) { }  // not there: each request says so (and learns it once it is)
+            catch (ApiException) { }  // a link: each request refuses it
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetLongPathNameW(string shortPath, StringBuilder longPath, int size);
+
+        // The configured path with short (8.3) names written out, as Windows gives a final path.
+        static string LongPath(string path)
+        {
+            if (path.IndexOf('~') < 0) return path;
+            StringBuilder sb = new StringBuilder(33000);
+            int n = GetLongPathNameW(path, sb, sb.Capacity);
+            return n > 0 && n < sb.Capacity ? sb.ToString() : path;
+        }
+
+        static bool SamePath(string a, string b) { return string.Equals(a.TrimEnd('\\'), b.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase); }
+
+        // A disk mounted in a folder, rather than a link (opened as itself).
+        static bool IsVolumeLink(SafeFileHandle link)
+        {
+            // The whole substitute name must be a bare volume, \??\Volume{GUID}\, so a junction to a
+            // folder inside another disk is not taken for a mounted disk.
+            try
+            {
+                byte[] d = NtFile.LinkData(link);
+                int off = BitConverter.ToUInt16(d, 8), len = BitConverter.ToUInt16(d, 10);
+                string target = Encoding.Unicode.GetString(d, 16 + off, len);
+                return System.Text.RegularExpressions.Regex.IsMatch(target,
+                    @"\A\\\?\?\\Volume\{[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}\\?\z");
+            }
+            catch (NtException) { return false; }
+            catch (ArgumentException) { return false; }
+        }
+
+        // What FILE_ROOT is, by the reparse tag on it (attributes: its attributes; the tag counts only
+        // with the reparse-point one): "link" for a tag that stands for another place (the rule
+        // FileFacts.IsLink uses), "mount" for a mount point, a link too unless it names a whole
+        // volume (IsVolumeLink), and "folder" for anything else: no tag, or one that doesn't lead
+        // elsewhere, such as OneDrive's cloud files or deduplication. Such a folder is used as it is.
+        public static string RootLinkKind(uint attributes, uint tag)
+        {
+            if ((attributes & 0x400) == 0 || (tag & 0x20000000) == 0) return "folder";
+            return tag == 0xA0000003 ? "mount" : "link";
+        }
+
+        // Learns the root, never through a link: the root opened as itself must be the configured
+        // folder (its final path, so a link in a folder above it is refused too), and not a link
+        // itself unless it is a disk mounted in that folder.
+        void Pin()
+        {
+            lock (pinning)
+            {
+                if (rootId != null) return;
+                string wanted = LongPath(rootPath);
+                using (SafeFileHandle h = NtFile.OpenRoot(wanted, true))
+                {
+                    string at = NtFile.PathOf(h);
+                    if (at == null || !SamePath(at, wanted)) throw RootIsLink();
+                    FileFacts f = NtFile.Facts(h);
+                    string kind = RootLinkKind(f.Attributes, f.Tag);
+                    bool mount = kind == "mount";
+                    if (kind == "link" || (mount && !IsVolumeLink(h))) throw RootIsLink();
+                    string id;
+                    using (SafeFileHandle disk = mount ? NtFile.OpenRoot(wanted, false) : null)
+                    {
+                        try { id = NtFile.Identity(disk ?? h); }
+                        catch (NtException) { id = ""; }
+                    }
+                    rootPath = at;
+                    rootPathKnown = true;
+                    rootMount = mount;
+                    rootParts = null;
+                    rootId = id;
+                }
+            }
+        }
+
+        static ApiException RootIsLink()
+        {
+            return new ApiException(403, "outside_root",
+                "FILE_ROOT is a link, or goes through one, so SimpleAdmin won't use it. Set FILE_ROOT to the folder the link points to.");
+        }
+
+        static ApiException RootChanged()
+        {
+            return new ApiException(403, "outside_root",
+                "The folder SimpleAdmin may use (FILE_ROOT) was moved or replaced (by a link, say) since SimpleAdmin started, so nothing was done. Check that folder, then restart SimpleAdmin.");
         }
 
         // ---- refusals
@@ -436,6 +582,7 @@ namespace SimpleAdmin
         static ApiException NotAFolder() { return new ApiException(400, "not_a_folder", "That is a file, not a folder."); }
         static ApiException NotAFile(string message) { return new ApiException(400, "not_a_file", message); }
         static ApiException IntoItself() { return new ApiException(400, "into_itself", "A folder can't go inside itself."); }
+        static ApiException IsLink() { return new ApiException(400, "is_link", "This is a link. Open the file it points to and save that instead."); }
         static ApiException NoSpace() { return new ApiException(507, "no_space", "There isn't enough free space."); }
         static ApiException ThroughLink()
         {
@@ -457,7 +604,7 @@ namespace SimpleAdmin
             {
                 case 0xC0000034: case 0xC000003A: case 0xC000000F: case 0xC0000056: case 0xC0000123: return NotFound();
                 case 0xC0000022: case 0xC0000061: case 0xC0000121: return Denied(doing);
-                case 0xC0000043: case 0xC0000054: return InUse(doing);
+                case 0xC0000043: case 0xC0000054: case NtFile.OplockBreakInProgress: return InUse(doing);
                 case 0xC0000035: return Exists();
                 case 0xC0000033: case 0xC0000106: return new ApiException(400, "bad_name", "Windows can't use that name here.");
                 case 0xC0000101: return new ApiException(409, "not_empty", "The folder isn't empty.");
@@ -524,8 +671,8 @@ namespace SimpleAdmin
             return above;
         }
 
-        // Where a link leads: its parts below the root, or null when that is outside. text is what the
-        // link says, folder the parts of the folder it is in.
+        // Where a link leads: its parts below the root, or null when that is outside (or more than
+        // MaxLinkParts folders deep). text is what the link says, folder the parts of the folder it is in.
         public static string[] LinkParts(string text, bool relative, string root, string[] folder)
         {
             List<string> parts = new List<string>();
@@ -546,6 +693,7 @@ namespace SimpleAdmin
                 if (part != "..") { if (part.IndexOfAny(new char[] { '/', ':', '\0' }) >= 0) return null; parts.Add(part); }
                 else if (parts.Count == 0) return null;
                 else parts.RemoveAt(parts.Count - 1);
+                if (parts.Count > MaxLinkParts) return null;  // deeper than any real folder: never walked
             }
             return parts.ToArray();
         }
@@ -616,7 +764,10 @@ namespace SimpleAdmin
 
         // The parts of rel with every link on the way (and at the end) followed. Refuses one that
         // leads outside, and gives what is there.
-        string[] Follow(string[] parts, string doing, out FileFacts facts)
+        string[] Follow(string[] parts, string doing, out FileFacts facts) { return Follow(parts, doing, out facts, 0); }
+
+        // until (Clock.Monotonic), when not 0: it gives up then (404).
+        string[] Follow(string[] parts, string doing, out FileFacts facts, double until)
         {
             int links = 0;
             while (true)
@@ -629,6 +780,7 @@ namespace SimpleAdmin
                     for (int i = 0; i < parts.Length; i++)
                     {
                         if (!facts.IsFolder) throw NotAFolder();
+                        if (until > 0 && Clock.Monotonic() > until) throw NotFound();
                         string part = parts[i];
                         SafeFileHandle above = here;
                         here = Try(doing, delegate { return NtFile.Open(above, part, NtFile.ReadAttributes, 0); });
@@ -652,7 +804,37 @@ namespace SimpleAdmin
             }
         }
 
-        SafeFileHandle OpenRoot(string doing) { return Try(doing, delegate { return NtFile.OpenRoot(rootPath); }); }
+        // The root, checked to be the folder it was at start: not a link now, the same final path
+        // and the same folder (its identity).
+        SafeFileHandle OpenRoot(string doing)
+        {
+            if (rootId == null) Try(doing, delegate { Pin(); return 0; });
+            string id = rootId, path = rootPath;  // id first: once it is set, so is the rest
+            SafeFileHandle h = Try(doing, delegate { return NtFile.OpenRoot(path, true); });
+            try
+            {
+                FileFacts f = Try(doing, delegate { return NtFile.Facts(h); });
+                if (rootPathKnown)
+                {
+                    // where the root itself is (not followed), so a link above it is caught too
+                    string at = NtFile.PathOf(h);
+                    if (at == null || !SamePath(at, path)) throw RootChanged();
+                }
+                string kind = RootLinkKind(f.Attributes, f.Tag);
+                if (kind != "folder")
+                {
+                    // only a disk mounted there at start is gone through, to that disk
+                    if (!rootMount || kind != "mount" || !IsVolumeLink(h)) throw RootChanged();
+                    SafeFileHandle followed = Try(doing, delegate { return NtFile.OpenRoot(path, false); });
+                    h.Dispose();
+                    h = followed;
+                }
+                else if (rootMount) throw RootChanged();
+                if (id.Length > 0 && Try(doing, delegate { return NtFile.Identity(h); }) != id) throw RootChanged();
+                return h;
+            }
+            catch (Exception) { h.Dispose(); throw; }
+        }
 
         // The folder at parts, opened from the root one at a time without following a link. ids gets
         // the identity of every folder on the way, the last one included.
@@ -688,6 +870,11 @@ namespace SimpleAdmin
         static List<FileFacts> Entries(SafeFileHandle folder, int max, Func<bool> stop)
         {
             using (SafeFileHandle reading = NtFile.Open(folder, "", NtFile.ReadData, NtFile.FolderOnly)) return NtFile.Entries(reading, max, stop);
+        }
+
+        static List<FileFacts> Entries(SafeFileHandle folder, int max, Func<bool> stop, out bool stopped)
+        {
+            using (SafeFileHandle reading = NtFile.Open(folder, "", NtFile.ReadData, NtFile.FolderOnly)) return NtFile.Entries(reading, max, stop, out stopped);
         }
 
         static bool Under(string path, string top)
@@ -733,17 +920,19 @@ namespace SimpleAdmin
 
         // An entry of the folder rel as it is shown: a link inside the root takes its target's type,
         // size and time, so a folder link opens. linkTo is then where it leads.
-        FileFacts Shown(FileFacts entry, SafeFileHandle folder, string rel, out string linkTo)
+        // until (Clock.Monotonic), when not 0: a link not followed by then is shown as a link.
+        FileFacts Shown(FileFacts entry, SafeFileHandle folder, string rel, out string linkTo, double until)
         {
             linkTo = null;
             if (!entry.IsLink) return entry;
+            if (until > 0 && Clock.Monotonic() >= until) return entry;
             try
             {
                 string[] target;
                 using (SafeFileHandle link = NtFile.Open(folder, entry.Name, NtFile.ReadAttributes, 0)) target = TargetOf(link, Parts(rel));
                 if (target == null) return entry;
                 FileFacts facts;
-                linkTo = string.Join("/", Follow(target, "read this", out facts));
+                linkTo = string.Join("/", Follow(target, "read this", out facts, until));
                 return facts;
             }
             catch (NtException) { return entry; }
@@ -759,12 +948,25 @@ namespace SimpleAdmin
             using (SafeFileHandle folder = Folder(parts, doing, null))
             {
                 string path = Rel(folder);
-                List<FileFacts> found = Try(doing, delegate { return Entries(folder, int.MaxValue, null); });
+                // At most MaxListing entries, read in at most ListingSeconds; links are followed for
+                // ListingLinkSeconds in all, then shown as links: a folder another account filled
+                // can't hold the server.
+                double start = Clock.Monotonic();
+                bool stopped = false;
+                List<FileFacts> found = Try(doing, delegate
+                {
+                    bool late;
+                    List<FileFacts> got = Entries(folder, listingLimit + 1, delegate { return Clock.Monotonic() - start > ListingSeconds; }, out late);
+                    stopped = late;
+                    return got;
+                });
+                bool truncated = stopped || found.Count > listingLimit;
+                if (found.Count > listingLimit) found.RemoveRange(listingLimit, found.Count - listingLimit);
                 List<OrderedDictionary> entries = new List<OrderedDictionary>();
                 foreach (FileFacts entry in found)
                 {
                     string linkTo;
-                    FileFacts f = Shown(entry, folder, path, out linkTo);
+                    FileFacts f = Shown(entry, folder, path, out linkTo, start + listingLinkBudget);
                     entries.Add(Obj("name", entry.Name, "type", f.Kind, "size", f.IsFile ? f.Size : 0, "mtime", FileFacts.Unix(f.Written),
                         "link", entry.IsLink, "link_to", linkTo, "hidden", entry.IsHidden));
                 }
@@ -774,7 +976,7 @@ namespace SimpleAdmin
                     if (order == 0) order = CompareNames((string)a["name"], (string)b["name"]);
                     return order;
                 });
-                return Obj("path", path, "entries", entries, "root_name", RootName(), "fold_case", NtFile.IgnoresCase(folder));
+                return Obj("path", path, "entries", entries, "root_name", RootName(), "fold_case", NtFile.IgnoresCase(folder), "truncated", truncated);
             }
         }
 
@@ -835,8 +1037,10 @@ namespace SimpleAdmin
         {
             FileFacts facts;
             byte[] data;
+            string id;
             using (FileStream stream = OpenFile(rel, "Only files can be opened.", out facts))
             {
+                id = Try("read this file", delegate { return NtFile.Identity(stream.SafeFileHandle); });
                 if (facts.Size <= MaxText) data = Disk("read this file", delegate { return ReadUpTo(stream, MaxText + 1); });
                 else data = null;
             }
@@ -845,7 +1049,7 @@ namespace SimpleAdmin
             try { text = new UTF8Encoding(false, true).GetString(data); }
             catch (DecoderFallbackException) { text = "\0"; }
             if (text.IndexOf('\0') >= 0) throw new ApiException(415, "not_text", "This isn't a UTF-8 text file, so it can't be edited here.");
-            return Obj("text", text, "mtime_ns", FileFacts.Nanoseconds(facts.Written), "size", facts.Size);
+            return Obj("text", text, "mtime_ns", FileFacts.Nanoseconds(facts.Written), "size", facts.Size, "file_id", id);
         }
 
         // ---- changing
@@ -940,31 +1144,52 @@ namespace SimpleAdmin
             }
         }
 
+        // The file at name, opened once for replacing it. Refused here when it is read-only, or open
+        // in a program that doesn't share it.
+        static SafeFileHandle OpenToReplace(SafeFileHandle folder, string name, string doing)
+        {
+            return Try(doing, delegate { return NtFile.Open(folder, name, NtFile.WriteData | NtFile.Delete | NtFile.ReadControl | NtFile.ReadAttributes, NtFile.FileOnly); });
+        }
+
         // Writes a temporary file with write, then puts it at name in one step. A file it replaces
         // keeps who may use it (set before anything is written), its attributes, encryption and when it
         // was made; with streams (an edit of the same content) also its extra streams, such as the mark
-        // that it was downloaded, which Windows warns by.
-        FileFacts WriteInto(SafeFileHandle folder, string name, FileFacts old, bool streams, bool replace, string doing, Action<Stream> write)
+        // that it was downloaded, which Windows warns by. oldFile, when given, is the old file as the
+        // caller checked it: who may use it and its streams are taken from that very file, never from
+        // whatever is at the name by now; it is closed here before the new file takes its place. The
+        // answer's Id is the new file's.
+        FileFacts WriteInto(SafeFileHandle folder, string name, FileFacts old, SafeFileHandle oldFile, bool streams, bool replace, string doing, Action<Stream> write)
         {
             byte[] access = null;
-            if (old != null)
-                // Refused here when it is read-only, or open in a program that doesn't share it
-                using (SafeFileHandle h = Try(doing, delegate { return NtFile.Open(folder, name, NtFile.WriteData | NtFile.Delete | NtFile.ReadControl, NtFile.FileOnly); }))
-                    access = Try(doing, delegate { return NtFile.Security(h, 4); });
-            SafeFileHandle temporary = Try(doing, delegate
+            SafeFileHandle temporary;
+            try
             {
-                return NtFile.MakeFile(folder, TempName(), NtFile.WriteData | NtFile.ReadAttributes | NtFile.WriteAttributes | NtFile.Delete | NtFile.WriteDac, access,
-                    old != null && (old.Attributes & NtFile.Encrypted) != 0);
-            });
+                if (old != null && oldFile == null) oldFile = OpenToReplace(folder, name, doing);
+                SafeFileHandle was = oldFile;
+                if (was != null) access = Try(doing, delegate { return NtFile.Security(was, 4); });
+                temporary = Try(doing, delegate
+                {
+                    return NtFile.MakeFile(folder, TempName(), NtFile.WriteData | NtFile.ReadAttributes | NtFile.WriteAttributes | NtFile.Delete | NtFile.WriteDac, access,
+                        old != null && (old.Attributes & NtFile.Encrypted) != 0);
+                });
+                try
+                {
+                    if (access != null) Try(doing, delegate { NtFile.SetAccess(temporary, access); return 0; });  // exactly as it was
+                    if (was != null && streams) CopyStreams(was, temporary, true, delegate { });
+                }
+                catch (Exception)
+                {
+                    try { NtFile.Remove(temporary); } catch (NtException) { }
+                    temporary.Dispose();
+                    throw;
+                }
+            }
+            finally { if (oldFile != null) oldFile.Dispose(); }
             bool placed = false;
             using (FileStream stream = new FileStream(temporary, FileAccess.Write, 1, false))
             {
                 try
                 {
-                    if (access != null) Try(doing, delegate { NtFile.SetAccess(temporary, access); return 0; });  // exactly as it was
-                    if (old != null && streams)
-                        using (SafeFileHandle h = Try(doing, delegate { return NtFile.Open(folder, name, NtFile.ReadAttributes, NtFile.FileOnly); }))
-                            CopyStreams(h, temporary, true, delegate { });
                     write(stream);
                     Disk(doing, delegate { stream.Flush(true); return 0; });
                     return Try(doing, delegate
@@ -973,7 +1198,9 @@ namespace SimpleAdmin
                         NtFile.SetBasics(temporary, old == null ? 0 : old.Created, DateTime.UtcNow.ToFileTimeUtc(), old == null ? 0 : KeptAttributes(old));
                         Place(temporary, folder, name, replace);
                         placed = true;
-                        return NtFile.Facts(temporary);
+                        FileFacts now = NtFile.Facts(temporary);
+                        now.Id = NtFile.Identity(temporary);
+                        return now;
                     });
                 }
                 finally
@@ -1000,7 +1227,7 @@ namespace SimpleAdmin
                 if (old != null && (old.Attributes & 0x10) != 0) throw new ApiException(409, "is_folder", "A folder with that name is already there.");
                 if (old != null && !overwrite) throw new ApiException(409, "exists", "A file with that name is already there.");
                 if (NtFile.FreeSpace(folder) < length) throw new ApiException(507, "no_space", "There isn't enough free space for this file.");
-                WriteInto(folder, name, old != null && old.IsFile ? old : null, false, overwrite, old == null ? TextDoing : "replace this file", delegate(Stream stream)
+                WriteInto(folder, name, old != null && old.IsFile ? old : null, null, false, overwrite, old == null ? TextDoing : "replace this file", delegate(Stream stream)
                 {
                     long left = length;
                     while (left > 0)
@@ -1015,7 +1242,8 @@ namespace SimpleAdmin
             }
         }
 
-        // Saves text at rel. expect {mtime_ns, size} must match the file on disk; null saves anyway.
+        // Saves text at rel. expect {mtime_ns, size, file_id} must match the file on disk (file_id
+        // only when sent); null saves anyway.
         public OrderedDictionary WriteText(string rel, string text, object expect)
         {
             byte[] data = Encoding.UTF8.GetBytes(text);
@@ -1025,19 +1253,35 @@ namespace SimpleAdmin
             using (SafeFileHandle folder = Folder(above, TextDoing, null))
             {
                 FileFacts old = Try(TextDoing, delegate { return FactsAt(folder, name); });
-                if (old != null && old.IsLink) throw new ApiException(400, "is_link", "This is a link. Open the file it points to and save that instead.");
+                if (old != null && old.IsLink) throw IsLink();
                 if (old != null && !old.IsFile) throw NotAFile("Only files can be saved.");
                 if (old == null) NewName(name);
-                if (expect != null)
+                // The file is opened once: what is checked below is what the save takes who may use
+                // it and its streams from, so another file put at the name meanwhile is refused.
+                SafeFileHandle file = old == null ? null : OpenToReplace(folder, name, "change this file");
+                try
                 {
-                    IDictionary d = expect as IDictionary;
-                    if (d == null || old == null || Convert.ToString(d["mtime_ns"], CultureInfo.InvariantCulture) != FileFacts.Nanoseconds(old.Written)
-                        || Convert.ToString(d["size"], CultureInfo.InvariantCulture) != old.Size.ToString(CultureInfo.InvariantCulture))
-                        throw new ApiException(409, "changed", "The file has changed on disk since it was opened.");
+                    string id = null;
+                    if (file != null)
+                    {
+                        old = Try(TextDoing, delegate { return NtFile.Facts(file); });
+                        if (old.IsLink) throw IsLink();
+                        if (!old.IsFile) throw NotAFile("Only files can be saved.");
+                        id = Try(TextDoing, delegate { return NtFile.Identity(file); });
+                    }
+                    if (expect != null)
+                    {
+                        IDictionary d = expect as IDictionary;
+                        if (d == null || old == null || Convert.ToString(d["mtime_ns"], CultureInfo.InvariantCulture) != FileFacts.Nanoseconds(old.Written)
+                            || Convert.ToString(d["size"], CultureInfo.InvariantCulture) != old.Size.ToString(CultureInfo.InvariantCulture)
+                            || (d.Contains("file_id") && Convert.ToString(d["file_id"], CultureInfo.InvariantCulture) != id))
+                            throw new ApiException(409, "changed", "The file has changed on disk since it was opened.");
+                    }
+                    FileFacts now = WriteInto(folder, name, old, file, true, true, old == null ? TextDoing : "change this file",
+                        delegate(Stream stream) { Disk(TextDoing, delegate { stream.Write(data, 0, data.Length); return 0; }); });
+                    return Obj("mtime_ns", FileFacts.Nanoseconds(now.Written), "size", now.Size, "file_id", now.Id);
                 }
-                FileFacts now = WriteInto(folder, name, old, true, true, old == null ? TextDoing : "change this file",
-                    delegate(Stream stream) { Disk(TextDoing, delegate { stream.Write(data, 0, data.Length); return 0; }); });
-                return Obj("mtime_ns", FileFacts.Nanoseconds(now.Written), "size", now.Size);
+                finally { if (file != null) file.Dispose(); }
             }
         }
 
@@ -1318,7 +1562,7 @@ namespace SimpleAdmin
                 if (own.IsLink)
                 {
                     own.Name = name;
-                    f = Shown(own, folder, Rel(folder), out inside);
+                    f = Shown(own, folder, Rel(folder), out inside, 0);
                 }
                 List<string> attributes = new List<string>();
                 if ((f.Attributes & 1) != 0) attributes.Add("read_only");

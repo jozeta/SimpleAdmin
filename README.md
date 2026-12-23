@@ -7,10 +7,30 @@ local network, and stop it when you're done. It needs no installation, packages 
 - **macOS and Linux:** `simpleadmin.py` (Python 3.9 or newer, standard library only)
 - **Windows:** `simpleadmin.ps1` (the built-in Windows PowerShell 5.1, or PowerShell 7)
 
-**Version:** 1.0.0 · **Status:** every section works on **macOS, Linux and Windows**. The [roadmap](#roadmap) shows what
+**Version:** 1.0.1 · **Status:** every section works on **macOS, Linux and Windows**. The [roadmap](#roadmap) shows what
 exists so far.
 
 ## What's new
+
+### 1.0.1: security fixes
+
+Fixes from a full security review of the Windows server, and of the same weaknesses on macOS and
+Linux. Upgrading is recommended. The main ones:
+
+- A device on your network that never signs in can no longer keep you out by holding every
+  connection open: without a session, a connection gets one answer and is closed.
+- SimpleAdmin also holds the IPv6 side of its port, so another user on the computer can't answer
+  `https://localhost:8443` with a fake login page.
+- The editor saves only over the very file it opened, folder listings are bounded (and say so),
+  and Logs' overview can't be made to use huge amounts of memory.
+- Lock with End sessions keeps ending the user's programs until none is left, and stops what
+  could start them again first.
+- Windows: `STATE_DIR` must be a folder only you and administrators can change, Files checks on
+  every request that `FILE_ROOT` is still the same folder (it can't be a link, a `subst` or a
+  mapped drive), a file another program holds never makes Files wait, and the temporary
+  firewall rule lets in only SimpleAdmin and the networks `ALLOWED_NETWORKS` admits.
+
+Every change is in [CHANGELOG.md](CHANGELOG.md).
 
 ### 1.0.0: Windows, released
 
@@ -51,7 +71,8 @@ Changes since 0.7.3, from a full security review before this release:
 - **Copy and paste:** text pasted into the Terminal has control characters removed, so it can't
   run a command before you press Enter; Processes, Logs, Services and Files show and copy control
   characters written out (`\x1b`).
-- **Sign-in and connections:** at most 24 connections from one address, and a login back-off that
+- **Sign-in and connections:** at most 24 connections from one address (12 before sign-in, each
+  answered once and then closed), and a login back-off that
   caps guesses from many addresses; a recent sign-in survives a typo. During a sustained flood an
   owner without a recent sign-in may have to wait it out, or restart SimpleAdmin to clear it.
 - **Updates, Logs, Processes and Users:** Homebrew runs only when no other account can change it;
@@ -170,7 +191,7 @@ that names the setting.
 | `PORT` | `8443` | The port to listen on (1–65535) |
 | `BIND` | `"0.0.0.0"` | The address to listen on |
 | `HTTPS` | `true` | Serve over HTTPS with a self-signed certificate made on first run. If it can't make one, it refuses to start rather than falling back to HTTP. |
-| `FILE_ROOT` | macOS/Linux: `/` (the whole disk); Windows: `%SystemDrive%\` (normally `C:\`) | Where the file browser starts; it can't go above this folder. `"~"` or empty = your home folder |
+| `FILE_ROOT` | macOS/Linux: `/` (the whole disk); Windows: `%SystemDrive%\` (normally `C:\`) | Where the file browser starts; it can't go above this folder. `"~"` or empty = your home folder. On Windows it must be a folder on a local disk reached without junctions or links (not a `subst` or mapped network drive) |
 | `IDLE_TIMEOUT_MINUTES` | `30` | Stop the whole server after this long with no activity from anyone; `0` means never. Two minutes before, the page counts down with "Keep running" |
 | `DASHBOARD_REFRESH_SECONDS` | `2` | How often the dashboard graphs get new figures (1–60 s); the graphs always show the last 5 minutes |
 | `PROCESSES_REFRESH_SECONDS` | `3` | How often the Processes list refreshes by itself (1–60 s) |
@@ -180,7 +201,7 @@ that names the setting.
 | `SHELL` | `""` | The terminal's shell; empty means your login shell, or PowerShell on Windows |
 | `FEATURES` | all on | One switch per menu section (`dashboard`, `files`, `editor`, `processes`, `terminal`, `services`, `logs`, `users`, `security`, `updates`, `power`). `False` removes the section from the menu and switches off everything behind it (`logs` also covers reading files in `/var/log`, whatever `files` is set to) |
 | `EXTRA_HOSTS` | `[]` | Extra host names or IP addresses it answers to and puts in its certificate, such as a router DNS name (`server.home.arpa`) or a Tailscale name. Exact names only: no wildcards, ports or `https://`. List only names you control. |
-| `STATE_DIR` | `~/.simpleadmin` or `%LOCALAPPDATA%\SimpleAdmin` | Where the generated certificate is kept, the Terminal's saved commands (`terminal-commands.json`, readable by its owner only), and on Linux the expiry each locked account had before (`account-locks.json`) |
+| `STATE_DIR` | `~/.simpleadmin` or `%LOCALAPPDATA%\SimpleAdmin` | Where the generated certificate is kept, the Terminal's saved commands (`terminal-commands.json`, readable by its owner only), and on Linux the expiry each locked account had before (`account-locks.json`). On Windows it must be a folder only this account and administrators can change: a new one is made that way, and SimpleAdmin won't start with one other accounts can change or one reached through a junction |
 
 ## How to
 
@@ -202,8 +223,10 @@ that names the setting.
   **Log out** for your own.
 - **Reach it through the Windows firewall:** run it as
   administrator. It then adds a temporary
-  firewall rule for its port and removes it when it stops. The rule is for networks set to Private
-  only: SimpleAdmin says at start when one is set to Public (Windows Settings > Network & internet).
+  firewall rule for its port and removes it when it stops or its console window is closed. The
+  rule lets in only SimpleAdmin's PowerShell and only the networks `ALLOWED_NETWORKS` admits, and is
+  for networks set to Private only: SimpleAdmin says at start when one is set to Public (Windows
+  Settings > Network & internet).
 - **Find something in the logs:** open **Logs**. It shows critical, error and warning entries of
   the last 15 minutes (24 hours on Windows), newest first. Type in the search box (Text finds the words anywhere, Word
   only whole words, Regex a regular expression; **Match case** for exact case), pick levels, a time
@@ -417,7 +440,7 @@ that names the setting.
     expires the account (`usermod -e 1`), which stops password and SSH-key logins alike; the
     password itself is never touched. The end date the account had before (if any) is kept in
     `STATE_DIR/account-locks.json` and given back on unlock; if that date has passed meanwhile,
-    unlock clears it and says so, and an account with no record unlocks to no end date. Locking
+    unlock clears it and says so, and an account with no record unlocks to no end date. Ending the sessions turns off lingering (services that run without a login), and unlock turns it back on for a user who had it. Locking
     an account that has already expired changes nothing. An account is shown as locked when it
     has expired. An account whose password is only
     `!` or `*` (an SSH-key-only account, such as `ubuntu` on a cloud server) is not locked.
@@ -465,7 +488,8 @@ that names the setting.
   other devices" when SimpleAdmin listens on loopback only, `ALLOWED_NETWORKS` admits only this
   computer, or none of the addresses SimpleAdmin listens on is inside an allowed network. The lines
   are worked out from the socket SimpleAdmin actually listens on, not from how `BIND` is spelled:
-  `BIND = "0.0.0.0"` (or empty) listens on IPv4 only, `"::"` (or `"::0"`, `"0::0"`) on IPv4 and
+  `BIND = "0.0.0.0"` (or empty) listens on IPv4 only (it holds the port's IPv6 side, unanswered,
+  so no other program can use it), `"::"` (or `"::0"`, `"0::0"`) on IPv4 and
   IPv6, a specific address or host name on that one address. They look at every address on every
   network interface (read once when SimpleAdmin starts), so a second network card counts too; if
   those can't be read, they assume the worst and say "Reachable".

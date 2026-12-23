@@ -104,7 +104,7 @@ namespace SimpleAdmin
                 if (entry.IsLink && IsDisk(folder, entry)) finder.Skipped++;
                 if (!hit) continue;
                 string linkTo;
-                FileFacts f = Shown(entry, folder, here, out linkTo);
+                FileFacts f = Shown(entry, folder, here, out linkTo, finder.Until);
                 finder.Results.Add(Obj("path", Join(here, entry.Name), "kind", f.Kind, "size", f.IsFile ? f.Size : 0, "mtime", FileFacts.Unix(f.Written),
                     "line", line == 0 ? null : (object)line, "snippet", snippet, "link", entry.IsLink, "link_to", linkTo, "hidden", hidden || entry.IsHidden));
             }
@@ -145,7 +145,8 @@ namespace SimpleAdmin
             byte[] data;
             try
             {
-                SafeFileHandle handle = NtFile.Open(folder, name, NtFile.ReadData | NtFile.ReadAttributes, NtFile.FileOnly);
+                // a file another program holds (an oplock) is passed over at once, never waited for
+                SafeFileHandle handle = NtFile.OpenWithoutWaiting(folder, name, NtFile.ReadData | NtFile.ReadAttributes, NtFile.FileOnly);
                 using (FileStream stream = new FileStream(handle, FileAccess.Read, 1, false))
                 {
                     FileFacts facts = NtFile.Facts(handle);
@@ -179,29 +180,43 @@ namespace SimpleAdmin
     }
 
     // One search at a time for each session (a new one stops the last), and a few sessions at once.
-    // A page cancels by the id it gave, so a late cancel never stops a newer search.
+    // A page cancels by the id it gave, so a late cancel never stops a newer search. A search still
+    // running long after its own time limit (stuck on a disk that doesn't answer) is told to stop and
+    // no longer holds a place, so it can't keep everyone else from searching.
     public sealed class SearchSlots
     {
-        sealed class Running { public ManualResetEvent Stop; public string Id; }
+        sealed class Running { public ManualResetEvent Stop; public string Id; public double Started; }
 
         readonly int limit;
+        readonly double stuckSeconds;
         readonly Dictionary<string, Running> running = new Dictionary<string, Running>(StringComparer.Ordinal);
 
-        public SearchSlots(int limit) { this.limit = limit; }
+        public SearchSlots(int limit) : this(limit, 60) { }
+        public SearchSlots(int limit, double stuckSeconds) { this.limit = limit; this.stuckSeconds = stuckSeconds; }
 
         // What stops the new search, or null when too many are running.
         public ManualResetEvent Start(string session, string id)
         {
             lock (running)
             {
+                double now = Clock.Monotonic();
+                List<string> stuck = new List<string>();
+                foreach (KeyValuePair<string, Running> one in running)
+                    if (now - one.Value.Started > stuckSeconds) stuck.Add(one.Key);
+                foreach (string key in stuck)
+                {
+                    running[key].Stop.Set();
+                    running.Remove(key);
+                }
                 Running old;
                 if (running.TryGetValue(session, out old)) old.Stop.Set();
                 else if (running.Count >= limit) return null;
-                Running now = new Running();
-                now.Stop = new ManualResetEvent(false);
-                now.Id = id;
-                running[session] = now;
-                return now.Stop;
+                Running started = new Running();
+                started.Stop = new ManualResetEvent(false);
+                started.Id = id;
+                started.Started = now;
+                running[session] = started;
+                return started.Stop;
             }
         }
 

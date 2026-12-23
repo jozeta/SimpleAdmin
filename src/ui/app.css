@@ -449,6 +449,7 @@ body { min-height: 100dvh; }
 .sa-drop { border-radius: var(--lg-radius-card, 12px); outline: 2px dashed transparent; outline-offset: 4px; transition: outline-color 120ms; }
 .sa-drop-over { outline-color: var(--lg-accent); }
 .sa-files-card { padding: 0; overflow: hidden; }
+.sa-files-note { margin: 0 0 var(--lg-space-s); }
 .sa-files { list-style: none; margin: 0; padding: 0; }
 .sa-file { display: flex; align-items: center; min-width: 0; }
 /* Rows are shaded a little darker than the card, folders more than files, in both themes. */

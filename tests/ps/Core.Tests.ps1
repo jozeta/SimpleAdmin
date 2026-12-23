@@ -142,22 +142,71 @@ Describe 'Reachability' {
 }
 
 Describe 'ConnectionSlots' {
-    It 'takes 24 connections from one address, an IPv6 /64 counting as one' {
+    It 'takes 12 connections from one address before sign-in, an IPv6 /64 counting as one' {
         $slots = [SimpleAdmin.ConnectionSlots]::new()
-        foreach ($i in 1..24) { $slots.Take("2001:db8:1:2::$i") | Should -BeTrue }
+        foreach ($i in 1..12) { $slots.Take("2001:db8:1:2::$i") | Should -BeTrue }
         $slots.Take('2001:db8:1:2:ffff::1') | Should -BeFalse
         $slots.Take('2001:db8:1:3::1') | Should -BeTrue
         $slots.Release('2001:db8:1:2::7')
         $slots.Take('2001:db8:1:2:ffff::1') | Should -BeTrue
         $slots.Take('2001:db8:1:2::1') | Should -BeFalse
     }
-    It 'takes 64 connections in all, and a refused one uses no place' {
+    It 'counts all of fe80::/10 as one address, and an IPv4-mapped address as IPv4' {
         $slots = [SimpleAdmin.ConnectionSlots]::new()
-        foreach ($n in 1..4) { foreach ($i in 1..16) { $slots.Take("10.0.0.$n") | Should -BeTrue } }
-        foreach ($i in 1..30) { $slots.Take('10.0.0.9') | Should -BeFalse }
-        $slots.Release('10.0.0.1')
-        $slots.Take('10.0.0.9') | Should -BeTrue
-        $slots.Take('10.0.0.9') | Should -BeFalse
+        foreach ($i in 1..12) { $slots.Take(('fe80:0:0:{0:x}::1' -f $i)) | Should -BeTrue }
+        $slots.Take('febf::9') | Should -BeFalse
+        [SimpleAdmin.Net]::LimiterKey('fe80::1') | Should -BeExactly ([SimpleAdmin.Net]::LimiterKey('fe80:0:0:1::2'))
+        [SimpleAdmin.Net]::LimiterKey('fd00::1') | Should -Not -BeExactly ([SimpleAdmin.Net]::LimiterKey('fe80::1'))
+        $slots.Take('::ffff:192.168.1.10') | Should -BeTrue
+        foreach ($i in 1..11) { $slots.Take('192.168.1.10') | Should -BeTrue }
+        $slots.Take('192.168.1.10') | Should -BeFalse
+    }
+    It 'takes 24 from one address once the connections are signed in' {
+        $slots = [SimpleAdmin.ConnectionSlots]::new()
+        foreach ($i in 1..24) { $slots.Take('10.0.0.1') | Should -BeTrue; $slots.SignedIn('10.0.0.1') }
+        $slots.Take('10.0.0.1') | Should -BeFalse
+        $slots.Release('10.0.0.1', $true)
+        $slots.Take('10.0.0.1') | Should -BeTrue
+    }
+    It 'lets an address with a live session past a full pre-login pool, within its own caps' {
+        $slots = [SimpleAdmin.ConnectionSlots]::new()
+        foreach ($i in 0..39) { $slots.Take("10.0.$([math]::Floor($i / 12)).$($i % 12 + 1)") | Should -BeTrue }
+        $slots.Take('192.168.1.50') | Should -BeFalse
+        foreach ($i in 1..24) { $slots.Take('192.168.1.50', $true) | Should -BeTrue }
+        $slots.Take('192.168.1.50', $true) | Should -BeFalse
+        $slots.Take('192.168.1.51') | Should -BeFalse
+    }
+    It 'does not hold an address with a live session to the pre-login share, only to its total' {
+        # a signed-in browser reloading eight terminals, the stats and its files opens more than
+        # 12 new connections at once, before any of them proves a session
+        $slots = [SimpleAdmin.ConnectionSlots]::new()
+        foreach ($i in 1..20) { $slots.Take('192.168.1.50', $true) | Should -BeTrue }
+        foreach ($i in 21..24) { $slots.Take('192.168.1.50', $true) | Should -BeTrue }
+        $slots.Take('192.168.1.50', $true) | Should -BeFalse
+        foreach ($i in 1..12) { $slots.Take('192.168.1.9') | Should -BeTrue }
+        $slots.Take('192.168.1.9') | Should -BeFalse
+    }
+    It 'knows which addresses have a live session' {
+        $script:t = 1000.0
+        $sessions = [SimpleAdmin.Sessions]::new(60, [Func[double]] { $script:t })
+        [void]$sessions.Create('::ffff:10.0.0.1', 'x')
+        $sessions.HasLive('10.0.0.1') | Should -BeTrue
+        $sessions.HasLive('10.0.0.2') | Should -BeFalse
+        $sessions.HasLive('not an address') | Should -BeFalse
+        $script:t = 1061
+        $sessions.HasLive('10.0.0.1') | Should -BeFalse
+    }
+    It 'keeps places for signed-in connections, and a refused one uses no place' {
+        $slots = [SimpleAdmin.ConnectionSlots]::new()
+        $taken = 0
+        foreach ($n in 1..64) { if ($slots.Take("10.0.0.$n")) { $taken++ } }
+        $taken | Should -Be 40
+        foreach ($n in 1..40) { $slots.SignedIn("10.0.0.$n") }
+        foreach ($n in 1..24) { $slots.Take("10.0.1.$n") | Should -BeTrue }
+        foreach ($i in 1..30) { $slots.Take('10.0.2.1') | Should -BeFalse }
+        $slots.Release('10.0.0.1', $true)
+        $slots.Take('10.0.2.1') | Should -BeTrue
+        $slots.Take('10.0.2.2') | Should -BeFalse
     }
 }
 
@@ -598,6 +647,14 @@ Describe 'RefusalLog and IdleTracker' {
         $log.Note('fd00:1:2:3::1') | Should -BeNullOrEmpty
         $log.Note('fd00:1:2:4::1') | Should -Not -BeNullOrEmpty
     }
+    It 'counts every link-local address as one network: more than four fe80:: addresses are one key' {
+        $script:now = 0
+        $log = [SimpleAdmin.RefusalLog]::new($clock)
+        foreach ($i in 1..4) { $log.Note(('fe80:0:0:{0:x}::1%3' -f $i)) | Should -BeLike ('*from fe80:0:0:{0:x}::1 (*' -f $i) }
+        $log.Note('fe80:0:0:99::1') | Should -BeLike '*from fe80::/10 (*'
+        foreach ($i in 100..140) { $log.Note(('fe80:0:0:{0:x}::1' -f $i)) | Should -BeNullOrEmpty }
+        $log.Note('fe80::1') | Should -BeNullOrEmpty
+    }
     It 'a full table holds new addresses back to one line a minute and says so' {
         $script:now = 0
         $log = [SimpleAdmin.RefusalLog]::new($clock)
@@ -787,5 +844,71 @@ Describe 'LOG_FILE' {
         catch { Set-ItResult -Skipped -Because 'making a symbolic link needs administrator rights or developer mode'; return }
         Get-Said $path @('x') | Should -BeLike "*can't be written*"
         [IO.File]::ReadAllText($target) | Should -BeExactly 'keep'
+    }
+}
+
+Describe 'Log.Printable' {
+    It 'replaces control characters, line and paragraph separators, and direction marks' {
+        foreach ($code in 0x0A, 0x0D, 0x1B, 0x85, 0x2028, 0x2029, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0xFEFF) {
+            [SimpleAdmin.Log]::Printable("a$([char]$code)b", 100) | Should -BeExactly 'a?b' -Because ('U+{0:X4}' -f $code)
+        }
+        $text = "r$([char]0xE4)ksm$([char]0xF6)rg$([char]0xE5)s 1"
+        [SimpleAdmin.Log]::Printable($text, 100) | Should -BeExactly $text
+        [SimpleAdmin.Log]::Printable('abcdef', 3) | Should -BeExactly 'abc'
+    }
+}
+
+Describe 'STATE_DIR' {
+    BeforeAll {
+        $script:base = Join-Path ([IO.Path]::GetTempPath()) ('sa-state-' + [guid]::NewGuid())
+        New-Item -ItemType Directory -Path $script:base | Out-Null
+        $script:me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        function Grant-Users([string]$Path, [string]$Rights) {
+            icacls $Path /grant "*S-1-5-32-545:$Rights" | Out-Null
+            $LASTEXITCODE | Should -Be 0
+        }
+    }
+    AfterAll { Remove-Item -LiteralPath $script:base -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'makes a missing folder for this account, SYSTEM and administrators only, and uses it again' {
+        $dir = Join-Path $script:base 'new\state'
+        [SimpleAdmin.StateFolder]::Prepare($dir)
+        $acl = Get-Acl -LiteralPath $dir
+        $acl.AreAccessRulesProtected | Should -BeTrue
+        $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value | Should -Be $script:me
+        $who = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+        ($who -join ',') | Should -Be ((@($script:me, 'S-1-5-18', 'S-1-5-32-544') | Sort-Object -Unique) -join ',')
+        { [SimpleAdmin.StateFolder]::Prepare($dir) } | Should -Not -Throw
+    }
+    It 'uses an existing folder that only this account and administrators can change, as 1.0.0 made it' {
+        $dir = Join-Path $script:base 'existing'
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        { [SimpleAdmin.StateFolder]::Prepare($dir) } | Should -Not -Throw
+        (Get-Acl -LiteralPath $dir).AreAccessRulesProtected | Should -BeFalse  # left as it was
+    }
+    It 'refuses a folder reached through a junction' {
+        $real = Join-Path $script:base 'real'
+        New-Item -ItemType Directory -Path $real | Out-Null
+        $junction = Join-Path $script:base 'junction'
+        New-Item -ItemType Junction -Path $junction -Value $real | Out-Null
+        { [SimpleAdmin.StateFolder]::Prepare($junction) } | Should -Throw '*STATE_DIR * can''t be used (it is reached through a link or junction, as *real)*'
+        { [SimpleAdmin.StateFolder]::Prepare((Join-Path $junction 'state')) } | Should -Throw '*link or junction*'
+    }
+    It 'refuses a folder another group can change, and one in a folder another group can change' {
+        $shared = Join-Path $script:base 'shared'
+        New-Item -ItemType Directory -Path $shared | Out-Null
+        Grant-Users $shared '(OI)(CI)M'
+        { [SimpleAdmin.StateFolder]::Prepare($shared) } | Should -Throw '*STATE_DIR * can''t be used (other accounts can change it: *). Choose a folder*'
+        { [SimpleAdmin.StateFolder]::Prepare((Join-Path $shared 'state')) } | Should -Throw "*other accounts can change *shared: *"
+        $parent = Join-Path $script:base 'parent'
+        New-Item -ItemType Directory -Path $parent | Out-Null
+        Grant-Users $parent '(DC)'  # may remove or rename what is in it
+        { [SimpleAdmin.StateFolder]::Prepare((Join-Path $parent 'state')) } | Should -Throw "*other accounts can change *parent: *"
+    }
+    It 'refuses a folder whose new files another group could change' {
+        $dir = Join-Path $script:base 'inherits'
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        Grant-Users $dir '(OI)(IO)M'
+        { [SimpleAdmin.StateFolder]::Prepare($dir) } | Should -Throw '*other accounts can change it*'
     }
 }

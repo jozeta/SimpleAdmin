@@ -45,6 +45,23 @@ test("a modification time out of the date range shows as unknown, and the folder
   expect(cspErrors).toEqual([]);
 });
 
+test("a folder listed only in part says so", async ({ page, server, cspErrors }) => {
+  let truncated = false;
+  await page.route("**/api/files?*", async (route) => {
+    const resp = await route.fetch();
+    const body = await resp.json();
+    body.truncated = truncated;
+    await route.fulfill({ response: resp, json: body });
+  });
+  await openFiles(page, server);
+  await expect(page.locator(".sa-files-note")).toHaveCount(0);
+  truncated = true;
+  await rowOf(page, "docs").locator(".sa-file-name").click();
+  await expect(rowOf(page, "notes.txt")).toBeVisible();
+  await expect(page.locator(".sa-files-note")).toContainText("only part of it is shown");
+  expect(cspErrors).toEqual([]);
+});
+
 test("a link to a file is shown as a link, and opening it shows the file it points to instead of editing", async ({ page, server, cspErrors }) => {
   await openFiles(page, server);
   const link = rowOf(page, "notes-link");

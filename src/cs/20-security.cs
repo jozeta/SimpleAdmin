@@ -7,6 +7,7 @@ namespace SimpleAdmin
     using System.Collections.Specialized;
     using System.Diagnostics;
     using System.Globalization;
+    using System.Net;
     using System.Security.Cryptography;
     using System.Text;
 
@@ -361,6 +362,23 @@ namespace SimpleAdmin
         // Looking a session up is not activity.
         public bool Valid(string token) { lock (gate) { return Live(token); } }
 
+        // Whether a live session was signed in from this address (ConnectionSlots.Take).
+        public bool HasLive(string ip)
+        {
+            IPAddress address, other;
+            if (!Net.TryNormalize(ip, out address)) return false;
+            lock (gate)
+            {
+                foreach (string token in new List<string>(entries.Keys))
+                {
+                    string signedFrom = entries[token].Ip;
+                    if (signedFrom == null || !Net.TryNormalize(signedFrom, out other) || !other.Equals(address)) continue;
+                    if (Live(token)) return true;
+                }
+            }
+            return false;
+        }
+
         // Seconds this session has left without activity; null when sessions don't time out.
         public double? Remaining(string token)
         {
@@ -393,41 +411,80 @@ namespace SimpleAdmin
         public void Clear() { lock (gate) { entries.Clear(); } }
     }
 
-    // The open connections: at most Max, and at most MaxPerAddress from one address (IPv6: one /64),
+    // The open connections: at most Max, and at most MaxPerAddress from one address (Net.LimiterKey),
     // so one device on the network can't take every place. A browser with every section and eight
     // terminals open uses about 16.
+    // Before sign-in a connection is answered once and then closed (Server.Respond), but it still
+    // holds its place through the TLS handshake and its first request. Whether it carries a
+    // session is only known once that request is in, so every connection starts as pre-login:
+    // those may take at most PreLogin places in all and PreLoginPerAddress from one address. A
+    // connection whose request proves a valid session moves to the signed-in count (SignedIn), so
+    // a few devices that never sign in can't take the places of a signed-in browser. A browser's
+    // new connection starts as pre-login too, so an address that has a live session (hasSession)
+    // may go past PreLogin and PreLoginPerAddress, within MaxPerAddress and Max: a full pre-login
+    // pool doesn't keep it out, and a reload of eight terminals with the stats and assets, which
+    // opens more than PreLoginPerAddress new connections at once, isn't cut short.
     public sealed class ConnectionSlots
     {
-        const int Max = 64, MaxPerAddress = 24;
+        public const int Max = 64, MaxPerAddress = 24, PreLogin = 40, PreLoginPerAddress = 12;
+
+        sealed class Count { public int Open, PreLogin; }
 
         readonly object gate = new object();
-        readonly Dictionary<string, int> perAddress = new Dictionary<string, int>();
-        int open;
+        readonly Dictionary<string, Count> perAddress = new Dictionary<string, Count>();
+        int open, preLogin;
 
-        // False, with nothing taken, when it is full for this address or for everyone.
-        public bool Take(string ip)
+        // A pre-login place; false, with nothing taken, when there is none for this address.
+        public bool Take(string ip) { return Take(ip, false); }
+
+        // hasSession: the address has a live session (Sessions.HasLive).
+        public bool Take(string ip, bool hasSession)
         {
             string key = Net.LimiterKey(ip);
             lock (gate)
             {
-                int mine;
-                perAddress.TryGetValue(key, out mine);
-                if (open >= Max || mine >= MaxPerAddress) return false;
+                Count mine;
+                if (!perAddress.TryGetValue(key, out mine)) mine = new Count();
+                if (open >= Max || mine.Open >= MaxPerAddress
+                    || (!hasSession && (preLogin >= PreLogin || mine.PreLogin >= PreLoginPerAddress)))
+                    return false;
                 open++;
-                perAddress[key] = mine + 1;
+                preLogin++;
+                mine.Open++;
+                mine.PreLogin++;
+                perAddress[key] = mine;
                 return true;
             }
         }
 
-        // Gives back a place that Take gave this address.
-        public void Release(string ip)
+        // A connection from this address proved a session: its place is no longer pre-login.
+        public void SignedIn(string ip)
         {
             string key = Net.LimiterKey(ip);
             lock (gate)
             {
+                Count mine;
+                if (!perAddress.TryGetValue(key, out mine) || mine.PreLogin <= 0) return;
+                preLogin--;
+                mine.PreLogin--;
+            }
+        }
+
+        // Gives back a pre-login place that Take gave this address.
+        public void Release(string ip) { Release(ip, false); }
+
+        // Gives back a place that Take gave this address; signedIn: SignedIn was called for it.
+        public void Release(string ip, bool signedIn)
+        {
+            string key = Net.LimiterKey(ip);
+            lock (gate)
+            {
+                Count mine;
+                if (!perAddress.TryGetValue(key, out mine)) return;
                 open--;
-                int left = perAddress[key] - 1;
-                if (left > 0) perAddress[key] = left; else perAddress.Remove(key);
+                if (!signedIn) { preLogin--; mine.PreLogin--; }
+                mine.Open--;
+                if (mine.Open <= 0) perAddress.Remove(key);
             }
         }
     }
@@ -436,7 +493,7 @@ namespace SimpleAdmin
     // and refused logins. Those come from people who aren't logged in, so a burst of them must not
     // flood the console or LOG_FILE. The next line for that address says how many were not printed.
     // Each wording has its own table, so refused connections can't crowd out failed logins. An IPv6
-    // network (/64) gets PerNet addresses of its own; past that, one machine may be taking address
+    // network (a /64; all of fe80::/10 is one) gets PerNet addresses of its own; past that, one machine may be taking address
     // after address, and the network is counted as one. A full table holds new addresses back to
     // one line a minute, which says so, rather than forgetting an address it is counting.
     public sealed class RefusalLog
@@ -516,11 +573,12 @@ namespace SimpleAdmin
             }
         }
 
-        // What an address is counted and shown as: itself, or its IPv6 /64.
+        // What an address is counted and shown as: itself, or its IPv6 network (Net.LimiterKey: a
+        // /64, or fe80::/10 for every link-local address).
         static string Key(Table table, string ip, double t)
         {
             string net = Net.LimiterKey(ip);
-            if (!net.EndsWith("/64", StringComparison.Ordinal)) return ip;
+            if (net.IndexOf('/') < 0) return ip;  // IPv4: the address itself; else a /64 or fe80::/10
             Dictionary<string, double> members;
             if (!table.Nets.TryGetValue(net, out members))
             {

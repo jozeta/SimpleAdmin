@@ -451,6 +451,7 @@ class FilesTests(ContractCase):
         self.assertEqual(names, ["docs", "out-link"])
         self.assertNotIn(self.root, resp.text())
         self.assertEqual(resp.json()["root_name"], os.path.basename(self.root))
+        self.assertIs(resp.json()["truncated"], False)
         resp = client.get(self.q("/api/files/download", path="docs/a.txt"))
         self.assertEqual((resp.status, resp.body), (200, b"hello\n"))
         self.assertEqual(resp.header("Content-Type"), "application/octet-stream")
@@ -579,10 +580,17 @@ class FilesTests(ContractCase):
         self.assertEqual(resp.status, 200)
         body = resp.json()
         self.assertEqual(body["text"], "hello\n")
+        self.assertIsInstance(body["file_id"], str)
         expect = {"mtime_ns": body["mtime_ns"], "size": body["size"]}
+        # another file at the name, with the same size and time, is refused
+        other = dict(expect, file_id="x" + body["file_id"])
+        resp = client.post("/api/files/text", {"path": "docs/a.txt", "text": "no\n",
+                                               "expect": other})
+        self.assertEqual((resp.status, resp.json()["error"]), (409, "changed"))
         resp = client.post("/api/files/text", {"path": "docs/a.txt", "text": "bye\n",
-                                               "expect": expect})
+                                               "expect": dict(expect, file_id=body["file_id"])})
         self.assertEqual(resp.status, 200)
+        self.assertIsInstance(resp.json()["file_id"], str)
         resp = client.post("/api/files/text", {"path": "docs/a.txt", "text": "again\n",
                                                "expect": expect})
         self.assertEqual((resp.status, resp.json()["error"]), (409, "changed"))
@@ -1110,10 +1118,11 @@ class KeepAliveTests(ContractCase):
     shorter second request and waited out its 10 s read timeout)."""
 
     def test_requests_on_one_connection_are_answered_at_once(self):
-        running = self.start()
+        running, client = self.logged_in()  # without a session a connection gets one answer
         sock = raw_socket(running, timeout=3)
         self.addCleanup(sock.close)
-        host = f"Host: {running.host}:{running.port}\r\n"
+        cookie = "; ".join(f"{k}={v}" for k, v in client.cookies.items())
+        host = f"Host: {running.host}:{running.port}\r\nCookie: {cookie}\r\n"
         requests = [f"GET /api/session HTTP/1.1\r\n{host}X-Pad: {pad}\r\n\r\n"
                     for pad in ("a" * 20, "a" * 20, "a" * 10, "a" * 13, "a" * 20)]
         for i, request in enumerate(requests):
@@ -1129,6 +1138,31 @@ class KeepAliveTests(ContractCase):
             self.assertLess(time.monotonic() - start, 2, f"request {i + 1} was slow")
             if headers.get("connection", "").lower() == "close":
                 break  # a server may close after any answer; what it answers must be prompt
+
+
+    def test_without_a_session_a_connection_gets_one_answer(self):
+        # so that devices that never sign in can't hold connections open (and their places)
+        running = self.start()
+        for path in ("/api/session", "/", "/api/system"):
+            sock = raw_socket(running, timeout=5)
+            self.addCleanup(sock.close)
+            sock.sendall(f"GET {path} HTTP/1.1\r\nHost: {running.host}:{running.port}\r\n"
+                         "Cookie: sa_session=not-a-session\r\n\r\n".encode())
+            answer = read_response(sock)
+            self.assertIsNotNone(answer, path)
+            _, headers, _ = answer
+            self.assertEqual(headers.get("connection", "").lower(), "close", path)
+            try:
+                rest = sock.recv(1)
+            except (ConnectionError, OSError):
+                rest = b""
+            self.assertEqual(rest, b"", f"{path}: the connection stayed open")
+
+    def test_with_a_session_a_connection_stays_open(self):
+        running, client = self.logged_in()
+        resp = client.get("/api/session")
+        self.assertEqual(resp.status, 200)
+        self.assertNotEqual((resp.header("Connection") or "").lower(), "close")
 
 
 class ConnectionLimitTests(ContractCase):
@@ -1206,11 +1240,12 @@ class ConnectionLimitTests(ContractCase):
         self.assertEqual(resets, 0, "connections were reset while connecting")
 
     def test_connection_cap(self):
-        # 24 from one address (the global 64 needs several addresses: tests/py)
+        # 12 not signed in from one address (the other caps need sessions or several addresses:
+        # tests/py and tests/ps)
         running = self.start()
         held = []
         try:
-            for _ in range(24):
+            for _ in range(12):
                 held.append(socket.create_connection((running.host, running.port), timeout=5))
             time.sleep(0.5)
             extra = socket.create_connection((running.host, running.port), timeout=5)
@@ -1222,7 +1257,7 @@ class ConnectionLimitTests(ContractCase):
             except (ConnectionError, OSError):
                 data = b""
             extra.close()
-            self.assertEqual(data, b"", "25th connection from one address was not closed")
+            self.assertEqual(data, b"", "13th connection from one address was not closed")
         finally:
             for sock in held:
                 sock.close()
@@ -2056,6 +2091,20 @@ class LogsTests(ContractCase):
         body = client.get("/api/logs/summary?last=60&view=abc123").json()
         self.assertEqual(body["source"], "system")
         self.assertIn("buckets", body)
+
+    def test_far_off_times_are_held_to_1970_and_a_day_from_now(self):
+        _, client = self.logged_in()
+        for path in ("/api/logs/summary", "/api/logs"):
+            started = time.time()
+            resp = client.get(path + "?source=simpleadmin&since=0&until=1.1068e21")
+            self.assertEqual(resp.status, 200, resp.body)
+            self.assertLess(time.time() - started, 10)
+            body = resp.json()
+            self.assertEqual(body["since"], 0)
+            self.assertLessEqual(body["until"], time.time() + 86400 + 60)
+            self.assertGreater(body["until"], started)
+            if path == "/api/logs/summary":
+                self.assertLessEqual(len(body["buckets"]), 61)
 
 
 WS_UPGRADE = {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Version": "13",

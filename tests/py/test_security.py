@@ -112,6 +112,12 @@ class SecurityTests(unittest.TestCase):
             lim.attempt("::ffff:1.2.3.4")
         self.assertGreater(lim.attempt("1.2.3.4"), 0)
 
+    def test_link_local_ipv6_is_one_key(self):
+        # every device on the link can use addresses in all of fe80::/10
+        self.assertEqual(sa._limiter_key("fe80::1"), sa._limiter_key("fe80:0:0:1::2"))
+        self.assertEqual(sa._limiter_key("fe80::1%en0"), sa._limiter_key("febf::9"))
+        self.assertNotEqual(sa._limiter_key("fe80::1"), sa._limiter_key("fd00::1"))
+
     def test_ipv6_same_64_shares_bucket(self):
         lim = sa.LoginLimiter()
         for i in range(5):
@@ -500,3 +506,78 @@ class SecurityTests(unittest.TestCase):
         tok2 = s.create()
         s.clear()
         self.assertFalse(s.valid(tok2))
+
+
+class ConnectionSlotsTests(unittest.TestCase):
+    def test_before_sign_in_one_address_gets_a_few(self):
+        slots = sa.ConnectionSlots()
+        per = slots.PRE_LOGIN_PER_ADDRESS
+        self.assertEqual([slots.take("192.168.1.9") for _ in range(per + 1)],
+                         [True] * per + [False])
+        self.assertTrue(slots.take("192.168.1.10"))
+        slots.release("192.168.1.9", signed_in=False)
+        self.assertTrue(slots.take("192.168.1.9"))
+
+    def test_signed_in_connections_free_the_pre_login_places(self):
+        slots = sa.ConnectionSlots()
+        for _ in range(slots.PER_ADDRESS):
+            self.assertTrue(slots.take("192.168.1.9"))
+            slots.signed_in("192.168.1.9")
+        self.assertFalse(slots.take("192.168.1.9"))  # the per-address total still holds
+        slots.release("192.168.1.9", signed_in=True)
+        self.assertTrue(slots.take("192.168.1.9"))
+
+    def test_pre_login_connections_leave_room_for_signed_in_ones(self):
+        slots = sa.ConnectionSlots()
+        self.assertLess(slots.PRE_LOGIN, slots.MAX)
+        taken = 0
+        for i in range(slots.MAX):
+            taken += slots.take(f"10.0.0.{i + 1}")
+        self.assertEqual(taken, slots.PRE_LOGIN)
+        # a browser whose connections proved a session keeps the rest
+        self.assertFalse(slots.take("10.0.0.1"))
+        for i in range(slots.PRE_LOGIN):
+            slots.signed_in(f"10.0.0.{i + 1}")
+        for i in range(slots.MAX - slots.PRE_LOGIN):
+            self.assertTrue(slots.take(f"10.0.1.{i + 1}"))
+        self.assertFalse(slots.take("10.0.2.1"))  # all MAX in use
+        slots.release("10.0.0.1", signed_in=True)
+        self.assertTrue(slots.take("10.0.2.1"))
+
+    def test_ipv6_counts_by_64_and_link_local_as_one(self):
+        slots = sa.ConnectionSlots()
+        per = slots.PRE_LOGIN_PER_ADDRESS
+        self.assertEqual([slots.take(f"fd00::{i + 1:x}") for i in range(per + 1)],
+                         [True] * per + [False])
+        self.assertTrue(slots.take("fd00:0:0:1::1"))
+        self.assertEqual([slots.take(f"fe80:0:0:{i + 1:x}::1") for i in range(per + 1)],
+                         [True] * per + [False])
+        self.assertTrue(slots.take("::ffff:192.168.1.10"))
+        # an IPv4-mapped address counts as the IPv4 address
+        self.assertEqual([slots.take("192.168.1.10") for _ in range(per)],
+                         [True] * (per - 1) + [False])
+
+    def test_an_address_with_a_session_may_use_the_signed_in_places(self):
+        slots = sa.ConnectionSlots()
+        for i in range(slots.PRE_LOGIN):
+            self.assertTrue(slots.take(f"10.0.{i // 12}.{i % 12 + 1}"))
+        self.assertFalse(slots.take("192.168.1.50"))
+        # the owner's browser: not yet known on this connection, but its address has a session
+        for _ in range(slots.MAX - slots.PRE_LOGIN):
+            self.assertTrue(slots.take("192.168.1.50", has_session=True))
+        self.assertFalse(slots.take("192.168.1.50", has_session=True))  # all MAX in use
+        slots.release("10.0.0.1", signed_in=False)
+        self.assertFalse(slots.take("192.168.1.51"))  # the pool is still over its share
+
+    def test_an_address_with_a_session_is_not_held_to_the_pre_login_share(self):
+        # a signed-in browser reloading eight terminals, the stats and its files opens more
+        # than PRE_LOGIN_PER_ADDRESS new connections at once, before any of them proves a session
+        slots = sa.ConnectionSlots()
+        for _ in range(20):
+            self.assertTrue(slots.take("192.168.1.50", has_session=True))
+        for _ in range(slots.PER_ADDRESS - 20):
+            self.assertTrue(slots.take("192.168.1.50", has_session=True))
+        self.assertFalse(slots.take("192.168.1.50", has_session=True))  # its total still holds
+        per = slots.PRE_LOGIN_PER_ADDRESS
+        self.assertEqual([slots.take("192.168.1.9") for _ in range(per + 1)],
+                         [True] * per + [False])

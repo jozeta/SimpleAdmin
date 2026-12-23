@@ -61,6 +61,14 @@ class QueryTests(unittest.TestCase):
                 query(**kw)
             self.assertEqual(cm.exception.status, 400)
 
+    def test_far_off_times_are_held_to_1970_and_a_day_from_now(self):
+        q = query(since=-1e300, until=1e300)
+        self.assertEqual((q["since"], q["until"]), (0.0, NOW + 86400))
+        q = query(since=-5, until=1.1068e21)
+        self.assertEqual((q["since"], q["until"]), (0.0, NOW + 86400))
+        q = query(since=NOW + 5 * 86400, until=NOW + 6 * 86400)
+        self.assertEqual((q["since"], q["until"]), (NOW + 86400, NOW + 86400))
+
     def test_bad_regex_says_why(self):
         with self.assertRaises(sa.LogsError) as cm:
             query(mode="regex", q="a(b")
@@ -760,6 +768,14 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(sa.summary_bucket(7 * 86400), 3 * 3600)
         self.assertEqual(sa.summary_bucket(30), 1)
         self.assertEqual(sa.summary_bucket(400 * 86400), 86400 * 7)
+
+    def test_any_range_gives_at_most_61_buckets(self):
+        for since, until in ((0, 1.1068e21), (-1.7e308, 1.7e308), (0, NOW)):
+            q = query(since=since, until=until)
+            s = sa.log_summary(iter([entry(NOW - 1)]), q)
+            self.assertLessEqual(len(s["buckets"]), 61, (since, until))
+            self.assertEqual(s["total"], 1)
+        self.assertGreater(sa.summary_bucket(1e300), 0)
 
     def test_counts_by_time_level_and_source(self):
         q = query(since=NOW - 600, until=NOW, levels="error,warning,info")

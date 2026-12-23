@@ -117,6 +117,15 @@ class SessionListTests(unittest.TestCase):
         self.assertEqual([r["ip"] for r in s.listing()], ["10.0.0.2"])
         self.assertFalse(s.valid(old))
 
+    def test_whether_an_address_has_a_live_session(self):
+        s = self.make(timeout_s=60)
+        s.create("::ffff:10.0.0.1", "x")
+        self.assertTrue(s.has_live("10.0.0.1"))  # an IPv4-mapped address is the IPv4 one
+        self.assertFalse(s.has_live("10.0.0.2"))
+        self.assertFalse(s.has_live("not an address"))
+        self.tick(61)
+        self.assertFalse(s.has_live("10.0.0.1"))  # it ran out
+
     def test_defaults_without_client_details(self):
         s = self.make()
         s.create()

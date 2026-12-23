@@ -42,6 +42,13 @@ function Invoke-SaMain {
         return 1
     }
     [SimpleAdmin.Log]::SetFile($settings.LogFile)
+    try {
+        # STATE_DIR is made private if missing; one another account could change is refused.
+        [SimpleAdmin.StateFolder]::Prepare($settings.StateDir)
+    } catch {
+        Write-SaLine ('Error: ' + (Get-SaInnermostMessage $_))
+        return 1
+    }
     if ($settings.Password -eq '') {
         Write-SaLine 'Warning: PASSWORD is empty. Anyone on the allowed networks can log in.'
     }
@@ -98,7 +105,7 @@ function Invoke-SaMain {
         $loopback = $settings.Bind -match '^127\.' -or $settings.Bind -eq '::1'
         if (-not $loopback) {
             if (Test-SaElevated) {
-                try { $firewall = Add-SaFirewallRule -Port $settings.Port }
+                try { $firewall = Add-SaFirewallRule -Port $settings.Port -Networks $settings.Networks }
                 catch { Write-SaLine ('Warning: the temporary firewall rule could not be added (' + $_.Exception.Message + '). Other devices may be blocked.') }
             } else {
                 Write-SaLine (Get-SaNotElevatedWarning -Port $settings.Port)
@@ -133,7 +140,7 @@ function Invoke-SaMain {
     } finally {
         $server.Stop()
         if ($keys) { try { [Console]::TreatControlCAsInput = $false } catch { $keys = $false } }
-        if ($firewall) { Remove-SaFirewallRule }
+        if ($firewall) { Remove-SaFirewallRule; [SimpleAdmin.ConsoleClose]::Forget() }
         Write-SaLine 'SimpleAdmin stopped.'
     }
     return 0

@@ -71,7 +71,20 @@ rebinding, where a foreign name resolves to the server's address.
 ## Connection limits
 
 - At most 64 connections are open at once, and at most 24 from one address (IPv6: from one /64
-  network); a new connection beyond either is closed at once.
+  network; all of `fe80::/10` counts as one address); a new connection beyond either is closed at
+  once.
+- A connection counts as not signed in until one of its requests carries a valid session cookie.
+  Such connections may take at most 40 of the 64 places, and at most 12 from one address, so
+  devices that never sign in can't take the places of a signed-in browser. An address with a live
+  session may go past the 40 (still within its own 12 and 24), so a full pool doesn't keep a
+  signed-in browser from opening new connections.
+- A response to a request without a valid session (assets, `GET /api/session`, `POST /api/login`,
+  every `401`) carries `Connection: close` and ends the connection; a browser signs in and goes on
+  over a new connection.
+- With an IPv4 `BIND`, the IPv6 side of the port is held too (`[::]` for `0.0.0.0`, `[::1]` for a
+  loopback address): bound but not listening, so connections there are refused and no other
+  program can serve the port over IPv6. If another program has it, SimpleAdmin refuses to start
+  (`Port <port> is already in use for IPv6 ...`); without IPv6 on the computer it goes on.
 - The TLS handshake plus the request line and headers must arrive within 15 s of the connection
   (or, on a kept-alive connection, of the previous response); otherwise the connection is closed.
   Each read also times out after 10 s.
@@ -112,7 +125,7 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/users/<name>/password` `{password}` | as above | `204` |
 | `POST /api/users/<name>/lock` `{locked, end_sessions}` | as above | `204`, or `200 {warning}` when the change worked only in part (see "Lock and unlock") |
 | `POST /api/users/<name>/delete` `{keep_home}` | as above | `204` |
-| `GET /api/files?path=` | session; `files` on | `{path, root_name, fold_case, entries:[{name, type, size, mtime, link, link_to, hidden}]}` (see "Files") |
+| `GET /api/files?path=` | session; `files` on | `{path, root_name, fold_case, truncated, entries:[{name, type, size, mtime, link, link_to, hidden}]}` (see "Files") |
 | `GET /api/files/download?path=` | as above | `200` the file's bytes, `application/octet-stream`, `Content-Disposition: attachment` |
 | `POST /api/files/upload?path=&name=&overwrite=1` raw body | session + origin + header; `files` on | `201`; `409 exists` without `overwrite=1`; `409 is_folder`; `507 no_space`; `411 length_required` |
 | `POST /api/files/mkdir` `{path, name}` | as above | `201`; `409 exists` |
@@ -126,8 +139,8 @@ frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'` (
 | `POST /api/files/search/cancel` `{id}` | session + origin + header; `files` on; allowed in read-only mode | `204`: this session's running search with that `id` stops |
 | `POST /api/files/chmod` `{path, mode, recursive}` | session + origin + header; `files` on | `200 {changed, skipped, hard_links}`; `400 bad_mode`; `400 special_bits`; `400 is_link`; `409 hard_link`; `400 too_many` |
 | `POST /api/files/chown` `{path, owner, group, recursive}` | as above; root only | `200 {changed, skipped, hard_links}`; `403 not_elevated`; `400 unknown_user`; `400 unknown_group`; `400 is_link`; `409 hard_link` |
-| `GET /api/files/text?path=` | session; `files` and `editor` on | `{text, mtime_ns, size}`; `413 too_large` over 1 MiB; `415 not_text` |
-| `POST /api/files/text` `{path, text, expect}` | session + origin + header; `files` and `editor` on | `200 {mtime_ns, size}`; `409 changed`; `409 through_link`; `400 is_link`; `413 too_large` |
+| `GET /api/files/text?path=` | session; `files` and `editor` on | `{text, mtime_ns, size, file_id}`; `413 too_large` over 1 MiB; `415 not_text` |
+| `POST /api/files/text` `{path, text, expect}` | session + origin + header; `files` and `editor` on | `200 {mtime_ns, size, file_id}`; `409 changed`; `409 through_link`; `400 is_link`; `413 too_large` |
 | `GET /api/processes[?auto=1]` | session; `processes` on | `{me, elevated, total_mem, processes:[{pid, ppid, name, user, cpu_pct, mem, command, start, path, files_path}]}` (see "Processes"); `auto=1` is not activity |
 | `POST /api/processes/end` `{pid, start, force}` | session + origin + header; `processes` on | `204`; `400 protected`; `404 not_found`; `409 changed`; `403 not_elevated` / `permission_denied` |
 | `GET /api/processes/ports[?auto=1]` | session; `processes` on | `{ports:[{proto, family, local, local_port, remote, remote_port, state, pid, name, user}], complete}` (see "Ports and connections"); `auto=1` is not activity |
@@ -353,9 +366,24 @@ Lock and unlock:
   `200 {"warning": "<name>'s earlier end date (<YYYY-MM-DD>) has passed, so the account now has
   no end date."}`, logging the normal `User <name> unlocked (from …)`. On a Mac, Lock is
   `pwpolicy disableuser` and Unlock `enableuser`.
-- With `end_sessions: true`, a lock that worked but whose open sessions couldn't be ended
-  answers `200 {"warning": "<name> is locked, but their open sessions couldn't be ended."}`
-  instead of `204`; the console line is the normal `User <name> locked (from …)`.
+- With `end_sessions: true`, the user's sessions are signed out and their programs ended round
+  after round (a program may start another meanwhile) until none is left, for about 5 seconds at
+  most. First the system supervisors that could start the user's programs again are stopped:
+  on Linux `loginctl disable-linger` (not lingering is no failure) then `loginctl
+  terminate-user`, which also stops the user's systemd manager (a user who lingered, that is
+  whose file `/var/lib/systemd/linger/<name>` was there, is recorded in `account-locks.json` as
+  `"linger:<name>": "yes"`, and Unlock runs `loginctl enable-linger <name>` again; if that
+  fails, the record stays for the next unlock and the answer is `200 {"warning": "<name> is
+  unlocked, but their services that run without a login (lingering) couldn't be turned back
+  on."}`, after the end-date warning when both apply); on macOS `launchctl bootout
+  gui/<uid>` and `user/<uid>` (nothing loaded is no failure). On Linux, after `terminate-user`
+  worked, its programs get up to 5 seconds to close by themselves (logind asks them to, so they
+  can save their work). On macOS and Linux each round then stops (`SIGSTOP`) all of the user's
+  programs, so none can start another, and kills them. On macOS it looks once more 11 seconds later, longer than launchd waits before starting an agent again, so an agent bootout didn't remove is still caught. A lock that worked but whose open
+  sessions couldn't be ended, or where any program of the user is still running at the end
+  (also one started again with a new process ID), answers
+  `200 {"warning": "<name> is locked, but their open sessions couldn't be ended."}` instead of
+  `204`; the console line is the normal `User <name> locked (from …)`.
 
 A create that fails part-way (for example, a group can't be joined) deletes the account it
 made. The home folder goes too only when this create made it: one that was already there (such
@@ -423,7 +451,11 @@ points outside or nowhere (and for anything that isn't a link). `hidden` is `tru
 starts with `.` (on Windows also for one with the hidden attribute): the web app leaves it out until
 **Show hidden files** is ticked. Search results carry the same `link` and `link_to`, and `hidden` when
 the entry or a folder between it and the search's start is hidden. `path` in the answer is the folder's real path relative to the root (a link
-inside the root is resolved).
+inside the root is resolved). A listing holds at most 50 000 entries and reads for at most 10 s;
+`truncated` is `true` when it stopped there, so the folder holds more than is listed (the web app
+says so). Links found after 5 s of one listing, or once following them has taken that long, are
+listed unresolved (`type` `link`, `link_to` `null`), so a folder full of long link chains can't
+hold the server.
 
 Every change is made through a descriptor of the folder it touches, opened without following a
 link: from the root's descriptor (checked with macOS `F_GETPATH`, Linux `/proc/self/fd`) one folder
@@ -478,8 +510,10 @@ deleted from the web app.
 
 Text (the editor): UTF-8 without NUL, at most 1 MiB (`MAX_TEXT_BYTES`). `mtime_ns` is a string of
 digits, so a browser keeps every digit (as a JSON number it would round above 2^53). Saving sends
-`expect` `{mtime_ns, size}` from the last read or save; if the file on disk differs the answer is
-`409 changed` and nothing is written. The web app shows a file with CRLF line endings with LF and
+`expect` `{mtime_ns, size, file_id}` from the last read or save; if the file on disk differs the answer is
+`409 changed` and nothing is written. `file_id` is an opaque string naming the file itself (its disk
+and inode, on Windows its volume and file ID), so another file put at the name with the same size and
+time is refused too; an `expect` without it is checked by time and size only. The web app shows a file with CRLF line endings with LF and
 saves it with CRLF again. `expect: null` saves anyway (a new file, or "Overwrite").
 Saving keeps the file's permissions and replaces the file atomically. It never writes through a
 link (`400 is_link`): a link a local user planted could point at a system file. Open the file it
@@ -596,11 +630,20 @@ On Windows:
 - Each folder is opened relative to its parent's handle with `NtCreateFile` and `OBJ_DONT_REPARSE`,
   which refuses any link, also one an open folder is turned into meanwhile. Taking a free name is one
   step (no check followed by the act), also for folders and for rename.
+- `FILE_ROOT` is learnt once, at start (or when first found), never through a link: a root that is
+  a link (other than a disk mounted in that folder) or whose final path differs from the configured
+  one (a link in a folder above it) is refused with `403 outside_root`; set `FILE_ROOT` to the
+  folder the link points to. What is learnt is its final path and which folder it is (volume and
+  file ID). Every request opens it again without following a link at its end and checks both, so a root (or a folder above it) swapped for a link, or for another folder, is refused with
+  `403 outside_root` and nothing is done. A link more than 256 folders deep is never followed. A
+  file another program holds with an oplock is never waited for: a content search passes over it,
+  and anything else tries again for half a second, then answers `409 in_use`. A search still running a minute after it started no longer counts against the 4 at once.
 - A file another program holds gives `409 in_use`. So does replacing one that is open in a program
   that doesn't share it. A read-only file is never replaced (`403 permission_denied`), also as
   administrator, but is deleted when asked.
-- A save or an upload that replaces a file keeps its access rights (set before anything is written),
-  attributes and creation time; its owner becomes the account SimpleAdmin runs as. A save also keeps
+- A save or an upload that replaces a file keeps its access rights (set before anything is written,
+  and taken from the file that was checked against `expect`, opened once), attributes and creation
+  time; its owner becomes the account SimpleAdmin runs as. A save also keeps
   its extra streams, such as the mark that it was downloaded. An encrypted (EFS) file stays
   encrypted, saved or copied, or nothing is written (`409 encrypted`). A copy gets the access rights of the folder it lands in, as in File Explorer,
   and keeps the modified time, attributes and extra streams (the mark that a file was downloaded).
@@ -857,8 +900,9 @@ fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
 - `since` and `until` are Unix seconds (fractions allowed); `until` defaults to now and `since` to
   15 minutes before it. `last` (seconds, up to 400 days) instead means the last that many seconds
   on the server's clock (the page sends it for its ready-made ranges, so a device whose clock is
-  behind still sees the newest entries); not together with `since` or `until`. The answer's
-  `since` and `until` are the range used: send them back for older pages.
+  behind still sees the newest entries); not together with `since` or `until`. Both are held to
+  the range from 1970 (`0`) to a day after the server's now, so a far-off time searches up to that
+  edge. The answer's `since` and `until` are the range used: send them back for older pages.
 - `levels`: a comma-separated set of `critical`, `error`, `warning`, `info`, `debug` (default
   `critical,error,warning`). journald priorities 0–2 are critical, 3 error, 4 warning, 5–6 info, 7
   debug; macOS Fault is critical, Error error, Default and Info info, Debug debug (macOS has no
@@ -1033,7 +1077,8 @@ or Windows PowerShell, in a pseudo-console (ConPTY; `501 not_supported` before W
 
 Implemented by both servers. The Terminal's saved commands, one list for everyone who signs in, kept in
 `STATE_DIR/terminal-commands.json` (mode 0600, the folder 0700; on Windows the file is
-for the account alone; written to a temporary file and
+for the account alone, read only when it is that account's file with one name, and otherwise
+counts as an empty list; written to a temporary file and
 renamed over the old one, never through a link). Feature `terminal`; the `POST` is refused in
 read-only mode like every change.
 

@@ -99,6 +99,46 @@ Describe 'Saved commands' {
         $store.Read()['version'] | Should -Be 0
         [IO.Directory]::Delete($file)
     }
+    It 'ignores a file with a second name, and replaces only its own name' {
+        [void]$store.Replace(0, (ConvertTo-List '[{"name":"a","command":"dir"}]'))
+        $store.Read()['version'] | Should -Be 1
+        $other = Join-Path $TestDrive ([Guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType HardLink -Path $other -Value $file)
+        $store.Read()['version'] | Should -Be 0
+        [void]$store.Replace(0, (ConvertTo-List '[{"name":"b","command":"dir"}]'))
+        $store.Read()['commands'][0]['name'] | Should -Be 'b'
+        [IO.File]::ReadAllText($other) | Should -Match '"name": *"a"'
+    }
+    It 'ignores a file another account owns' {
+        [void](New-Item -ItemType Directory $dir)
+        [IO.File]::WriteAllText($file, '{"version":4,"commands":[{"name":"a","command":"dir"}]}')
+        $store.Read()['version'] | Should -Be 4
+        icacls $file /setowner '*S-1-5-32-545' 2>&1 | Out-Null  # the Users group
+        if ($LASTEXITCODE -ne 0) { Set-ItResult -Skipped -Because 'giving a file to another account needs administrator rights'; return }
+        $store.Read()['version'] | Should -Be 0
+    }
+    It 'reads a file a run as administrator left, owned by <who>, in a folder only this account and administrators can change' -ForEach @(
+        @{ who = 'Administrators'; sid = '*S-1-5-32-544' }, @{ who = 'SYSTEM'; sid = '*S-1-5-18' }
+    ) {
+        [SimpleAdmin.StateFolder]::Prepare($dir)
+        [IO.File]::WriteAllText($file, '{"version":4,"commands":[{"name":"a","command":"dir"}]}')
+        icacls $file /setowner $sid 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { Set-ItResult -Skipped -Because 'giving a file to another account needs administrator rights'; return }
+        (Get-Acl -LiteralPath $file).GetOwner([Security.Principal.SecurityIdentifier]).Value | Should -Be $sid.TrimStart('*')
+        $store.Read()['version'] | Should -Be 4
+        [void]$store.Replace(4, (ConvertTo-List '[{"name":"b","command":"dir"}]'))
+        (Get-Acl -LiteralPath $file).GetOwner([Security.Principal.SecurityIdentifier]).Value | Should -Be ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+        $store.Read()['version'] | Should -Be 5
+    }
+    It 'ignores a file owned by SYSTEM in a folder other accounts can change' {
+        [void](New-Item -ItemType Directory $dir)
+        icacls $dir /grant '*S-1-5-32-545:(OI)(CI)M' 2>&1 | Out-Null
+        [IO.File]::WriteAllText($file, '{"version":4,"commands":[{"name":"a","command":"dir"}]}')
+        $store.Read()['version'] | Should -Be 4
+        icacls $file /setowner '*S-1-5-18' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { Set-ItResult -Skipped -Because 'giving a file to another account needs administrator rights'; return }
+        $store.Read()['version'] | Should -Be 0
+    }
     It 'takes names and commands up to their limits, counted in characters' {
         $smile = [char]::ConvertFromUtf32(0x1F600)
         [void]$store.Replace(0, (ConvertTo-List ('[{"name":"' + $smile * 60 + '","command":"' + 'a' * 2000 + '"}]')))

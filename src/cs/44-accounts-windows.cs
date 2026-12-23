@@ -354,14 +354,50 @@ namespace SimpleAdmin
                 }
             }
             finally { WTSFreeMemory(list); }
-            foreach (RunningProgram p in Left(Running(), user.Sid, signedOut))
-            {
-                try { using (System.Diagnostics.Process program = System.Diagnostics.Process.GetProcessById(p.Pid)) program.Kill(); }
-                catch (ArgumentException) { }          // ended by itself
-                catch (InvalidOperationException) { }  // likewise
-                catch (Win32Exception e) { failed = e.NativeErrorCode; }
-            }
+            string sid = user.Sid;
+            List<int> none = new List<int>();
+            int killFailed;
+            int left = EndAll(delegate { return Left(Running(), sid, none); }, signedOut, Kill, EndRounds, SignOutRounds, EndPauseMs, out killFailed);
             if (failed != 0) throw Refused(failed);
+            if (left > 0)
+            {
+                if (killFailed != 0) throw Refused(killFailed);
+                throw new ApiException(502, "system_refused", "Some of their programs are still running.");
+            }
+        }
+
+        const int EndRounds = 20, SignOutRounds = 10, EndPauseMs = 250;  // about 5 s, half of it for the sign-outs
+
+        // 0, or why Windows didn't end the program.
+        static int Kill(RunningProgram p)
+        {
+            try { using (System.Diagnostics.Process program = System.Diagnostics.Process.GetProcessById(p.Pid)) program.Kill(); }
+            catch (ArgumentException) { }          // ended by itself
+            catch (InvalidOperationException) { }  // likewise
+            catch (Win32Exception e) { return e.NativeErrorCode; }
+            return 0;
+        }
+
+        // Ends someone's programs round after round, since a program can start another while the
+        // last ones are ended: until theirs (all their programs now, wherever they run) gives none,
+        // or the rounds are used up. A program in a session being signed out is left to the sign-out
+        // for the first graceRounds. Returns how many are still running (0: all ended); failed is
+        // the last reason Windows gave for not ending one.
+        public static int EndAll(Func<List<RunningProgram>> theirs, List<int> signedOut, Func<RunningProgram, int> end, int rounds, int graceRounds, int pauseMs, out int failed)
+        {
+            failed = 0;
+            for (int round = 0; ; round++)
+            {
+                List<RunningProgram> found = theirs();
+                if (found.Count == 0 || round >= rounds) return found.Count;
+                foreach (RunningProgram p in found)
+                {
+                    if (round < graceRounds && signedOut.Contains(p.Session)) continue;
+                    int code = end(p);
+                    if (code != 0) failed = code;
+                }
+                if (pauseMs > 0) System.Threading.Thread.Sleep(pauseMs);
+            }
         }
 
         // Whether Windows has their settings open, which it has while they are signed in.

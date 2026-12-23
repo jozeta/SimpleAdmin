@@ -2,8 +2,10 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from tests.helpers import load_built_python
+from tests.py.fake_procs import FakeProcs
 
 sa = load_built_python()
 FIX = Path(__file__).parent / "fixtures"
@@ -416,17 +418,88 @@ class ChangeTests(unittest.TestCase):
             backend(r).delete_user("dave", False)
         self.assertIn("no admin rights", cm.exception.message)
 
-    def test_end_sessions(self):
-        r = FakeRunner()
-        backend(r).end_sessions("dave")
-        self.assertEqual(r.argvs(), [["/usr/sbin/pkill", "-KILL", "-u", "dave"]])
+    def procs_backend(self, p):
+        r = FakeRunner({"pgrep": p, "pkill": p, "launchctl": p})
+        b = backend(r)
+        b.sleep = lambda s: None
+        b.getpwnam = lambda name: SimpleNamespace(pw_uid=501)
+        return b, r
+
+    def test_end_sessions_stops_then_kills_every_program(self):
+        p = FakeProcs(["plain", "plain"])
+        b, r = self.procs_backend(p)
+        b.end_sessions("dave")
+        self.assertEqual(p.kinds(), [])
+        self.assertIn(["/usr/sbin/pgrep", "-u", "dave"], r.argvs())
+        self.assertIn(["/usr/sbin/pkill", "-STOP", "-u", "dave"], r.argvs())
+        self.assertIn(["/usr/sbin/pkill", "-KILL", "-u", "dave"], r.argvs())
+
+    def test_end_sessions_boots_out_launchds_user_domains_first(self):
+        p = FakeProcs(["plain"])
+        b, r = self.procs_backend(p)
+        b.end_sessions("dave")
+        self.assertEqual(r.argvs()[:2], [["/usr/sbin/launchctl", "bootout", "gui/501"],
+                                         ["/usr/sbin/launchctl", "bootout", "user/501"]])
+
+    def test_end_sessions_nothing_to_boot_out_is_no_failure(self):
+        p = FakeProcs(["plain"])
+        b, r = self.procs_backend(p)
+        r.replies["launchctl"] = (113, "", "Boot-out failed: 113: Could not find service")
+        b.end_sessions("dave")
+        self.assertEqual(p.kinds(), [])
 
     def test_end_sessions_with_none_is_ok(self):
-        backend(FakeRunner({"pkill": (1, "", "")})).end_sessions("dave")
+        b = backend(FakeRunner({"pgrep": (1, "", ""), "pkill": (1, "", "")}))
+        b.sleep = lambda s: None
+        b.end_sessions("dave")
 
     def test_end_sessions_failure(self):
+        r = FakeRunner({"pgrep": (0, "100\n", ""), "pkill": (2, "", "bad")})
         with self.assertRaises(sa.AccountError):
-            backend(FakeRunner({"pkill": (2, "", "bad")})).end_sessions("dave")
+            backend(r).end_sessions("dave")
+
+    def test_end_sessions_ends_a_respawning_chain(self):
+        p = FakeProcs(["chain", "plain"])
+        b, _r = self.procs_backend(p)
+        b.end_sessions("dave")
+        self.assertEqual(p.kinds(), [])
+
+    def test_end_sessions_launchd_agents_end_once_booted_out(self):
+        p = FakeProcs(["agent", "agent", "agent", "plain"])
+        b, _r = self.procs_backend(p)
+        b.end_sessions("dave")
+        self.assertEqual(p.kinds(), [])
+
+    def test_end_sessions_says_so_when_launchd_keeps_starting_them(self):
+        # a KeepAlive agent of the user's own that bootout didn't stop must not count as ended
+        p = FakeProcs(["agent", "plain"], supervisor_stops=False)
+        b, _r = self.procs_backend(p)
+        with self.assertRaises(sa.AccountError):
+            b.end_sessions("dave")
+
+    def test_end_sessions_says_so_when_launchd_starts_one_again_later(self):
+        # launchd waits about 10 s before it starts a KeepAlive agent again, so the kill rounds
+        # can see none; a look after that wait must still find it and say so
+        p = FakeProcs(["plain"])
+        b, _r = self.procs_backend(p)
+        b.sleep = lambda s: p._add("agent") if s >= b.LAUNCHD_RESTART_S else None
+        with self.assertRaises(sa.AccountError):
+            b.end_sessions("dave")
+
+    def test_end_sessions_looks_again_after_launchds_restart_wait(self):
+        p = FakeProcs(["plain"])
+        b, _r = self.procs_backend(p)
+        waits = []
+        b.sleep = waits.append
+        b.end_sessions("dave")
+        self.assertIn(b.LAUNCHD_RESTART_S, waits)
+        self.assertEqual(p.kinds(), [])
+
+    def test_end_sessions_says_so_when_one_survives_with_the_same_pid(self):
+        p = FakeProcs(["stuck"])
+        b, _r = self.procs_backend(p)
+        with self.assertRaises(sa.AccountError):
+            b.end_sessions("dave")
 
 
 class RunnerStdinTests(unittest.TestCase):
