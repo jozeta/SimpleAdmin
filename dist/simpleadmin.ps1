@@ -21891,7 +21891,8 @@ namespace SimpleAdmin
     // who can change a folder on the way can't send an administrator's log into another file. A new
     // file belongs to this account (also when run as administrator) and only it can read it; an
     // existing file must already belong to this account (or, run as administrator, to the
-    // Administrators group, as 0.9.0 made it), and its permissions are left as they are.
+    // Administrators group, as 0.9.0 made it), and its permissions are left as they are. Read takes
+    // the same rules; in a checked STATE_DIR it also takes a file of SYSTEM or Administrators.
     static class PrivateFile
     {
         const uint AppendData = 0x4, ReadAttributes = 0x80, Delete = 0x10000, ReadControl = 0x20000, Synchronize = 0x100000, GenericRead = 0x80000000;
@@ -21990,7 +21991,7 @@ namespace SimpleAdmin
                 Check(!handle.IsInvalid);
                 try
                 {
-                    Verify(handle, expected, user, owner);
+                    Verify(handle, expected, user, owner, false);
                 }
                 catch
                 {
@@ -22011,8 +22012,9 @@ namespace SimpleAdmin
         }
 
         // A regular file with one name (a planted hard link would name another file), reached by
-        // exactly the path expected and owned by this account; its size.
-        static long Verify(SafeFileHandle handle, string expected, SecurityIdentifier user, SecurityIdentifier owner)
+        // exactly the path expected and owned by this account (or, with system, also by SYSTEM or
+        // the Administrators group); its size.
+        static long Verify(SafeFileHandle handle, string expected, SecurityIdentifier user, SecurityIdentifier owner, bool system)
         {
             FileInfo info = new FileInfo();
             bool regular = GetFileType(handle) == TypeDisk;
@@ -22022,15 +22024,17 @@ namespace SimpleAdmin
             string reached = FinalPath(handle);
             if (!string.Equals(reached, expected, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("it is reached through a link or junction, as " + reached);
-            if (!OwnedBy(handle, user, owner))
+            if (!OwnedBy(handle, user, owner, system))
                 throw new InvalidOperationException("it belongs to another account");
             return ((long)info.SizeHigh << 32) | info.SizeLow;
         }
 
         // The whole of a file kept by this account (cert.json, the saved Terminal commands), by the
         // same rules as Open, so a file another account put there, or a link to one, is never
-        // taken for this account's own. Null when there is no such file.
-        public static byte[] Read(string path, int max)
+        // taken for this account's own. Null when there is no such file. system: also take a file
+        // owned by SYSTEM or the Administrators group (only for a checked STATE_DIR: see
+        // StateFolder.ReadFile).
+        public static byte[] Read(string path, int max, bool system)
         {
             string full = Path.GetFullPath(path);
             string folder = Path.GetDirectoryName(full);
@@ -22049,7 +22053,7 @@ namespace SimpleAdmin
             {
                 SecurityIdentifier user, owner;
                 Me(out user, out owner);
-                long size = Verify(handle, Path.Combine(LongName(folder), Path.GetFileName(full)), user, owner);
+                long size = Verify(handle, Path.Combine(LongName(folder), Path.GetFileName(full)), user, owner, system);
                 if (size > max) throw new InvalidOperationException("it is larger than " + max + " bytes");
                 using (MemoryStream data = new MemoryStream())
                 {
@@ -22113,14 +22117,15 @@ namespace SimpleAdmin
             return sb.ToString();
         }
 
-        static bool OwnedBy(SafeFileHandle handle, SecurityIdentifier user, SecurityIdentifier owner)
+        static bool OwnedBy(SafeFileHandle handle, SecurityIdentifier user, SecurityIdentifier owner, bool system)
         {
             IntPtr sid, descriptor;
             Check(GetSecurityInfo(handle, FileObject, OwnerInfo, out sid, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out descriptor));
             try
             {
                 SecurityIdentifier found = new SecurityIdentifier(sid);
-                return found.Equals(user) || found.Equals(owner);
+                if (found.Equals(user) || found.Equals(owner)) return true;
+                return system && (found.IsWellKnown(WellKnownSidType.LocalSystemSid) || found.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid));
             }
             finally { LocalFree(descriptor); }
         }
@@ -22179,9 +22184,24 @@ namespace SimpleAdmin
         }
 
         // A file kept in STATE_DIR, or null when there is none; see PrivateFile.Read.
+        // A file written in a run as administrator belongs to the Administrators group, and a
+        // later run of the same account without administrator rights must still find it (or the
+        // saved Terminal commands are lost and a new certificate is made). So while the folder
+        // passes Prepare's check, held open so it can't be moved away meanwhile, a file owned by
+        // SYSTEM or Administrators is taken too: in such a folder only this account, SYSTEM and
+        // Administrators can add or replace a file, and those two can act as any account anyway.
+        // In a folder that fails the check, only a file of this account is taken, as before.
         public static byte[] ReadFile(string folder, string name, int max)
         {
-            return PrivateFile.Read(Path.Combine(Full(folder), name), max);
+            string full = Full(folder);
+            if (!Directory.Exists(full)) return null;
+            using (OpenFolder(full, ShareReadWrite))
+            {
+                bool checkedFolder = true;
+                try { CheckAccess(full); }
+                catch (Exception) { checkedFolder = false; }
+                return PrivateFile.Read(Path.Combine(full, name), max, checkedFolder);
+            }
         }
 
         // Replaces a file in STATE_DIR at once: written privately beside it, then renamed over it.
@@ -22745,7 +22765,9 @@ namespace SimpleAdmin
     // connection whose request proves a valid session moves to the signed-in count (SignedIn), so
     // a few devices that never sign in can't take the places of a signed-in browser. A browser's
     // new connection starts as pre-login too, so an address that has a live session (hasSession)
-    // may go past PreLogin, within its own caps: a full pre-login pool doesn't keep it out.
+    // may go past PreLogin and PreLoginPerAddress, within MaxPerAddress and Max: a full pre-login
+    // pool doesn't keep it out, and a reload of eight terminals with the stats and assets, which
+    // opens more than PreLoginPerAddress new connections at once, isn't cut short.
     public sealed class ConnectionSlots
     {
         public const int Max = 64, MaxPerAddress = 24, PreLogin = 40, PreLoginPerAddress = 12;
@@ -22767,7 +22789,8 @@ namespace SimpleAdmin
             {
                 Count mine;
                 if (!perAddress.TryGetValue(key, out mine)) mine = new Count();
-                if (open >= Max || (preLogin >= PreLogin && !hasSession) || mine.Open >= MaxPerAddress || mine.PreLogin >= PreLoginPerAddress)
+                if (open >= Max || mine.Open >= MaxPerAddress
+                    || (!hasSession && (preLogin >= PreLogin || mine.PreLogin >= PreLoginPerAddress)))
                     return false;
                 open++;
                 preLogin++;
@@ -26899,6 +26922,17 @@ namespace SimpleAdmin
             catch (ArgumentException) { return false; }
         }
 
+        // What FILE_ROOT is, by the reparse tag on it (attributes: its attributes; the tag counts only
+        // with the reparse-point one): "link" for a tag that stands for another place (the rule
+        // FileFacts.IsLink uses), "mount" for a mount point, a link too unless it names a whole
+        // volume (IsVolumeLink), and "folder" for anything else: no tag, or one that doesn't lead
+        // elsewhere, such as OneDrive's cloud files or deduplication. Such a folder is used as it is.
+        public static string RootLinkKind(uint attributes, uint tag)
+        {
+            if ((attributes & 0x400) == 0 || (tag & 0x20000000) == 0) return "folder";
+            return tag == 0xA0000003 ? "mount" : "link";
+        }
+
         // Learns the root, never through a link: the root opened as itself must be the configured
         // folder (its final path, so a link in a folder above it is refused too), and not a link
         // itself unless it is a disk mounted in that folder.
@@ -26913,8 +26947,9 @@ namespace SimpleAdmin
                     string at = NtFile.PathOf(h);
                     if (at == null || !SamePath(at, wanted)) throw RootIsLink();
                     FileFacts f = NtFile.Facts(h);
-                    bool mount = (f.Attributes & 0x400) != 0;
-                    if (mount && (f.Tag != 0xA0000003 || !IsVolumeLink(h))) throw RootIsLink();
+                    string kind = RootLinkKind(f.Attributes, f.Tag);
+                    bool mount = kind == "mount";
+                    if (kind == "link" || (mount && !IsVolumeLink(h))) throw RootIsLink();
                     string id;
                     using (SafeFileHandle disk = mount ? NtFile.OpenRoot(wanted, false) : null)
                     {
@@ -27188,10 +27223,11 @@ namespace SimpleAdmin
                     string at = NtFile.PathOf(h);
                     if (at == null || !SamePath(at, path)) throw RootChanged();
                 }
-                if ((f.Attributes & 0x400) != 0)
+                string kind = RootLinkKind(f.Attributes, f.Tag);
+                if (kind != "folder")
                 {
                     // only a disk mounted there at start is gone through, to that disk
-                    if (!rootMount || f.Tag != 0xA0000003 || !IsVolumeLink(h)) throw RootChanged();
+                    if (!rootMount || kind != "mount" || !IsVolumeLink(h)) throw RootChanged();
                     SafeFileHandle followed = Try(doing, delegate { return NtFile.OpenRoot(path, false); });
                     h.Dispose();
                     h = followed;

@@ -53,7 +53,9 @@ class ConnectionSlots:
     A connection whose request proves a valid session moves to the signed-in count (signed_in),
     so a few devices that never sign in can't take the places of a signed-in browser. A browser's
     new connection starts as pre-login too, so an address that has a live session (has_session)
-    may go past PRE_LOGIN, within its own caps: a full pre-login pool doesn't keep it out."""
+    may go past PRE_LOGIN and PRE_LOGIN_PER_ADDRESS, within PER_ADDRESS and MAX: a full pre-login
+    pool doesn't keep it out, and a reload of eight terminals with the stats and assets, which
+    opens more than PRE_LOGIN_PER_ADDRESS new connections at once, isn't cut short."""
 
     MAX = 64
     PER_ADDRESS = 24
@@ -72,8 +74,8 @@ class ConnectionSlots:
         key = _limiter_key(ip)
         with self._lock:
             mine = self._per_address.get(key, (0, 0))
-            if (self._open >= self.MAX or (self._pre_login >= self.PRE_LOGIN and not has_session)
-                    or mine[0] >= self.PER_ADDRESS or mine[1] >= self.PRE_LOGIN_PER_ADDRESS):
+            if (self._open >= self.MAX or mine[0] >= self.PER_ADDRESS or not has_session and (
+                    self._pre_login >= self.PRE_LOGIN or mine[1] >= self.PRE_LOGIN_PER_ADDRESS)):
                 return False
             self._open += 1
             self._pre_login += 1

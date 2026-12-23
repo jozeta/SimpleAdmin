@@ -130,6 +130,21 @@ Describe 'Files' {
             cmd /c mklink /J "$base\volfolder" "$($volume)Windows" | Out-Null
             Get-Refusal { [SimpleAdmin.FileArea]::new("$base\volfolder").Listing('') } | Should -Be '403 outside_root'
         }
+        It 'takes a root with a reparse tag that does not lead elsewhere for a folder' {
+            # tags as hex text: PowerShell 5.1 reads 0x80000000 and up as negative numbers
+            function Get-Kind([uint32]$Attributes, [string]$Tag) { [SimpleAdmin.FileArea]::RootLinkKind($Attributes, [Convert]::ToUInt32($Tag, 16)) }
+            # 0x400 is the reparse-point attribute: without it a tag means nothing
+            Get-Kind 0x10 '0' | Should -Be 'folder'
+            Get-Kind 0x10 'A000000C' | Should -Be 'folder'
+            # OneDrive's cloud files, deduplication and other tags that don't lead to another place
+            foreach ($tag in '9000001A', '9000101A', '9000F01A', '80000013', '8000001E', '80000017') {
+                Get-Kind 0x410 $tag | Should -Be 'folder' -Because $tag
+            }
+            Get-Kind 0x410 'A0000003' | Should -Be 'mount'
+            foreach ($tag in 'A000000C', 'A000001D', 'A0000027', '20000000') {
+                Get-Kind 0x410 $tag | Should -Be 'link' -Because $tag
+            }
+        }
         It 'learns a root made after start, never through a link' {
             $later = [SimpleAdmin.FileArea]::new("$base\later")
             Get-Refusal { $later.Listing('') } | Should -Be '404 not_found'

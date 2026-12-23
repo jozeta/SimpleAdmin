@@ -563,13 +563,21 @@ class ConnectionSlotsTests(unittest.TestCase):
             self.assertTrue(slots.take(f"10.0.{i // 12}.{i % 12 + 1}"))
         self.assertFalse(slots.take("192.168.1.50"))
         # the owner's browser: not yet known on this connection, but its address has a session
-        for _ in range(slots.PRE_LOGIN_PER_ADDRESS):
-            self.assertTrue(slots.take("192.168.1.50", has_session=True))
-        self.assertFalse(slots.take("192.168.1.50", has_session=True))  # its own cap still holds
-        for _ in range(slots.PRE_LOGIN_PER_ADDRESS):
-            slots.signed_in("192.168.1.50")
-        for _ in range(slots.MAX - slots.PRE_LOGIN - slots.PRE_LOGIN_PER_ADDRESS):
+        for _ in range(slots.MAX - slots.PRE_LOGIN):
             self.assertTrue(slots.take("192.168.1.50", has_session=True))
         self.assertFalse(slots.take("192.168.1.50", has_session=True))  # all MAX in use
         slots.release("10.0.0.1", signed_in=False)
         self.assertFalse(slots.take("192.168.1.51"))  # the pool is still over its share
+
+    def test_an_address_with_a_session_is_not_held_to_the_pre_login_share(self):
+        # a signed-in browser reloading eight terminals, the stats and its files opens more
+        # than PRE_LOGIN_PER_ADDRESS new connections at once, before any of them proves a session
+        slots = sa.ConnectionSlots()
+        for _ in range(20):
+            self.assertTrue(slots.take("192.168.1.50", has_session=True))
+        for _ in range(slots.PER_ADDRESS - 20):
+            self.assertTrue(slots.take("192.168.1.50", has_session=True))
+        self.assertFalse(slots.take("192.168.1.50", has_session=True))  # its total still holds
+        per = slots.PRE_LOGIN_PER_ADDRESS
+        self.assertEqual([slots.take("192.168.1.9") for _ in range(per + 1)],
+                         [True] * per + [False])

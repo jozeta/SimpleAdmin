@@ -421,7 +421,9 @@ namespace SimpleAdmin
     // connection whose request proves a valid session moves to the signed-in count (SignedIn), so
     // a few devices that never sign in can't take the places of a signed-in browser. A browser's
     // new connection starts as pre-login too, so an address that has a live session (hasSession)
-    // may go past PreLogin, within its own caps: a full pre-login pool doesn't keep it out.
+    // may go past PreLogin and PreLoginPerAddress, within MaxPerAddress and Max: a full pre-login
+    // pool doesn't keep it out, and a reload of eight terminals with the stats and assets, which
+    // opens more than PreLoginPerAddress new connections at once, isn't cut short.
     public sealed class ConnectionSlots
     {
         public const int Max = 64, MaxPerAddress = 24, PreLogin = 40, PreLoginPerAddress = 12;
@@ -443,7 +445,8 @@ namespace SimpleAdmin
             {
                 Count mine;
                 if (!perAddress.TryGetValue(key, out mine)) mine = new Count();
-                if (open >= Max || (preLogin >= PreLogin && !hasSession) || mine.Open >= MaxPerAddress || mine.PreLogin >= PreLoginPerAddress)
+                if (open >= Max || mine.Open >= MaxPerAddress
+                    || (!hasSession && (preLogin >= PreLogin || mine.PreLogin >= PreLoginPerAddress)))
                     return false;
                 open++;
                 preLogin++;
