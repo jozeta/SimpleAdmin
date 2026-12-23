@@ -484,7 +484,7 @@ namespace SimpleAdmin
                 socket.Close();
                 return;
             }
-            if (!slots.Take(ip))
+            if (!slots.Take(ip, Sessions.HasLive(ip)))
             {
                 socket.Close();
                 return;

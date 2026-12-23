@@ -556,3 +556,20 @@ class ConnectionSlotsTests(unittest.TestCase):
         # an IPv4-mapped address counts as the IPv4 address
         self.assertEqual([slots.take("192.168.1.10") for _ in range(per)],
                          [True] * (per - 1) + [False])
+
+    def test_an_address_with_a_session_may_use_the_signed_in_places(self):
+        slots = sa.ConnectionSlots()
+        for i in range(slots.PRE_LOGIN):
+            self.assertTrue(slots.take(f"10.0.{i // 12}.{i % 12 + 1}"))
+        self.assertFalse(slots.take("192.168.1.50"))
+        # the owner's browser: not yet known on this connection, but its address has a session
+        for _ in range(slots.PRE_LOGIN_PER_ADDRESS):
+            self.assertTrue(slots.take("192.168.1.50", has_session=True))
+        self.assertFalse(slots.take("192.168.1.50", has_session=True))  # its own cap still holds
+        for _ in range(slots.PRE_LOGIN_PER_ADDRESS):
+            slots.signed_in("192.168.1.50")
+        for _ in range(slots.MAX - slots.PRE_LOGIN - slots.PRE_LOGIN_PER_ADDRESS):
+            self.assertTrue(slots.take("192.168.1.50", has_session=True))
+        self.assertFalse(slots.take("192.168.1.50", has_session=True))  # all MAX in use
+        slots.release("10.0.0.1", signed_in=False)
+        self.assertFalse(slots.take("192.168.1.51"))  # the pool is still over its share

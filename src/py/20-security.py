@@ -51,7 +51,9 @@ class ConnectionSlots:
     session is only known once that request is in, so every connection starts as pre-login:
     those may take at most PRE_LOGIN places in all and PRE_LOGIN_PER_ADDRESS from one address.
     A connection whose request proves a valid session moves to the signed-in count (signed_in),
-    so a few devices that never sign in can't take the places of a signed-in browser."""
+    so a few devices that never sign in can't take the places of a signed-in browser. A browser's
+    new connection starts as pre-login too, so an address that has a live session (has_session)
+    may go past PRE_LOGIN, within its own caps: a full pre-login pool doesn't keep it out."""
 
     MAX = 64
     PER_ADDRESS = 24
@@ -64,12 +66,13 @@ class ConnectionSlots:
         self._pre_login = 0
         self._per_address = {}  # key -> [open, pre-login]
 
-    def take(self, ip):
-        """A pre-login place; False, with nothing taken, when there is none for this address."""
+    def take(self, ip, has_session=False):
+        """A pre-login place; False, with nothing taken, when there is none for this address.
+        has_session: the address has a live session (Sessions.has_live)."""
         key = _limiter_key(ip)
         with self._lock:
             mine = self._per_address.get(key, (0, 0))
-            if (self._open >= self.MAX or self._pre_login >= self.PRE_LOGIN
+            if (self._open >= self.MAX or (self._pre_login >= self.PRE_LOGIN and not has_session)
                     or mine[0] >= self.PER_ADDRESS or mine[1] >= self.PRE_LOGIN_PER_ADDRESS):
                 return False
             self._open += 1
@@ -319,6 +322,23 @@ class Sessions:
     def valid(self, token):
         with self._lock:
             return self._live(token) is not None
+
+    def has_live(self, ip):
+        """Whether a live session was signed in from this address (ConnectionSlots.take)."""
+        try:
+            addr = normalize_ip(ip)
+        except ValueError:
+            return False
+        with self._lock:
+            for token in list(self._tokens):
+                session = self._tokens[token]
+                try:
+                    same = normalize_ip(session.ip) == addr
+                except ValueError:
+                    continue
+                if same and self._live(token) is not None:
+                    return True
+        return False
 
     def remaining(self, token):
         """Seconds this session has left without activity; None when sessions don't time out."""

@@ -75,7 +75,9 @@ rebinding, where a foreign name resolves to the server's address.
   once.
 - A connection counts as not signed in until one of its requests carries a valid session cookie.
   Such connections may take at most 40 of the 64 places, and at most 12 from one address, so
-  devices that never sign in can't take the places of a signed-in browser.
+  devices that never sign in can't take the places of a signed-in browser. An address with a live
+  session may go past the 40 (still within its own 12 and 24), so a full pool doesn't keep a
+  signed-in browser from opening new connections.
 - A response to a request without a valid session (assets, `GET /api/session`, `POST /api/login`,
   every `401`) carries `Connection: close` and ends the connection; a browser signs in and goes on
   over a new connection.

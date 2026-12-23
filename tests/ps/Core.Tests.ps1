@@ -168,6 +168,24 @@ Describe 'ConnectionSlots' {
         $slots.Release('10.0.0.1', $true)
         $slots.Take('10.0.0.1') | Should -BeTrue
     }
+    It 'lets an address with a live session past a full pre-login pool, within its own caps' {
+        $slots = [SimpleAdmin.ConnectionSlots]::new()
+        foreach ($i in 0..39) { $slots.Take("10.0.$([math]::Floor($i / 12)).$($i % 12 + 1)") | Should -BeTrue }
+        $slots.Take('192.168.1.50') | Should -BeFalse
+        foreach ($i in 1..12) { $slots.Take('192.168.1.50', $true) | Should -BeTrue }
+        $slots.Take('192.168.1.50', $true) | Should -BeFalse
+        $slots.Take('192.168.1.51') | Should -BeFalse
+    }
+    It 'knows which addresses have a live session' {
+        $script:t = 1000.0
+        $sessions = [SimpleAdmin.Sessions]::new(60, [Func[double]] { $script:t })
+        [void]$sessions.Create('::ffff:10.0.0.1', 'x')
+        $sessions.HasLive('10.0.0.1') | Should -BeTrue
+        $sessions.HasLive('10.0.0.2') | Should -BeFalse
+        $sessions.HasLive('not an address') | Should -BeFalse
+        $script:t = 1061
+        $sessions.HasLive('10.0.0.1') | Should -BeFalse
+    }
     It 'keeps places for signed-in connections, and a refused one uses no place' {
         $slots = [SimpleAdmin.ConnectionSlots]::new()
         $taken = 0
@@ -618,6 +636,14 @@ Describe 'RefusalLog and IdleTracker' {
         $log.Note('fd00:1:2:3::100') | Should -BeNullOrEmpty
         $log.Note('fd00:1:2:3::1') | Should -BeNullOrEmpty
         $log.Note('fd00:1:2:4::1') | Should -Not -BeNullOrEmpty
+    }
+    It 'counts every link-local address as one network: more than four fe80:: addresses are one key' {
+        $script:now = 0
+        $log = [SimpleAdmin.RefusalLog]::new($clock)
+        foreach ($i in 1..4) { $log.Note(('fe80:0:0:{0:x}::1%3' -f $i)) | Should -BeLike ('*from fe80:0:0:{0:x}::1 (*' -f $i) }
+        $log.Note('fe80:0:0:99::1') | Should -BeLike '*from fe80::/10 (*'
+        foreach ($i in 100..140) { $log.Note(('fe80:0:0:{0:x}::1' -f $i)) | Should -BeNullOrEmpty }
+        $log.Note('fe80::1') | Should -BeNullOrEmpty
     }
     It 'a full table holds new addresses back to one line a minute and says so' {
         $script:now = 0

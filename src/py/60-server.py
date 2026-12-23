@@ -406,9 +406,10 @@ class RefusalLog:
 
     The next line for that address says how many were not printed. Each wording has its own
     table, so refused connections from outside can't crowd out failed logins. An IPv6 network
-    (/64) gets PER_NET addresses of its own; past that, one machine may be taking address after
-    address, and the network is counted as one. A full table holds new addresses back to one
-    line a minute, which says so, rather than forgetting an address it is counting.
+    (a /64; all of fe80::/10 is one) gets PER_NET addresses of its own; past that, one machine
+    may be taking address after address, and the network is counted as one. A full table holds
+    new addresses back to one line a minute, which says so, rather than forgetting an address it
+    is counting.
     """
 
     WINDOW = 60.0
@@ -424,13 +425,14 @@ class RefusalLog:
 
     @staticmethod
     def _net(ip):
-        """(address without a scope, its /64) for IPv6, else (ip, None)."""
+        """(address without a scope, its network) for IPv6: its /64, or fe80::/10 for every
+        link-local address (_limiter_key); else (ip, None)."""
         try:
             addr = ipaddress.ip_address(ip.split("%", 1)[0])
         except ValueError:
             return ip, None
         if addr.version == 6 and addr.ipv4_mapped is None:
-            return str(addr), str(ipaddress.ip_network("%s/64" % addr, strict=False))
+            return str(addr), _limiter_key(str(addr))
         return ip, None
 
     def note(self, ip, text=REFUSED_TEXT):
@@ -1914,7 +1916,8 @@ class Server(ThreadingHTTPServer):
         self.server_name = self.hostname
         self.server_port = self.server_address[1]
         self.listener = listener_of(self.socket)
-        self._held = _hold_ipv6_side(self.settings.bind, self.server_port)
+        # from the address bound, not the BIND text: a host name there resolves to one
+        self._held = _hold_ipv6_side(self.server_address[0], self.server_port)
 
     def server_close(self):
         self.watchdog.stop()
@@ -1994,7 +1997,7 @@ class Server(ThreadingHTTPServer):
                 say(line)
             return False
         # Full (for this address or for everyone): the connection is closed at once.
-        return self.slots.take(ip)
+        return self.slots.take(ip, has_session=self.sessions.has_live(ip))
 
     def signed_in_slot(self, client_address):
         """The connection served by this thread carries a valid session (once per connection)."""

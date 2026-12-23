@@ -137,6 +137,17 @@ class RefusalLogTests(unittest.TestCase):
         self.assertIsNotNone(log.note("fd00:1:2:4::1"))
         self.assertIn("fe80::2", log.note("fe80::2%en0"))
 
+    def test_link_local_addresses_collapse_into_one_network(self):
+        # a device on the link can take any fe80:: address, in any /64 of fe80::/10
+        clock = Clock()
+        log = sa.RefusalLog(now=clock)
+        for i in range(1, 5):
+            self.assertIn(f"fe80:0:0:{i:x}::1", log.note(f"fe80:0:0:{i:x}::1%en0"))
+        self.assertIn("fe80::/10", log.note("fe80:0:0:99::1"))
+        for i in range(100, 140):
+            self.assertIsNone(log.note(f"fe80:0:0:{i:x}::1"))
+        self.assertIsNone(log.note("fe80::1"))
+
     def test_each_wording_has_its_own_table(self):
         clock = Clock()
         log = sa.RefusalLog(now=clock)
@@ -296,6 +307,22 @@ class ServerListenerTests(unittest.TestCase):
             other.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
             with self.assertRaises(OSError):
                 other.bind(("::", server.server_address[1]))
+
+    @unittest.skipUnless(_has_ipv6(), "no IPv6 loopback")
+    def test_a_host_name_bind_holds_the_ipv6_side_of_the_address_it_bound(self):
+        server = self.serve("localhost")
+        self.assertEqual(server.server_address[0], "127.0.0.1")
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as other:
+            with self.assertRaises(OSError):
+                other.bind(("::1", server.server_address[1]))
+
+    def test_a_signed_in_address_gets_a_place_when_the_pre_login_ones_are_full(self):
+        server = self.serve("127.0.0.1")
+        server.sessions.create("::ffff:192.168.1.50")
+        for i in range(sa.ConnectionSlots.PRE_LOGIN):
+            self.assertTrue(server.verify_request(None, (f"10.0.{i // 12}.{i % 12 + 1}", 1)))
+        self.assertFalse(server.verify_request(None, ("192.168.1.51", 1)))
+        self.assertTrue(server.verify_request(None, ("192.168.1.50", 1)))
 
     @unittest.skipUnless(_has_ipv6(), "no IPv6 loopback")
     def test_refuses_to_start_when_the_ipv6_side_is_taken(self):
