@@ -370,7 +370,12 @@ Lock and unlock:
   after round (a program may start another meanwhile) until none is left, for about 5 seconds at
   most. First the system supervisors that could start the user's programs again are stopped:
   on Linux `loginctl disable-linger` (not lingering is no failure) then `loginctl
-  terminate-user`, which also stops the user's systemd manager; on macOS `launchctl bootout
+  terminate-user`, which also stops the user's systemd manager (a user who lingered, that is
+  whose file `/var/lib/systemd/linger/<name>` was there, is recorded in `account-locks.json` as
+  `"linger:<name>": "yes"`, and Unlock runs `loginctl enable-linger <name>` again; if that
+  fails, the record stays for the next unlock and the answer is `200 {"warning": "<name> is
+  unlocked, but their services that run without a login (lingering) couldn't be turned back
+  on."}`, after the end-date warning when both apply); on macOS `launchctl bootout
   gui/<uid>` and `user/<uid>` (nothing loaded is no failure). On Linux, after `terminate-user`
   worked, its programs get up to 5 seconds to close by themselves (logind asks them to, so they
   can save their work). On macOS and Linux each round then stops (`SIGSTOP`) all of the user's

@@ -440,7 +440,7 @@ that names the setting.
     expires the account (`usermod -e 1`), which stops password and SSH-key logins alike; the
     password itself is never touched. The end date the account had before (if any) is kept in
     `STATE_DIR/account-locks.json` and given back on unlock; if that date has passed meanwhile,
-    unlock clears it and says so, and an account with no record unlocks to no end date. Locking
+    unlock clears it and says so, and an account with no record unlocks to no end date. Ending the sessions turns off lingering (services that run without a login), and unlock turns it back on for a user who had it. Locking
     an account that has already expired changes nothing. An account is shown as locked when it
     has expired. An account whose password is only
     `!` or `*` (an SSH-key-only account, such as `ubuntu` on a cloud server) is not locked.

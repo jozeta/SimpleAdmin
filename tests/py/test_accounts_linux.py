@@ -322,6 +322,56 @@ class LockUnlockTests(unittest.TestCase):
         self.assertIsNone(b.unlock("alice"))
         self.assertEqual(self.usermods(r)[-1], ["/usr/sbin/usermod", "-e", "2024-10-09", "alice"])
 
+    def lingering(self, linger=True, **kw):
+        r, b = self.make(**kw)
+        r.replies["pgrep"] = (1, "", "")  # no programs left to end
+        b.sleep = lambda s: None
+        b.lexists = lambda path: linger and path == "/var/lib/systemd/linger/alice"
+        return r, b
+
+    @staticmethod
+    def loginctls(r):
+        return [a[1:] for a in r.argvs() if a[0].endswith("/loginctl")]
+
+    def test_ending_sessions_records_lingering_and_unlock_turns_it_back_on(self):
+        r, b = self.lingering()
+        b.lock("alice")
+        b.end_sessions("alice")
+        self.assertIn(["disable-linger", "alice"], self.loginctls(r))
+        self.assertEqual(self.records()["linger:alice"], "yes")
+        self.assertIsNone(b.unlock("alice"))
+        self.assertEqual(self.loginctls(r)[-1], ["enable-linger", "alice"])
+        self.assertEqual(self.records(), {})
+
+    def test_a_user_who_didnt_linger_isnt_made_to(self):
+        r, b = self.lingering(linger=False)
+        b.lock("alice")
+        b.end_sessions("alice")
+        self.assertNotIn("linger:alice", self.records())
+        b.unlock("alice")
+        self.assertNotIn(["enable-linger", "alice"], self.loginctls(r))
+
+    def test_lingering_that_cant_be_turned_back_on_is_a_warning(self):
+        r, b = self.lingering()
+        b.lock("alice")
+        b.end_sessions("alice")
+        r.replies["loginctl"] = (1, "", "Could not enable linger: access denied")
+        warning = b.unlock("alice")
+        self.assertIn("linger", warning)
+        self.assertIn("unlocked", warning)
+        self.assertEqual(self.usermods(r)[-1], ["/usr/sbin/usermod", "-e", "", "alice"])
+        self.assertEqual(self.records(), {"linger:alice": "yes"})  # tried again next unlock
+
+    def test_lingering_warning_joins_the_end_date_warning(self):
+        r, b = self.lingering(expire="20005")
+        b.lock("alice")
+        b.end_sessions("alice")
+        b.today = lambda: 20010
+        r.replies["loginctl"] = (1, "", "no")
+        warning = b.unlock("alice")
+        self.assertIn("end date", warning)
+        self.assertIn("linger", warning)
+
     def test_unlock_without_a_record_has_no_warning(self):
         r, b = self.make(expire="1")
         self.assertIsNone(b.unlock("alice"))
