@@ -74,7 +74,8 @@ $MAX_TERMINALS = 8
 # with date and time. It is only ever a regular file of this account, readable by it alone.
 # Empty = only the console. Example: '%USERPROFILE%\simpleadmin.log'.
 $LOG_FILE = ''
-# Where the generated certificate is kept. Empty = %LOCALAPPDATA%\SimpleAdmin.
+# Where the generated certificate is kept. Empty = %LOCALAPPDATA%\SimpleAdmin. Only this account and
+# administrators may be able to change it: a new folder is made that way, and any other is refused.
 $STATE_DIR = ''
 # ---- end of settings ----
 

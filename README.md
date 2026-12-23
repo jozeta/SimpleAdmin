@@ -180,7 +180,7 @@ that names the setting.
 | `SHELL` | `""` | The terminal's shell; empty means your login shell, or PowerShell on Windows |
 | `FEATURES` | all on | One switch per menu section (`dashboard`, `files`, `editor`, `processes`, `terminal`, `services`, `logs`, `users`, `security`, `updates`, `power`). `False` removes the section from the menu and switches off everything behind it (`logs` also covers reading files in `/var/log`, whatever `files` is set to) |
 | `EXTRA_HOSTS` | `[]` | Extra host names or IP addresses it answers to and puts in its certificate, such as a router DNS name (`server.home.arpa`) or a Tailscale name. Exact names only: no wildcards, ports or `https://`. List only names you control. |
-| `STATE_DIR` | `~/.simpleadmin` or `%LOCALAPPDATA%\SimpleAdmin` | Where the generated certificate is kept, the Terminal's saved commands (`terminal-commands.json`, readable by its owner only), and on Linux the expiry each locked account had before (`account-locks.json`) |
+| `STATE_DIR` | `~/.simpleadmin` or `%LOCALAPPDATA%\SimpleAdmin` | Where the generated certificate is kept, the Terminal's saved commands (`terminal-commands.json`, readable by its owner only), and on Linux the expiry each locked account had before (`account-locks.json`). On Windows it must be a folder only this account and administrators can change: a new one is made that way, and SimpleAdmin won't start with one other accounts can change or one reached through a junction |
 
 ## How to
 

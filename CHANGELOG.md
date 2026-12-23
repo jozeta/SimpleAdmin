@@ -6,6 +6,12 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 - Fixed (security): Logs holds a search's From and To to the range from 1970 to a day from now, so a far-off time can no longer make the overview set aside memory for millions of time slots (on Windows, the slot size could wrap round). Both servers answer the same.
 - Fixed (security): **Lock** with **End sessions** ends the user's programs round after round until none is left (for about 5 seconds at most), so a program that keeps starting copies of itself no longer survives, and says so when some are still running. Before, it ended the programs it found once.
+- Windows (security): `STATE_DIR` is made readable and changeable only by the account running SimpleAdmin, SYSTEM and administrators when it is created, and SimpleAdmin refuses to start, saying why, when `STATE_DIR` is reached through a junction or link, or when another account can change it or move a folder above it. The default `%LOCALAPPDATA%\SimpleAdmin`, also one made by 1.0.0, keeps working.
+- Windows (security): `cert.json` is written beside itself and renamed into place, so a link at its name can no longer send the write into another file, and it is read only when it is a file of the account running SimpleAdmin.
+- Windows (security): when the certificate is renewed, the old one is removed only if SimpleAdmin made it, so a changed `cert.json` can no longer have another certificate and its key deleted (or served).
+- Windows (security): the Terminal's saved commands are read only from a file of the account running SimpleAdmin with one name; any other file counts as no saved commands, with a warning in the console, and the next save replaces it.
+- Windows (security): a save of the Terminal's commands keeps `STATE_DIR` open until the new file is in place, so the folder can't be swapped for a junction in between.
+- Windows (security): the console and `LOG_FILE` replace line and paragraph separators and invisible direction marks in names and other request data, as they already did control characters, so a file name can't fake a log line or reorder one.
 
 ## 1.0.0 (2026-12-23)
 

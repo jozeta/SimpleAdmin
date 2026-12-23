@@ -20,16 +20,39 @@ function Get-SaCertificateNames {
     , $names.ToArray()
 }
 
-function Get-SaStoredCertificate {
-    param([string]$MetaPath, [string[]]$Names)
-    if (-not (Test-Path -LiteralPath $MetaPath)) { return $null }
+# StateDir\cert.json, only if it is a file of this account reached without a link (anything else
+# counts as none and is replaced); $null when there is none.
+function Read-SaCertificateRecord {
+    param([string]$StateDir)
     try {
-        $meta = [SimpleAdmin.Json]::Parse([IO.File]::ReadAllText($MetaPath))
-        $thumbprint = [string]$meta['thumbprint']
-        if ($thumbprint -notmatch '^[0-9A-F]{40}$') { return $null }
+        $bytes = [SimpleAdmin.StateFolder]::ReadFile($StateDir, 'cert.json', 65536)
+        if ($null -eq $bytes) { return $null }
+        $meta = [SimpleAdmin.Json]::Parse([Text.Encoding]::UTF8.GetString($bytes))
+        if ($meta -isnot [Collections.IDictionary]) { return $null }
+        return $meta
+    } catch {
+        return $null
+    }
+}
+
+# A certificate this program made, in this account's store, or $null: whatever cert.json says,
+# no other certificate is served or removed.
+function Get-SaOwnCertificate {
+    param([string]$Thumbprint)
+    if ($Thumbprint -notmatch '^[0-9A-F]{40}$') { return $null }
+    $cert = Get-Item -LiteralPath "Cert:\CurrentUser\My\$Thumbprint" -ErrorAction SilentlyContinue
+    if ($null -eq $cert -or $cert.FriendlyName -ne $SaCertFriendlyName -or $cert.Subject -ne 'CN=SimpleAdmin') { return $null }
+    $cert
+}
+
+function Get-SaStoredCertificate {
+    param([string]$StateDir, [string[]]$Names)
+    try {
+        $meta = Read-SaCertificateRecord -StateDir $StateDir
+        if ($null -eq $meta) { return $null }
         foreach ($name in $Names) { if (@($meta['names']) -notcontains $name) { return $null } }
-        $cert = Get-Item -LiteralPath "Cert:\CurrentUser\My\$thumbprint" -ErrorAction Stop
-        if (-not $cert.HasPrivateKey -or $cert.NotAfter -lt (Get-Date).AddDays(1)) { return $null }
+        $cert = Get-SaOwnCertificate -Thumbprint ([string]$meta['thumbprint'])
+        if ($null -eq $cert -or -not $cert.HasPrivateKey -or $cert.NotAfter -lt (Get-Date).AddDays(1)) { return $null }
         return $cert
     } catch {
         return $null
@@ -44,22 +67,22 @@ function Get-SaCertificate {
         [string[]]$IPs = @()
     )
     $names = Get-SaCertificateNames -Hostnames $Hostnames -IPs $IPs
-    $metaPath = Join-Path $StateDir 'cert.json'
-    $existing = Get-SaStoredCertificate -MetaPath $metaPath -Names $names
+    $existing = Get-SaStoredCertificate -StateDir $StateDir -Names $names
     if ($null -ne $existing) { return $existing }
     try {
-        if (-not (Test-Path -LiteralPath $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
+        # Made private if missing, and refused when another account could change it.
+        [SimpleAdmin.StateFolder]::Prepare($StateDir)
         $old = $null
-        if (Test-Path -LiteralPath $metaPath) {
-            try { $old = [string]([SimpleAdmin.Json]::Parse([IO.File]::ReadAllText($metaPath))['thumbprint']) } catch { $old = $null }
-        }
+        $record = Read-SaCertificateRecord -StateDir $StateDir
+        if ($null -ne $record) { try { $old = [string]$record['thumbprint'] } catch { $old = $null } }
         $san = '2.5.29.17={text}' + ($names -join '&')
         $cert = New-SelfSignedCertificate -CertStoreLocation 'Cert:\CurrentUser\My' -Subject 'CN=SimpleAdmin' `
             -FriendlyName $SaCertFriendlyName -KeyAlgorithm 'ECDSA_nistP256' -KeyExportPolicy NonExportable `
             -NotAfter (Get-Date).AddDays($SaCertDays) -TextExtension @($san) -ErrorAction Stop
         $meta = [ordered]@{ thumbprint = $cert.Thumbprint; names = $names }
-        [IO.File]::WriteAllText($metaPath, [SimpleAdmin.Json]::Write($meta))
-        if ($old -match '^[0-9A-F]{40}$' -and $old -ne $cert.Thumbprint) {
+        # Written beside it and renamed over it: never through a link at the name.
+        [SimpleAdmin.StateFolder]::WriteFile($StateDir, 'cert.json', [Text.Encoding]::UTF8.GetBytes([SimpleAdmin.Json]::Write($meta)))
+        if ($old -and $old -ne $cert.Thumbprint -and $null -ne (Get-SaOwnCertificate -Thumbprint $old)) {
             [void][SimpleAdmin.CertStore]::Delete($old)
         }
         # Expired ones this program made earlier (for example with another STATE_DIR) go too.

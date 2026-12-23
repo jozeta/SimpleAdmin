@@ -325,7 +325,7 @@ namespace SimpleAdmin
     // STATE_DIR\terminal-commands.json, {"version": N, "commands": [...]}. Every save replaces the
     // whole list and needs the version it was based on, so a page with an old copy can't undo
     // another page's change. The file is this account's alone, swapped in at once, and never read
-    // through a link.
+    // through a link; a file another account made or linked there is never read as the list.
     public sealed class CommandStore
     {
         const string FileName = "terminal-commands.json";
@@ -334,9 +334,6 @@ namespace SimpleAdmin
 
         readonly string folder;
         readonly object gate = new object();
-
-        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-        static extern bool MoveFileExW(string from, string to, uint flags);
 
         public CommandStore(string stateDir) { folder = stateDir; }
         string FilePath { get { return Path.Combine(folder, FileName); } }
@@ -391,12 +388,21 @@ namespace SimpleAdmin
 
         OrderedDictionary Load()
         {
+            byte[] data;
+            try { data = StateFolder.ReadFile(folder, FileName, MaxBody); }
+            catch (Exception e)
+            {
+                Log.Say("Warning: the saved Terminal commands in " + FilePath + " were not read (" + e.Message.Trim().TrimEnd('.') +
+                    "); they count as none, and the next save replaces the file.");
+                return List(0, new object[0]);
+            }
+            if (data == null) return List(0, new object[0]);
             // Damaged (edited by hand) reads as empty, and the next save replaces it.
             try
             {
-                FileInfo info = new FileInfo(FilePath);
-                if (!info.Exists || (info.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0 || info.Length > MaxBody) return List(0, new object[0]);
-                IDictionary<string, object> d = (IDictionary<string, object>)Json.Parse(File.ReadAllText(FilePath, new UTF8Encoding(false, true)));
+                string text = new UTF8Encoding(false, true).GetString(data);
+                if (text.Length > 0 && text[0] == '\uFEFF') text = text.Substring(1);
+                IDictionary<string, object> d = (IDictionary<string, object>)Json.Parse(text);
                 double version = (double)d["version"];
                 if (version < 0 || version != Math.Floor(version) || version > 1e15) return List(0, new object[0]);
                 return List((long)version, Check(d["commands"]));
@@ -425,21 +431,6 @@ namespace SimpleAdmin
             }
         }
 
-        void Write(byte[] data)
-        {
-            Directory.CreateDirectory(folder);
-            string temporary = Path.Combine(folder, "commands-" + Guid.NewGuid().ToString("N") + ".tmp");
-            try
-            {
-                PrivateFile.Append(temporary, data);
-                // replaces a link itself, never what it points to; written through to the disk
-                if (!MoveFileExW(temporary, FilePath, 1 | 8)) throw new Win32Exception(Marshal.GetLastWin32Error());
-            }
-            catch (Exception)
-            {
-                try { File.Delete(temporary); } catch (Exception) { }
-                throw;
-            }
-        }
+        void Write(byte[] data) { StateFolder.WriteFile(folder, FileName, data); }
     }
 }
