@@ -7,10 +7,30 @@ local network, and stop it when you're done. It needs no installation, packages 
 - **macOS and Linux:** `simpleadmin.py` (Python 3.9 or newer, standard library only)
 - **Windows:** `simpleadmin.ps1` (the built-in Windows PowerShell 5.1, or PowerShell 7)
 
-**Version:** 1.0.0 · **Status:** every section works on **macOS, Linux and Windows**. The [roadmap](#roadmap) shows what
+**Version:** 1.0.1 · **Status:** every section works on **macOS, Linux and Windows**. The [roadmap](#roadmap) shows what
 exists so far.
 
 ## What's new
+
+### 1.0.1: security fixes
+
+Fixes from a full security review of the Windows server, and of the same weaknesses on macOS and
+Linux. Upgrading is recommended. The main ones:
+
+- A device on your network that never signs in can no longer keep you out by holding every
+  connection open: without a session, a connection gets one answer and is closed.
+- SimpleAdmin also holds the IPv6 side of its port, so another user on the computer can't answer
+  `https://localhost:8443` with a fake login page.
+- The editor saves only over the very file it opened, folder listings are bounded (and say so),
+  and Logs' overview can't be made to use huge amounts of memory.
+- Lock with End sessions keeps ending the user's programs until none is left, and stops what
+  could start them again first.
+- Windows: `STATE_DIR` must be a folder only you and administrators can change, Files checks on
+  every request that `FILE_ROOT` is still the same folder (it can't be a link, a `subst` or a
+  mapped drive), a file another program holds never makes Files wait, and the temporary
+  firewall rule lets in only SimpleAdmin and the networks `ALLOWED_NETWORKS` admits.
+
+Every change is in [CHANGELOG.md](CHANGELOG.md).
 
 ### 1.0.0: Windows, released
 
