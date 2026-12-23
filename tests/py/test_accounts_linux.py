@@ -343,6 +343,19 @@ class LockUnlockTests(unittest.TestCase):
         self.assertEqual(self.loginctls(r)[-1], ["enable-linger", "alice"])
         self.assertEqual(self.records(), {})
 
+    def test_deleting_a_user_forgets_their_lock_records(self):
+        # a new account with the same name must not get the old one's lingering or end date
+        r, b = self.lingering(expire="20005")
+        b.lock("alice")
+        b.end_sessions("alice")
+        self.assertEqual(set(self.records()), {"alice", "linger:alice"})
+        b.delete_user("alice", keep_home=False)
+        self.assertEqual(self.records(), {})
+        b.lexists = lambda path: False
+        b.lock("alice")
+        b.unlock("alice")
+        self.assertNotIn(["enable-linger", "alice"], self.loginctls(r))
+
     def test_a_user_who_didnt_linger_isnt_made_to(self):
         r, b = self.lingering(linger=False)
         b.lock("alice")

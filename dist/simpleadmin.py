@@ -23202,6 +23202,16 @@ class LinuxBackend:
 
     def delete_user(self, name: str, keep_home: bool) -> None:
         self._run("userdel", ([] if keep_home else ["-r"]) + [name])
+        # forget the account's lock records, so a new account of the same name doesn't get its
+        # old end date or lingering back at its first unlock
+        locks = self._read_locks()
+        if name in locks or "linger:" + name in locks:
+            locks.pop(name, None)
+            locks.pop("linger:" + name, None)
+            try:
+                self._write_locks(locks)
+            except OSError:
+                pass
 
     def end_sessions(self, name: str) -> None:
         try:
