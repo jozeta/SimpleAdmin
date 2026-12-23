@@ -505,7 +505,16 @@ namespace SimpleAdmin
         // A disk mounted in a folder, rather than a link (opened as itself).
         static bool IsVolumeLink(SafeFileHandle link)
         {
-            try { return Encoding.Unicode.GetString(NtFile.LinkData(link), 16, 22) == @"\??\Volume{"; }
+            // The whole substitute name must be a bare volume, \??\Volume{GUID}\, so a junction to a
+            // folder inside another disk is not taken for a mounted disk.
+            try
+            {
+                byte[] d = NtFile.LinkData(link);
+                int off = BitConverter.ToUInt16(d, 8), len = BitConverter.ToUInt16(d, 10);
+                string target = Encoding.Unicode.GetString(d, 16 + off, len);
+                return System.Text.RegularExpressions.Regex.IsMatch(target,
+                    @"\A\\\?\?\\Volume\{[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}\\?\z");
+            }
             catch (NtException) { return false; }
             catch (ArgumentException) { return false; }
         }

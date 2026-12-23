@@ -124,6 +124,12 @@ Describe 'Files' {
             Get-Refusal { [SimpleAdmin.FileArea]::new("$base\up\root").NewFile('', 'x.txt') } | Should -Be '403 outside_root'
             Get-Names $root | Should -Be 'docs'
         }
+        It 'never takes a junction to a folder inside a disk for a mounted disk' {
+            $volume = (Get-CimInstance Win32_Volume -Filter "DriveLetter='$env:SystemDrive'").DeviceID
+            $volume | Should -Match '^\\\\\?\\Volume\{'
+            cmd /c mklink /J "$base\volfolder" "$($volume)Windows" | Out-Null
+            Get-Refusal { [SimpleAdmin.FileArea]::new("$base\volfolder").Listing('') } | Should -Be '403 outside_root'
+        }
         It 'learns a root made after start, never through a link' {
             $later = [SimpleAdmin.FileArea]::new("$base\later")
             Get-Refusal { $later.Listing('') } | Should -Be '404 not_found'
