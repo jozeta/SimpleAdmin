@@ -71,7 +71,18 @@ rebinding, where a foreign name resolves to the server's address.
 ## Connection limits
 
 - At most 64 connections are open at once, and at most 24 from one address (IPv6: from one /64
-  network); a new connection beyond either is closed at once.
+  network; all of `fe80::/10` counts as one address); a new connection beyond either is closed at
+  once.
+- A connection counts as not signed in until one of its requests carries a valid session cookie.
+  Such connections may take at most 40 of the 64 places, and at most 12 from one address, so
+  devices that never sign in can't take the places of a signed-in browser.
+- A response to a request without a valid session (assets, `GET /api/session`, `POST /api/login`,
+  every `401`) carries `Connection: close` and ends the connection; a browser signs in and goes on
+  over a new connection.
+- With an IPv4 `BIND`, the IPv6 side of the port is held too (`[::]` for `0.0.0.0`, `[::1]` for a
+  loopback address): bound but not listening, so connections there are refused and no other
+  program can serve the port over IPv6. If another program has it, SimpleAdmin refuses to start
+  (`Port <port> is already in use for IPv6 ...`); without IPv6 on the computer it goes on.
 - The TLS handshake plus the request line and headers must arrive within 15 s of the connection
   (or, on a kept-alive connection, of the previous response); otherwise the connection is closed.
   Each read also times out after 10 s.

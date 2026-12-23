@@ -270,16 +270,49 @@ Describe 'Firewall' {
     }
 
     It 'firewall rule add/remove when elevated' -Skip:(-not $elevated) {
-        Add-SaFirewallRule -Port 48443 | Should -BeTrue
-        $rule = Get-NetFirewallRule -DisplayName 'SimpleAdmin (temporary)'
-        @($rule).Count | Should -Be 1
-        ($rule | Get-NetFirewallPortFilter).LocalPort | Should -Be '48443'
-        $rule.Profile.ToString() | Should -Be 'Private'
-        Remove-SaFirewallRule
-        Get-NetFirewallRule -DisplayName 'SimpleAdmin (temporary)' -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+        $private = [SimpleAdmin.Net]::ParseNetworks([string[]]@('private'))
+        try {
+            Add-SaFirewallRule -Port 48443 -Networks $private | Should -BeTrue
+            $rule = Get-NetFirewallRule -DisplayName 'SimpleAdmin (temporary)'
+            @($rule).Count | Should -Be 1
+            ($rule | Get-NetFirewallPortFilter).LocalPort | Should -Be '48443'
+            $rule.Profile.ToString() | Should -Be 'Private'
+            [Environment]::ExpandEnvironmentVariables(($rule | Get-NetFirewallApplicationFilter).Program) | Should -Be ([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName)
+            @(($rule | Get-NetFirewallAddressFilter).RemoteAddress) | Should -Not -Contain 'Any'
+            Remove-SaFirewallRule
+            Get-NetFirewallRule -DisplayName 'SimpleAdmin (temporary)' -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+        } finally { [SimpleAdmin.ConsoleClose]::Forget() }
     }
     It 'does nothing without admin rights' -Skip:$elevated {
-        Add-SaFirewallRule -Port 48443 | Should -BeFalse
+        Add-SaFirewallRule -Port 48443 -Networks ([SimpleAdmin.Net]::ParseNetworks([string[]]@('private'))) | Should -BeFalse
+    }
+    It 'is only for this PowerShell and the allowed networks' {
+        Mock Test-SaElevated { $true }
+        Mock Remove-SaFirewallRule { }
+        Mock New-NetFirewallRule { }
+        try {
+            Add-SaFirewallRule -Port 8443 -Networks ([SimpleAdmin.Net]::ParseNetworks([string[]]@('private'))) | Should -BeTrue
+        } finally { [SimpleAdmin.ConsoleClose]::Forget() }
+        Should -Invoke New-NetFirewallRule -Times 1 -Exactly -ParameterFilter {
+            $p = $PesterBoundParameters  # not $Profile: that name is PowerShell's own
+            $p.Program -eq [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName -and (@($p.LocalPort) -join ' ') -eq '8443' -and [string]$p.Profile -eq 'Private' -and [string]$p.Direction -eq 'Inbound' -and
+            (@($p.RemoteAddress) -join ' ') -eq '10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fe80::/10 fc00::/7'
+        }
+    }
+    It 'lets in no more than ALLOWED_NETWORKS, and adds no rule for loopback only' {
+        Mock Test-SaElevated { $true }
+        Mock Remove-SaFirewallRule { }
+        Mock New-NetFirewallRule { }
+        try {
+            Add-SaFirewallRule -Port 8443 -Networks ([SimpleAdmin.Net]::ParseNetworks([string[]]@('10.1.0.0/16', '0.0.0.0/0', '127.0.0.1'))) | Should -BeTrue
+            Should -Invoke New-NetFirewallRule -Times 1 -Exactly -ParameterFilter { (@($PesterBoundParameters.RemoteAddress) -join ' ') -eq '10.1.0.0/16 0.0.0.0-255.255.255.255' }
+            Add-SaFirewallRule -Port 8443 -Networks ([SimpleAdmin.Net]::ParseNetworks([string[]]@('127.0.0.0/8', '::1'))) | Should -BeFalse
+            Should -Invoke New-NetFirewallRule -Times 1 -Exactly
+        } finally { [SimpleAdmin.ConsoleClose]::Forget() }
+    }
+    It 'removes the rule with netsh when the console closes' {
+        [SimpleAdmin.ConsoleClose]::NetshArguments('SimpleAdmin (temporary)') | Should -BeExactly 'advfirewall firewall delete rule name="SimpleAdmin (temporary)"'
+        { [SimpleAdmin.ConsoleClose]::RemoveFirewallRuleOnClose('a"b') } | Should -Throw
     }
 }
 
@@ -322,16 +355,19 @@ Describe 'While the server stops' {
         $actions = New-SaActions -MaxRunspaces 1
         $server = [SimpleAdmin.Server]::new($options, $actions)
         $server.Start()
-        $client = [Net.Sockets.TcpClient]::new('127.0.0.1', $options.Port)
         try {
-            $client.ReceiveTimeout = 5000
-            $stream = $client.GetStream()
+            # one connection each: without a session the server closes it after one answer
             $ask = {
-                $bytes = [Text.Encoding]::ASCII.GetBytes("GET /api/system HTTP/1.1`r`nHost: 127.0.0.1:$($options.Port)`r`n`r`n")
-                $stream.Write($bytes, 0, $bytes.Length)
-                $got = ''; $buffer = [byte[]]::new(4096)
-                while ($got -notmatch '\}$') { $n = $stream.Read($buffer, 0, 4096); if ($n -eq 0) { break }; $got += [Text.Encoding]::UTF8.GetString($buffer, 0, $n) }
-                $got
+                $client = [Net.Sockets.TcpClient]::new('127.0.0.1', $options.Port)
+                try {
+                    $client.ReceiveTimeout = 5000
+                    $stream = $client.GetStream()
+                    $bytes = [Text.Encoding]::ASCII.GetBytes("GET /api/system HTTP/1.1`r`nHost: 127.0.0.1:$($options.Port)`r`n`r`n")
+                    $stream.Write($bytes, 0, $bytes.Length)
+                    $got = ''; $buffer = [byte[]]::new(4096)
+                    while ($got -notmatch '\}$') { $n = $stream.Read($buffer, 0, 4096); if ($n -eq 0) { break }; $got += [Text.Encoding]::UTF8.GetString($buffer, 0, $n) }
+                    $got
+                } finally { $client.Close() }
             }
             & $ask | Should -Match '^HTTP/1\.1 401 '
             $server.RequestStop()
@@ -339,6 +375,103 @@ Describe 'While the server stops' {
             $answer | Should -Match '^HTTP/1\.1 503 '
             $answer | Should -Match '"error": ?"stopping"'
             $answer | Should -Match '(?i)connection: close'
-        } finally { $client.Close(); $server.Stop(); $actions.Dispose() }
+        } finally { $server.Stop(); $actions.Dispose() }
+    }
+}
+
+Describe 'The IPv6 side of the port' {
+    BeforeAll {
+        function New-TestServer([string]$Bind, [int]$Port) {
+            $options = [SimpleAdmin.ServerOptions]::new()
+            $options.Password = 'x'; $options.Bind = $Bind; $options.Port = $Port; $options.Version = '0'; $options.StateDir = [string]$TestDrive; $options.FileRoot = [string]$TestDrive
+            $options.Networks = [SimpleAdmin.Net]::ParseNetworks([string[]]@('127.0.0.0/8')); $options.HostNames = [string[]]@('localhost'); $options.HostAddresses = [string[]]@('127.0.0.1'); $options.Ips = [string[]]@()
+            $script:actions = New-SaActions -MaxRunspaces 1
+            [SimpleAdmin.Server]::new($options, $script:actions)
+        }
+        # A port free in both families.
+        function Get-FreePort {
+            $probe = [Net.Sockets.Socket]::new([Net.Sockets.AddressFamily]::InterNetworkV6, [Net.Sockets.SocketType]::Stream, [Net.Sockets.ProtocolType]::Tcp)
+            $probe.DualMode = $true
+            $probe.Bind([Net.IPEndPoint]::new([Net.IPAddress]::IPv6Any, 0)); $port = $probe.LocalEndPoint.Port; $probe.Close()
+            $port
+        }
+        function Test-Ipv6Bind([Net.IPAddress]$Address, [int]$Port) {
+            $other = [Net.Sockets.Socket]::new([Net.Sockets.AddressFamily]::InterNetworkV6, [Net.Sockets.SocketType]::Stream, [Net.Sockets.ProtocolType]::Tcp)
+            try { $other.DualMode = $false; $other.Bind([Net.IPEndPoint]::new($Address, $Port)); $true } catch { $false } finally { $other.Close() }
+        }
+    }
+    BeforeDiscovery { $noIpv6 = -not [Net.Sockets.Socket]::OSSupportsIPv6 }
+
+    It 'an IPv4 loopback BIND holds [::1] on the same port' -Skip:$noIpv6 {
+        $port = Get-FreePort
+        $server = New-TestServer '127.0.0.1' $port
+        $server.Start()
+        try { Test-Ipv6Bind ([Net.IPAddress]::IPv6Loopback) $port | Should -BeFalse }
+        finally { $server.Stop(); $script:actions.Dispose() }
+        Test-Ipv6Bind ([Net.IPAddress]::IPv6Loopback) $port | Should -BeTrue -Because 'the stop gives the port back'
+    }
+    It 'BIND 0.0.0.0 holds [::] on the same port' -Skip:$noIpv6 {
+        $port = Get-FreePort
+        $server = New-TestServer '0.0.0.0' $port
+        $server.Start()
+        try {
+            Test-Ipv6Bind ([Net.IPAddress]::IPv6Any) $port | Should -BeFalse
+            Test-Ipv6Bind ([Net.IPAddress]::IPv6Loopback) $port | Should -BeFalse
+        } finally { $server.Stop(); $script:actions.Dispose() }
+    }
+    It 'refuses to start when another program has the IPv6 side' -Skip:$noIpv6 {
+        $port = Get-FreePort
+        $other = [Net.Sockets.Socket]::new([Net.Sockets.AddressFamily]::InterNetworkV6, [Net.Sockets.SocketType]::Stream, [Net.Sockets.ProtocolType]::Tcp)
+        try {
+            $other.DualMode = $false
+            $other.Bind([Net.IPEndPoint]::new([Net.IPAddress]::IPv6Loopback, $port)); $other.Listen(1)
+            $server = New-TestServer '127.0.0.1' $port
+            { $server.Start() } | Should -Throw "*Port $port is already in use for IPv6*"
+            $script:actions.Dispose()
+            # the IPv4 side was given back
+            $v4 = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port); $v4.Start(); $v4.Stop()
+        } finally { $other.Close() }
+    }
+}
+
+Describe 'Connections without a session' {
+    It 'get one answer and Connection: close; with a session they stay open' {
+        $options = [SimpleAdmin.ServerOptions]::new()
+        $options.Password = 'x'; $options.Bind = '127.0.0.1'; $options.Version = '0'; $options.StateDir = [string]$TestDrive; $options.FileRoot = [string]$TestDrive
+        $options.Networks = [SimpleAdmin.Net]::ParseNetworks([string[]]@('127.0.0.0/8')); $options.HostNames = [string[]]@('localhost'); $options.HostAddresses = [string[]]@('127.0.0.1'); $options.Ips = [string[]]@()
+        $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $probe.Start(); $options.Port = $probe.LocalEndpoint.Port; $probe.Stop()
+        $actions = New-SaActions -MaxRunspaces 1
+        $server = [SimpleAdmin.Server]::new($options, $actions)
+        $server.Start()
+        $ask = {
+            param($Stream, [string]$Extra)
+            $bytes = [Text.Encoding]::ASCII.GetBytes("GET /api/session HTTP/1.1`r`nHost: 127.0.0.1:$($options.Port)`r`n$Extra`r`n")
+            $Stream.Write($bytes, 0, $bytes.Length)
+            $got = ''; $buffer = [byte[]]::new(4096)
+            while ($got -notmatch '\}$') { $n = $Stream.Read($buffer, 0, 4096); if ($n -eq 0) { break }; $got += [Text.Encoding]::UTF8.GetString($buffer, 0, $n) }
+            $got
+        }
+        try {
+            $client = [Net.Sockets.TcpClient]::new('127.0.0.1', $options.Port)
+            try {
+                $client.ReceiveTimeout = 5000
+                $stream = $client.GetStream()
+                $answer = & $ask $stream ''
+                $answer | Should -Match '^HTTP/1\.1 200 '
+                $answer | Should -Match '(?i)connection: close'
+                $stream.Read([byte[]]::new(1), 0, 1) | Should -Be 0 -Because 'the server closed the connection'
+            } finally { $client.Close() }
+            $token = $server.Sessions.Create('127.0.0.1', 'test')
+            $client = [Net.Sockets.TcpClient]::new('127.0.0.1', $options.Port)
+            try {
+                $client.ReceiveTimeout = 5000
+                $stream = $client.GetStream()
+                foreach ($i in 1..2) {
+                    $answer = & $ask $stream "Cookie: sa_session=$token`r`n"
+                    $answer | Should -Match '^HTTP/1\.1 200 '
+                    $answer | Should -Not -Match '(?i)connection: close'
+                }
+            } finally { $client.Close() }
+        } finally { $server.Stop(); $actions.Dispose() }
     }
 }

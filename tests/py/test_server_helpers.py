@@ -236,29 +236,71 @@ class ServerListenerTests(unittest.TestCase):
 
     def test_connection_cap_per_address(self):
         server = self.serve("127.0.0.1")
-        per = sa.MAX_CONNECTIONS_PER_ADDRESS
-        self.assertLess(per * 2, sa.MAX_CONNECTIONS)
+        per = sa.ConnectionSlots.PRE_LOGIN_PER_ADDRESS
         one = ("192.168.1.9", 50000)
         self.assertEqual([server.verify_request(None, one) for _ in range(per + 1)],
                          [True] * per + [False])
-        # IPv6 counts by /64: a machine can take address after address in its network
-        self.assertEqual([server.verify_request(None, (f"fd00::{i + 1:x}", 1, 0, 0))
-                          for i in range(per + 1)], [True] * per + [False])
-        self.assertTrue(server.verify_request(None, ("fd00:0:0:1::1", 1, 0, 0)))
         self.assertTrue(server.verify_request(None, ("::ffff:192.168.1.10", 1, 0, 0)))
         server.release_slot(one)
         self.assertTrue(server.verify_request(None, one))
         self.assertFalse(server.verify_request(None, one))
 
-    def test_connection_cap_overall(self):
+    def test_a_connection_that_proves_a_session_frees_its_pre_login_place(self):
         server = self.serve("127.0.0.1")
-        taken = 0
-        for i in range(sa.MAX_CONNECTIONS):
-            taken += server.verify_request(None, (f"10.0.0.{i + 1}", 1))
-        self.assertEqual(taken, sa.MAX_CONNECTIONS)
-        self.assertFalse(server.verify_request(None, ("10.0.1.1", 1)))
-        server.release_slot(("10.0.0.1", 1))
-        self.assertTrue(server.verify_request(None, ("10.0.1.1", 1)))
+        per = sa.ConnectionSlots.PRE_LOGIN_PER_ADDRESS
+        one = ("192.168.1.9", 50000)
+        for _ in range(per):
+            self.assertTrue(server.verify_request(None, one))
+        self.assertFalse(server.verify_request(None, one))
+        server.signed_in_slot(one)
+        self.assertTrue(server.verify_request(None, one))
+        server.release_slot(one)  # this thread's connection signed in: its place is given back
+        self.assertFalse(server.verify_request(None, one))
+
+    @unittest.skipUnless(_has_ipv6(), "no IPv6 loopback")
+    def test_ipv4_loopback_bind_holds_the_ipv6_loopback_port(self):
+        # otherwise another user could serve https://localhost:PORT over ::1
+        server = self.serve("127.0.0.1")
+        port = server.server_address[1]
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as other:
+            with self.assertRaises(OSError):
+                other.bind(("::1", port))
+
+    @unittest.skipUnless(_has_ipv6(), "no IPv6")
+    def test_ipv4_wildcard_bind_holds_the_ipv6_wildcard_port(self):
+        server = self.serve("0.0.0.0")
+        port = server.server_address[1]
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as other:
+            other.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            with self.assertRaises(OSError):
+                other.bind(("::", port))
+        # the IPv6 side is held, not served: IPv4 still answers
+        self.assertEqual(server.listener.family, 4)
+
+    @unittest.skipUnless(_has_ipv6(), "no IPv6")
+    def test_an_empty_bind_holds_the_ipv6_wildcard_port(self):
+        server = self.serve("")
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as other:
+            other.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            with self.assertRaises(OSError):
+                other.bind(("::", server.server_address[1]))
+
+    @unittest.skipUnless(_has_ipv6(), "no IPv6 loopback")
+    def test_refuses_to_start_when_the_ipv6_side_is_taken(self):
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as other:
+            other.bind(("::1", 0))
+            other.listen(1)
+            port = other.getsockname()[1]
+            settings = sa.load_settings({
+                "PASSWORD": "x", "PORT": port, "BIND": "127.0.0.1", "HTTPS": False,
+                "FILE_ROOT": "~", "IDLE_TIMEOUT_MINUTES": 1, "ALLOWED_NETWORKS": ["private"],
+                "SHELL": "", "FEATURES": {}, "STATE_DIR": "~/.sa",
+            })
+            with self.assertRaises(sa.SettingsError) as caught:
+                sa._bind(settings, None, sa.IdleTracker(0), ["localhost"], ["127.0.0.1"],
+                         "host", ["127.0.0.1"])
+            self.assertIn("IPv6", str(caught.exception))
+            self.assertIn(str(port), str(caught.exception))
 
     def test_binding_never_looks_up_the_computers_name(self):
         # http.server's server_bind asks getfqdn, which for 0.0.0.0 resolves this computer's own

@@ -4,6 +4,10 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+- Fixed (security): a connection that hasn't signed in gets one answer and is then closed, and such connections can take only part of the connection places (12 per address), so a device on the network that never signs in can no longer keep the owner's browser out. All link-local IPv6 addresses count as one address.
+- Fixed (security): with an IPv4 `BIND` (the default `0.0.0.0`, or `127.0.0.1`), SimpleAdmin also holds the port's IPv6 side, so another user on the computer can't answer `https://localhost:8443` or the computer's name over IPv6 with a fake login page. If another program already has it, SimpleAdmin says so and doesn't start.
+- Fixed (security): Windows: the temporary firewall rule lets in only SimpleAdmin's own PowerShell and only the networks `ALLOWED_NETWORKS` admits, and it is also removed when the console window is closed.
+
 ## 1.0.0 (2026-12-23)
 
 - Windows: Files and Processes match a path written with short (8.3) names, such as `C:\Users\RUNNER~1`, to `FILE_ROOT`, so a link inside the root opens and **Go to file** works there.

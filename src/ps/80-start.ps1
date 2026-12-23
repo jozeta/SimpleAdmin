@@ -98,7 +98,7 @@ function Invoke-SaMain {
         $loopback = $settings.Bind -match '^127\.' -or $settings.Bind -eq '::1'
         if (-not $loopback) {
             if (Test-SaElevated) {
-                try { $firewall = Add-SaFirewallRule -Port $settings.Port }
+                try { $firewall = Add-SaFirewallRule -Port $settings.Port -Networks $settings.Networks }
                 catch { Write-SaLine ('Warning: the temporary firewall rule could not be added (' + $_.Exception.Message + '). Other devices may be blocked.') }
             } else {
                 Write-SaLine (Get-SaNotElevatedWarning -Port $settings.Port)
@@ -133,7 +133,7 @@ function Invoke-SaMain {
     } finally {
         $server.Stop()
         if ($keys) { try { [Console]::TreatControlCAsInput = $false } catch { $keys = $false } }
-        if ($firewall) { Remove-SaFirewallRule }
+        if ($firewall) { Remove-SaFirewallRule; [SimpleAdmin.ConsoleClose]::Forget() }
         Write-SaLine 'SimpleAdmin stopped.'
     }
     return 0

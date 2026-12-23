@@ -142,22 +142,43 @@ Describe 'Reachability' {
 }
 
 Describe 'ConnectionSlots' {
-    It 'takes 24 connections from one address, an IPv6 /64 counting as one' {
+    It 'takes 12 connections from one address before sign-in, an IPv6 /64 counting as one' {
         $slots = [SimpleAdmin.ConnectionSlots]::new()
-        foreach ($i in 1..24) { $slots.Take("2001:db8:1:2::$i") | Should -BeTrue }
+        foreach ($i in 1..12) { $slots.Take("2001:db8:1:2::$i") | Should -BeTrue }
         $slots.Take('2001:db8:1:2:ffff::1') | Should -BeFalse
         $slots.Take('2001:db8:1:3::1') | Should -BeTrue
         $slots.Release('2001:db8:1:2::7')
         $slots.Take('2001:db8:1:2:ffff::1') | Should -BeTrue
         $slots.Take('2001:db8:1:2::1') | Should -BeFalse
     }
-    It 'takes 64 connections in all, and a refused one uses no place' {
+    It 'counts all of fe80::/10 as one address, and an IPv4-mapped address as IPv4' {
         $slots = [SimpleAdmin.ConnectionSlots]::new()
-        foreach ($n in 1..4) { foreach ($i in 1..16) { $slots.Take("10.0.0.$n") | Should -BeTrue } }
-        foreach ($i in 1..30) { $slots.Take('10.0.0.9') | Should -BeFalse }
-        $slots.Release('10.0.0.1')
-        $slots.Take('10.0.0.9') | Should -BeTrue
-        $slots.Take('10.0.0.9') | Should -BeFalse
+        foreach ($i in 1..12) { $slots.Take(('fe80:0:0:{0:x}::1' -f $i)) | Should -BeTrue }
+        $slots.Take('febf::9') | Should -BeFalse
+        [SimpleAdmin.Net]::LimiterKey('fe80::1') | Should -BeExactly ([SimpleAdmin.Net]::LimiterKey('fe80:0:0:1::2'))
+        [SimpleAdmin.Net]::LimiterKey('fd00::1') | Should -Not -BeExactly ([SimpleAdmin.Net]::LimiterKey('fe80::1'))
+        $slots.Take('::ffff:192.168.1.10') | Should -BeTrue
+        foreach ($i in 1..11) { $slots.Take('192.168.1.10') | Should -BeTrue }
+        $slots.Take('192.168.1.10') | Should -BeFalse
+    }
+    It 'takes 24 from one address once the connections are signed in' {
+        $slots = [SimpleAdmin.ConnectionSlots]::new()
+        foreach ($i in 1..24) { $slots.Take('10.0.0.1') | Should -BeTrue; $slots.SignedIn('10.0.0.1') }
+        $slots.Take('10.0.0.1') | Should -BeFalse
+        $slots.Release('10.0.0.1', $true)
+        $slots.Take('10.0.0.1') | Should -BeTrue
+    }
+    It 'keeps places for signed-in connections, and a refused one uses no place' {
+        $slots = [SimpleAdmin.ConnectionSlots]::new()
+        $taken = 0
+        foreach ($n in 1..64) { if ($slots.Take("10.0.0.$n")) { $taken++ } }
+        $taken | Should -Be 40
+        foreach ($n in 1..40) { $slots.SignedIn("10.0.0.$n") }
+        foreach ($n in 1..24) { $slots.Take("10.0.1.$n") | Should -BeTrue }
+        foreach ($i in 1..30) { $slots.Take('10.0.2.1') | Should -BeFalse }
+        $slots.Release('10.0.0.1', $true)
+        $slots.Take('10.0.2.1') | Should -BeTrue
+        $slots.Take('10.0.2.2') | Should -BeFalse
     }
 }
 

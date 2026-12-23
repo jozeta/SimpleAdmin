@@ -51,7 +51,8 @@ Changes since 0.7.3, from a full security review before this release:
 - **Copy and paste:** text pasted into the Terminal has control characters removed, so it can't
   run a command before you press Enter; Processes, Logs, Services and Files show and copy control
   characters written out (`\x1b`).
-- **Sign-in and connections:** at most 24 connections from one address, and a login back-off that
+- **Sign-in and connections:** at most 24 connections from one address (12 before sign-in, each
+  answered once and then closed), and a login back-off that
   caps guesses from many addresses; a recent sign-in survives a typo. During a sustained flood an
   owner without a recent sign-in may have to wait it out, or restart SimpleAdmin to clear it.
 - **Updates, Logs, Processes and Users:** Homebrew runs only when no other account can change it;
@@ -202,8 +203,10 @@ that names the setting.
   **Log out** for your own.
 - **Reach it through the Windows firewall:** run it as
   administrator. It then adds a temporary
-  firewall rule for its port and removes it when it stops. The rule is for networks set to Private
-  only: SimpleAdmin says at start when one is set to Public (Windows Settings > Network & internet).
+  firewall rule for its port and removes it when it stops or its console window is closed. The
+  rule lets in only SimpleAdmin's PowerShell and only the networks `ALLOWED_NETWORKS` admits, and is
+  for networks set to Private only: SimpleAdmin says at start when one is set to Public (Windows
+  Settings > Network & internet).
 - **Find something in the logs:** open **Logs**. It shows critical, error and warning entries of
   the last 15 minutes (24 hours on Windows), newest first. Type in the search box (Text finds the words anywhere, Word
   only whole words, Regex a regular expression; **Match case** for exact case), pick levels, a time
@@ -465,7 +468,8 @@ that names the setting.
   other devices" when SimpleAdmin listens on loopback only, `ALLOWED_NETWORKS` admits only this
   computer, or none of the addresses SimpleAdmin listens on is inside an allowed network. The lines
   are worked out from the socket SimpleAdmin actually listens on, not from how `BIND` is spelled:
-  `BIND = "0.0.0.0"` (or empty) listens on IPv4 only, `"::"` (or `"::0"`, `"0::0"`) on IPv4 and
+  `BIND = "0.0.0.0"` (or empty) listens on IPv4 only (it holds the port's IPv6 side, unanswered,
+  so no other program can use it), `"::"` (or `"::0"`, `"0::0"`) on IPv4 and
   IPv6, a specific address or host name on that one address. They look at every address on every
   network interface (read once when SimpleAdmin starts), so a second network card counts too; if
   those can't be read, they assume the worst and say "Reachable".

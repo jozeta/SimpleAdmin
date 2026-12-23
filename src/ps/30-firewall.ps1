@@ -43,12 +43,44 @@ function Remove-SaFirewallRule {
         Remove-NetFirewallRule -ErrorAction SilentlyContinue
 }
 
-# Adds the rule; returns $true when it was added. Leftover rules are removed first.
+# The remote addresses for the rule: the networks ALLOWED_NETWORKS admits, so the firewall lets
+# in no more than SimpleAdmin itself would. Loopback is left out (Windows Firewall doesn't filter
+# it); a network that covers a whole address family is written as a range. Nothing when only
+# loopback is allowed.
+function Get-SaFirewallRemoteAddress {
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][SimpleAdmin.Network[]]$Networks)
+    $loopback = [SimpleAdmin.Net]::ParseNetworks([string[]]@('127.0.0.0/8', '::1/128'))
+    $result = New-Object Collections.Generic.List[string]
+    foreach ($net in $Networks) {
+        if (@($loopback | Where-Object { $net.IsWithin($_) }).Count -gt 0) { continue }
+        $text = $net.ToString()
+        if ($text -eq '0.0.0.0/0') { $text = '0.0.0.0-255.255.255.255' }
+        elseif ($text -eq '::/0') { $text = '::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' }
+        if (-not $result.Contains($text)) { $result.Add($text) }
+    }
+    , $result.ToArray()
+}
+
+# The program the rule is for: this PowerShell (powershell.exe or pwsh.exe), which serves the port.
+function Get-SaHostProgram {
+    [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+}
+
+# Adds the rule; returns $true when it was added (not when only loopback is allowed). Leftover
+# rules are removed first. The rule is for this PowerShell program and the allowed networks only,
+# so other programs on the port aren't let in (and the server holds the port's IPv6 side too). It
+# is removed when the console window closes (ConsoleClose) as well as on an orderly stop.
 function Add-SaFirewallRule {
-    param([Parameter(Mandatory = $true)][int]$Port)
+    param(
+        [Parameter(Mandatory = $true)][int]$Port,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][SimpleAdmin.Network[]]$Networks
+    )
     if (-not (Test-SaElevated)) { return $false }
     Remove-SaFirewallRule
+    $remote = Get-SaFirewallRemoteAddress -Networks $Networks
+    if ($remote.Count -eq 0) { return $false }
     New-NetFirewallRule -DisplayName $SaFirewallRuleName -Direction Inbound -Protocol TCP -LocalPort $Port `
-        -Profile Private -Action Allow -ErrorAction Stop | Out-Null
+        -Profile Private -Action Allow -Program (Get-SaHostProgram) -RemoteAddress $remote -ErrorAction Stop | Out-Null
+    [void][SimpleAdmin.ConsoleClose]::RemoveFirewallRuleOnClose($SaFirewallRuleName)
     $true
 }

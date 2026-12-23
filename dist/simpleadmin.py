@@ -21283,14 +21283,81 @@ def passwords_match(given, expected):
 
 
 def _limiter_key(ip):
-    """Bucket key: the address for IPv4, the /64 prefix for IPv6."""
+    """Bucket key: the address for IPv4, the /64 prefix for IPv6, and all of fe80::/10 as one
+    (a device on the link can use any link-local address it likes)."""
     try:
         addr = normalize_ip(ip)
     except ValueError:
         return str(ip)
     if addr.version == 6:
+        if addr.is_link_local:
+            return "fe80::/10"
         return str(ipaddress.ip_network("%s/64" % addr, strict=False))
     return str(addr)
+
+
+class ConnectionSlots:
+    """The open connections: at most MAX, and at most PER_ADDRESS from one address (_limiter_key),
+    so one device on the network can't take every place. A browser with every section and eight
+    terminals open uses about 16.
+
+    Before sign-in a connection is answered once and then closed (Handler._respond), but it
+    still holds its place through the TLS handshake and its first request. Whether it carries a
+    session is only known once that request is in, so every connection starts as pre-login:
+    those may take at most PRE_LOGIN places in all and PRE_LOGIN_PER_ADDRESS from one address.
+    A connection whose request proves a valid session moves to the signed-in count (signed_in),
+    so a few devices that never sign in can't take the places of a signed-in browser."""
+
+    MAX = 64
+    PER_ADDRESS = 24
+    PRE_LOGIN = 40
+    PRE_LOGIN_PER_ADDRESS = 12
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._open = 0
+        self._pre_login = 0
+        self._per_address = {}  # key -> [open, pre-login]
+
+    def take(self, ip):
+        """A pre-login place; False, with nothing taken, when there is none for this address."""
+        key = _limiter_key(ip)
+        with self._lock:
+            mine = self._per_address.get(key, (0, 0))
+            if (self._open >= self.MAX or self._pre_login >= self.PRE_LOGIN
+                    or mine[0] >= self.PER_ADDRESS or mine[1] >= self.PRE_LOGIN_PER_ADDRESS):
+                return False
+            self._open += 1
+            self._pre_login += 1
+            self._per_address[key] = (mine[0] + 1, mine[1] + 1)
+            return True
+
+    def signed_in(self, ip):
+        """A connection from this address proved a session: its place is no longer pre-login."""
+        key = _limiter_key(ip)
+        with self._lock:
+            mine = self._per_address.get(key)
+            if not mine or mine[1] <= 0:
+                return
+            self._pre_login -= 1
+            self._per_address[key] = (mine[0], mine[1] - 1)
+
+    def release(self, ip, signed_in):
+        """Gives back a place that take gave this address."""
+        key = _limiter_key(ip)
+        with self._lock:
+            mine = self._per_address.get(key)
+            if not mine:
+                return
+            self._open -= 1
+            pre = mine[1]
+            if not signed_in:
+                self._pre_login -= 1
+                pre -= 1
+            if mine[0] > 1:
+                self._per_address[key] = (mine[0] - 1, pre)
+            else:
+                self._per_address.pop(key, None)
 
 
 class LoginLimiter:
@@ -32396,10 +32463,6 @@ HEADER_TIMEOUT_S = 10.0
 HEADER_DEADLINE_S = 15.0
 # Absolute limit for reading a JSON request body once the headers are in.
 BODY_DEADLINE_S = 15.0
-MAX_CONNECTIONS = 64
-# Open connections from one address (IPv6: one /64), so one device on the network can't take
-# every slot. A browser with every section and eight terminals open uses about 16.
-MAX_CONNECTIONS_PER_ADDRESS = 24
 MAX_JSON_BODY = 64 * 1024
 # The editor's save: 1 MiB of text, each byte at most 6 once JSON-escaped (\u0001), plus room.
 # a full list of saved commands, every character escaped (\uXXXX), with room for the JSON around it
@@ -32938,6 +33001,10 @@ class Handler(BaseHTTPRequestHandler):
     def _respond(self, status, body=b"", ctype=None, headers=()):
         if self._unread_body():
             self.close_connection = True
+        if not self.close_connection and status != 101 and self._session() is None:
+            # Without a session a connection gets one answer: it can't hold a place for long
+            # (ConnectionSlots). A browser signs in and goes on over a new connection.
+            self.close_connection = True
         self.send_response(status)
         for name, value in SECURITY_HEADERS:
             self.send_header(name, value)
@@ -33007,6 +33074,8 @@ class Handler(BaseHTTPRequestHandler):
         self.server.watchdog.disarm(self.server.conn_key())
         if not ok:
             return False
+        if self._session() is not None:
+            self.server.signed_in_slot(self.client_address)
         server = self.server
         api = self._path().startswith("/api/")
         if len(self.headers.get_all("Host") or ()) > 1:
@@ -33047,7 +33116,10 @@ class Handler(BaseHTTPRequestHandler):
         return self.server.client_ip_override or self.client_address[0]
 
     def _token(self):
-        for header in self.headers.get_all("Cookie") or ():
+        headers = getattr(self, "headers", None)
+        if headers is None:  # an error answered before the headers were read
+            return None
+        for header in headers.get_all("Cookie") or ():
             for part in header.split(";"):
                 name, sep, value = part.strip().partition("=")
                 if sep and name == COOKIE_NAME and value:
@@ -34162,11 +34234,49 @@ def _is_unspecified(bind):
         return False
 
 
+def _hold_ipv6_side(bind, port):
+    """For an IPv4 BIND, the matching IPv6 port: [::] for 0.0.0.0, [::1] for a loopback
+    address. IPv4 and IPv6 ports are separate, so without this another user could serve the
+    same port over IPv6 and catch browsers that open localhost or this computer's name there.
+    The socket is bound (without SO_REUSEADDR) but never listens: connections to it are refused
+    and browsers fall back to IPv4. None when there is nothing to hold or IPv6 isn't usable;
+    SettingsError when another program has the port."""
+    try:
+        address = ipaddress.ip_address(bind.split("%", 1)[0] or "0.0.0.0")  # empty: every IPv4
+    except ValueError:
+        return None  # a host name
+    if address.version != 4:
+        return None
+    if address.is_unspecified:
+        other = "::"
+    elif address.is_loopback:
+        other = "::1"
+    else:
+        return None
+    if not socket.has_ipv6:
+        return None
+    try:
+        sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    except OSError:
+        return None  # no IPv6 on this computer
+    try:
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        sock.bind((other, port))
+    except OSError as exc:
+        sock.close()
+        if exc.errno in (errno.EADDRINUSE, errno.EACCES):
+            raise SettingsError(
+                "Port %d is already in use for IPv6 ([%s]:%d) by another program. Change PORT "
+                "in the settings at the top of this file." % (port, other, port)) from None
+        return None  # IPv6 is turned off, or ::1 isn't set up
+    return sock
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     block_on_close = False
     # socketserver's default backlog of 5 makes macOS reset connections that arrive in a burst
-    # (a browser opens several at once); MAX_CONNECTIONS still limits how many are served.
+    # (a browser opens several at once); ConnectionSlots still limits how many are served.
     request_queue_size = 128
 
     def __init__(self, settings, ssl_context, idle, host_names, host_ips, hostname, ips,
@@ -34200,9 +34310,7 @@ class Server(ThreadingHTTPServer):
         self.ws_count = 0
         self._terminals = 0
         self._terminal_socks = {}  # session token -> its open terminal sockets
-        self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
-        self._per_address = {}  # _limiter_key -> open connections (taken in verify_request)
-        self._per_address_lock = threading.Lock()
+        self.slots = ConnectionSlots()  # taken in verify_request
         self._local = threading.local()
         self._sampler = StatsSampler()
         self._sample_lock = threading.Lock()
@@ -34236,9 +34344,13 @@ class Server(ThreadingHTTPServer):
         self.server_name = self.hostname
         self.server_port = self.server_address[1]
         self.listener = listener_of(self.socket)
+        self._held = _hold_ipv6_side(self.settings.bind, self.server_port)
 
     def server_close(self):
         self.watchdog.stop()
+        held = getattr(self, "_held", None)
+        if held is not None:
+            held.close()
         super().server_close()
 
     def sample_stats(self):
@@ -34312,31 +34424,26 @@ class Server(ThreadingHTTPServer):
                 say(line)
             return False
         # Full (for this address or for everyone): the connection is closed at once.
-        key = _limiter_key(ip)
-        with self._per_address_lock:
-            if self._per_address.get(key, 0) >= MAX_CONNECTIONS_PER_ADDRESS:
-                return False
-            if not self._slots.acquire(blocking=False):
-                return False
-            self._per_address[key] = self._per_address.get(key, 0) + 1
-        return True
+        return self.slots.take(ip)
 
-    def release_slot(self, client_address):
-        """Give back the slots verify_request took for this connection."""
-        key = _limiter_key(client_address[0])
-        with self._per_address_lock:
-            left = self._per_address.get(key, 0) - 1
-            if left > 0:
-                self._per_address[key] = left
-            else:
-                self._per_address.pop(key, None)
-            self._slots.release()
+    def signed_in_slot(self, client_address):
+        """The connection served by this thread carries a valid session (once per connection)."""
+        if not getattr(self._local, "signed_in", False):
+            self._local.signed_in = True
+            self.slots.signed_in(client_address[0])
+
+    def release_slot(self, client_address, served=True):
+        """Give back the slot verify_request took for this connection. served: released by the
+        thread that served it (which knows whether it signed in)."""
+        signed_in = served and getattr(self._local, "signed_in", False)
+        self._local.signed_in = False
+        self.slots.release(client_address[0], signed_in)
 
     def process_request(self, request, client_address):
         try:
             super().process_request(request, client_address)
         except BaseException:
-            self.release_slot(client_address)  # no thread was started to release it
+            self.release_slot(client_address, served=False)  # no thread was started for it
             raise
 
     def process_request_thread(self, request, client_address):
