@@ -12,6 +12,10 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Windows (security): the Terminal's saved commands are read only from a file of the account running SimpleAdmin with one name; any other file counts as no saved commands, with a warning in the console, and the next save replaces it.
 - Windows (security): a save of the Terminal's commands keeps `STATE_DIR` open until the new file is in place, so the folder can't be swapped for a junction in between.
 - Windows (security): the console and `LOG_FILE` replace line and paragraph separators and invisible direction marks in names and other request data, as they already did control characters, so a file name can't fake a log line or reorder one.
+- Windows: Fixed (security): Files checks on every request that `FILE_ROOT` is still the folder it was at start, so a local user who swaps it (or a folder above it) for a link can't send saves, uploads, deletes or downloads somewhere else. A root that was moved or replaced is refused with a message.
+- Fixed (security): the editor saves only over the very file it opened. Another file put at the same name, even with the same size and time, is refused as changed. On Windows the saved file takes its permissions and extra streams from that file, never from whatever is at the name by then.
+- Fixed (security): a folder listing shows at most 50,000 items and reads for at most 10 seconds, and says when it stopped early; links found after 5 seconds are shown as links without being followed. On Windows a link more than 256 folders deep is not followed. A folder another account filled with links can no longer hold the server.
+- Windows: Fixed (security): a content search passes over a file another program holds (an oplock) instead of waiting for it, and a search stuck long past its 20 seconds no longer keeps others from searching.
 
 ## 1.0.0 (2026-12-23)
 
