@@ -451,6 +451,7 @@ class FilesTests(ContractCase):
         self.assertEqual(names, ["docs", "out-link"])
         self.assertNotIn(self.root, resp.text())
         self.assertEqual(resp.json()["root_name"], os.path.basename(self.root))
+        self.assertIs(resp.json()["truncated"], False)
         resp = client.get(self.q("/api/files/download", path="docs/a.txt"))
         self.assertEqual((resp.status, resp.body), (200, b"hello\n"))
         self.assertEqual(resp.header("Content-Type"), "application/octet-stream")
@@ -579,10 +580,17 @@ class FilesTests(ContractCase):
         self.assertEqual(resp.status, 200)
         body = resp.json()
         self.assertEqual(body["text"], "hello\n")
+        self.assertIsInstance(body["file_id"], str)
         expect = {"mtime_ns": body["mtime_ns"], "size": body["size"]}
+        # another file at the name, with the same size and time, is refused
+        other = dict(expect, file_id="x" + body["file_id"])
+        resp = client.post("/api/files/text", {"path": "docs/a.txt", "text": "no\n",
+                                               "expect": other})
+        self.assertEqual((resp.status, resp.json()["error"]), (409, "changed"))
         resp = client.post("/api/files/text", {"path": "docs/a.txt", "text": "bye\n",
-                                               "expect": expect})
+                                               "expect": dict(expect, file_id=body["file_id"])})
         self.assertEqual(resp.status, 200)
+        self.assertIsInstance(resp.json()["file_id"], str)
         resp = client.post("/api/files/text", {"path": "docs/a.txt", "text": "again\n",
                                                "expect": expect})
         self.assertEqual((resp.status, resp.json()["error"]), (409, "changed"))

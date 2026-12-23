@@ -87,6 +87,66 @@ Describe 'Files' {
             [SimpleAdmin.FileArea]::LinkParts('..\b', $true, 'C:\data', @('a', 'c')) -join '/' | Should -Be 'a/b'
             [SimpleAdmin.FileArea]::LinkParts('..\..\..\b', $true, 'C:\data', @('a', 'c')) | Should -BeNullOrEmpty
             [SimpleAdmin.FileArea]::LinkParts('\data\x', $true, 'C:\data', @('a', 'c')) -join '/' | Should -Be 'x'
+            # deeper than any real folder: never walked
+            [SimpleAdmin.FileArea]::LinkParts(('a\' * 300), $true, 'C:\data', @()) | Should -BeNullOrEmpty
+            @([SimpleAdmin.FileArea]::LinkParts(('a\' * 200), $true, 'C:\data', @())).Count | Should -Be 200
+        }
+        It 'does nothing once the root itself was swapped for a link' {
+            [IO.Directory]::Move($root, "$base\moved")
+            New-Link $root $outside
+            $calls = @(
+                { $files.Listing('') }, { $files.Info('secret.txt') }, { $files.ReadText('secret.txt') }, { $files.OpenDownload('secret.txt') },
+                { $files.MakeFolder('', 'x') }, { $files.NewFile('', 'x.txt') }, { $files.WriteText('x.txt', 'x', $null) },
+                { Send-File $files '' 'x.txt' 'x' $false }, { $files.Delete('secret.txt') }, { $files.Rename('secret.txt', 'y.txt') },
+                { $files.Copy('secret.txt', '', 'z.txt', $null) }, { $files.Search('', 'secret', $true, $null) }
+            )
+            foreach ($call in $calls) { Get-Refusal $call | Should -Be '403 outside_root' -Because "$call" }
+            Get-Names $outside | Should -Be 'secret.txt'
+            # a link back to the very same folder is refused too: the root itself must not be a link
+            [IO.Directory]::Delete($root)
+            New-Link $root "$base\moved"
+            Get-Refusal { $files.Listing('') } | Should -Be '403 outside_root'
+            Get-Refusal { $files.NewFile('', 'x.txt') } | Should -Be '403 outside_root'
+            # another folder by the same name is refused as well
+            [IO.Directory]::Delete($root)
+            [void](New-Item -ItemType Directory -Path $root)
+            Get-Refusal { $files.NewFile('', 'x.txt') } | Should -Be '403 outside_root'
+            Get-Names $root | Should -Be ''
+            # put back as it was, it works again
+            [IO.Directory]::Delete($root)
+            [IO.Directory]::Move("$base\moved", $root)
+            $files.Listing('')['entries'][0]['name'] | Should -Be 'docs'
+        }
+        It 'works in a root that is a whole disk' {
+            $disk = [SimpleAdmin.FileArea]::new("$env:SystemDrive\")
+            @($disk.Listing('')['entries']).Count | Should -BeGreaterThan 0
+            $disk.Info('Windows')['type'] | Should -Be 'dir'
+        }
+        It 'lists at most its limit, and says so' {
+            foreach ($i in 1..5) { [IO.File]::WriteAllText("$root\docs\f$i.txt", 'x') }
+            $files.Listing('docs')['truncated'] | Should -BeFalse
+            $files.ListingLimit = 3
+            $body = $files.Listing('docs')
+            $body['truncated'] | Should -BeTrue
+            @($body['entries']).Count | Should -Be 3
+        }
+        It 'shows links as links once the time for following them is spent' {
+            New-Link "$root\in" "$root\docs"
+            $files.ListingLinkBudget = 0
+            $entry = $files.Listing('')['entries'] | Where-Object { $_['name'] -eq 'in' }
+            "$($entry['type']) $($entry['link']) [$($entry['link_to'])]" | Should -Be 'link True []'
+            $files.Listing('in')['path'] | Should -Be 'docs'  # opening it still follows it
+        }
+        It 'lists a folder full of long link chains in good time' {
+            New-Link "$root\c0" "$root\docs"
+            foreach ($i in 1..39) { New-Link "$root\c$i" "$root\c$($i - 1)" }
+            [void](New-Item -ItemType Directory -Path "$root\many")
+            foreach ($i in 1..200) { New-Link "$root\many\l$i" "$root\c39" }
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            $body = $files.Listing('many')
+            $watch.Stop()
+            @($body['entries']).Count | Should -Be 200
+            $watch.Elapsed.TotalSeconds | Should -BeLessThan 30
         }
         It 'makes nothing in a folder swapped for a link after it was opened' {
             [void](New-Item -ItemType Directory -Path "$root\swap")
@@ -169,6 +229,23 @@ Describe 'Files' {
             Send-File $files 'docs' 'a.txt' 'again' $true
             (Get-Acl -LiteralPath $path).Sddl | Should -Be $rights
             Get-Names "$root\docs" | Should -Be 'a.txt'  # nothing left behind
+        }
+        It 'refuses to save over another file put at the name with the same size and time' {
+            $path = "$root\docs\a.txt"
+            $read = $files.ReadText('docs/a.txt')
+            $read['file_id'] | Should -Not -BeNullOrEmpty
+            $expect = @{ mtime_ns = $read['mtime_ns']; size = [double]$read['size']; file_id = $read['file_id'] }
+            $time = [IO.File]::GetLastWriteTimeUtc($path)
+            [IO.File]::Move($path, "$root\docs\old.txt")
+            [IO.File]::WriteAllText($path, "HELLO`n")
+            [IO.File]::SetLastWriteTimeUtc($path, $time)
+            $files.ReadText('docs/a.txt')['mtime_ns'] | Should -Be $read['mtime_ns']  # all but the file itself is the same
+            Get-Refusal { $files.WriteText('docs/a.txt', 'mine', $expect) } | Should -Be '409 changed'
+            [IO.File]::ReadAllText($path) | Should -Be "HELLO`n"
+            $read = $files.ReadText('docs/a.txt')
+            $saved = $files.WriteText('docs/a.txt', 'mine', @{ mtime_ns = $read['mtime_ns']; size = [double]$read['size']; file_id = $read['file_id'] })
+            [IO.File]::ReadAllText($path) | Should -Be 'mine'
+            $saved['file_id'] | Should -Be $files.ReadText('docs/a.txt')['file_id']
         }
         It 'keeps the mark that a file was downloaded when it is edited' {
             Set-Content -LiteralPath "$root\docs\a.txt" -Stream 'Zone.Identifier' -Value '[ZoneTransfer]'
@@ -317,6 +394,14 @@ Describe 'Files' {
             $files.Search('', 'a', $false, $stop)['reason'] | Should -Be 'cancelled'
             Get-Refusal { $files.Search('', ' ', $false, $null) } | Should -Be '400 bad_request'
             Get-Refusal { $files.Search('', ('x' * 201), $false, $null) } | Should -Be '400 bad_request'
+        }
+        It 'frees the place of a search stuck long past its time' {
+            $slots = [SimpleAdmin.SearchSlots]::new(1, 0.2)
+            $stuck = $slots.Start('one', '')
+            $slots.Start('two', '') | Should -BeNullOrEmpty
+            Start-Sleep -Milliseconds 500
+            $slots.Start('two', '') | Should -Not -BeNullOrEmpty
+            $stuck.WaitOne(0) | Should -BeTrue
         }
         It 'lets one session search once, and only a few at a time' {
             $slots = [SimpleAdmin.SearchSlots]::new(2)

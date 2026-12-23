@@ -292,7 +292,12 @@ export function mountFiles(page, { editor = true, reveal = null, elevated = fals
       ]));
       return;
     }
+    // The server lists at most 50,000 entries of a folder, read in at most 10 seconds.
+    const partial = data && data.truncated === true
+      ? [h("p", { class: "lg-muted lg-small sa-files-note", text: "This folder holds more than can be listed here (50,000 items, or 10 seconds of reading), so only part of it is shown. Search for a name, or use the terminal, to find the rest." })]
+      : [];
     listHost.replaceChildren(
+      ...partial,
       h("section", { class: "lg-card sa-files-card" }, [
         h("ul", { class: `sa-files${selected.size ? " sa-selecting" : ""}`, attrs: { "aria-label": "Files and folders" } }, entries.map(row)),
       ]),

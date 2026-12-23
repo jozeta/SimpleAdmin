@@ -1,6 +1,6 @@
 // The text editor, opened from Files over the page: UTF-8 text files up to 1 MB, with line
 // numbers, Save (also Ctrl/Cmd+S) and a check that the file didn't change on disk since it was
-// opened (docs/api.md, "Files": GET/POST /api/files/text with expect {mtime_ns, size}).
+// opened (docs/api.md, "Files": GET/POST /api/files/text with expect {mtime_ns, size, file_id}).
 //   openEditor({path, name, trigger, onSaved}) -> {destroy()}   destroy removes it at once
 // A file whose every line break is CRLF is shown with LF (as a textarea does anyway) and saved with
 // CRLF; a file that mixes them says so and is saved with LF.
@@ -39,7 +39,7 @@ export function holdForUnsaved(next, reason = "session") {
 
 export function openEditor({ path, name, trigger, onSaved }) {
   const titleId = `sa-ed-${++counter}`;
-  let expect = null;     // {mtime_ns, size} of what is on disk, from the last open or save
+  let expect = null;     // {mtime_ns, size, file_id} of what is on disk, from the last open or save
   let saved = "";        // the text as last opened or saved
   let saving = false;
   let crlf = false;      // the file used CRLF line endings: save it that way again
@@ -215,7 +215,7 @@ export function openEditor({ path, name, trigger, onSaved }) {
       }));
       return;
     }
-    expect = { mtime_ns: file.mtime_ns, size: file.size };
+    expect = { mtime_ns: file.mtime_ns, size: file.size, file_id: file.file_id };
     const breaks = (file.text.match(/\r\n|\r|\n/g) || []);
     crlf = breaks.length > 0 && breaks.every((b) => b === "\r\n");
     note.textContent = !crlf && breaks.some((b) => b !== "\n")
@@ -243,7 +243,7 @@ export function openEditor({ path, name, trigger, onSaved }) {
     const text = area.value;
     try {
       const result = await filesApi.save(path, crlf ? text.replace(/\n/g, "\r\n") : text, expected);
-      expect = { mtime_ns: result.mtime_ns, size: result.size };
+      expect = { mtime_ns: result.mtime_ns, size: result.size, file_id: result.file_id };
       saved = text;
       toast(`${name} saved`, { type: "ok" });
       if (onSaved) onSaved();

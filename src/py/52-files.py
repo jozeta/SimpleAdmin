@@ -34,6 +34,9 @@ PSEUDO_FS = frozenset({"proc", "sysfs", "tracefs", "debugfs", "securityfs", "con
 UNREADABLE_FS = frozenset({"tracefs", "debugfs", "securityfs", "configfs", "rpc_pipefs",
                            "binfmt_misc", "fusectl", "bpf", "nsfs", "mqueue"})
 MAX_UNSIZED_DOWNLOAD = 16 * 1024 * 1024
+MAX_LIST_ENTRIES = 50_000  # a listing shows at most this many entries...
+LIST_SECONDS = 10.0  # ...read in at most this long, and says when it stopped early
+LIST_LINK_SECONDS = 5.0  # links found after this long are listed as links, not followed
 MAX_COUNT_ENTRIES = 100_000  # Properties stops counting a folder here...
 COUNT_SECONDS = 3.0  # ...or after this long, and says the count is partial
 MAX_COPY_ENTRIES = 100_000  # a bigger copy is refused (copy it in parts, or in the terminal)
@@ -348,26 +351,37 @@ class FileArea:
         dfd = self._folder_fd(real)
         try:
             folder = os.path.realpath(fd_path(dfd) or real)
+            entries = []
+            truncated = False
+            start = time.monotonic()
             try:
-                names = os.listdir(dfd)
+                found = os.scandir(dfd)
             except PermissionError:
                 raise _denied("open this folder") from None
-            entries = []
-            for name in names:
-                try:
-                    lst = os.stat(name, dir_fd=dfd, follow_symlinks=False)
-                    kind, st, link_to = self._kind(folder, name, lst)
-                except OSError:
-                    continue  # gone since listdir
-                entries.append({"name": name, "type": kind,
-                                "size": st.st_size if kind == "file" else 0,
-                                "mtime": st.st_mtime, "link": stat.S_ISLNK(lst.st_mode),
-                                "link_to": link_to, "hidden": name.startswith(".")})
+            with found:
+                for item in found:
+                    now = time.monotonic()
+                    if len(entries) >= MAX_LIST_ENTRIES or now - start > LIST_SECONDS:
+                        truncated = True
+                        break
+                    name = item.name
+                    try:
+                        lst = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                        if stat.S_ISLNK(lst.st_mode) and now - start >= LIST_LINK_SECONDS:
+                            kind, st, link_to = "link", lst, None  # no time left to follow it
+                        else:
+                            kind, st, link_to = self._kind(folder, name, lst)
+                    except OSError:
+                        continue  # gone since it was read
+                    entries.append({"name": name, "type": kind,
+                                    "size": st.st_size if kind == "file" else 0,
+                                    "mtime": st.st_mtime, "link": stat.S_ISLNK(lst.st_mode),
+                                    "link_to": link_to, "hidden": name.startswith(".")})
         finally:
             os.close(dfd)
         entries.sort(key=lambda e: (e["type"] != "dir", e["name"].lower(), e["name"]))
         return {"path": self.rel(folder), "entries": entries, "root_name": self.root_name(),
-                "fold_case": _folds_case(dfd_path=folder)}
+                "fold_case": _folds_case(dfd_path=folder), "truncated": truncated}
 
     def root_name(self):
         """The root's own name for the path bar ("/" for the whole disk): never its full
@@ -988,10 +1002,11 @@ class FileArea:
         except ValueError:
             raise FilesError(415, "not_text", "This isn't a UTF-8 text file, so it can't be "
                                               "edited here.") from None
-        return {"text": text, "mtime_ns": str(st.st_mtime_ns), "size": st.st_size}
+        return {"text": text, "mtime_ns": str(st.st_mtime_ns), "size": st.st_size,
+                "file_id": _file_id(st)}
 
     def write_text(self, rel, text, expect):
-        """Saves text at rel. expect {mtime_ns, size} must match the file on disk (else 409
+        """Saves text at rel. expect {mtime_ns, size, file_id} must match the file on disk (else 409
         changed); None saves anyway (a new file, or "Overwrite"). Keeps the file's mode. Never
         saves through a link (400 is_link).
         mtime_ns travels as a string of digits: as a JSON number it would lose its last digits
@@ -1019,14 +1034,22 @@ class FileArea:
             if expect is not None:
                 if not isinstance(expect, dict) or st is None or \
                         str(expect.get("mtime_ns")) != str(st.st_mtime_ns) or \
-                        expect.get("size") != st.st_size:
+                        expect.get("size") != st.st_size or \
+                        ("file_id" in expect and expect["file_id"] != _file_id(st)):
                     raise FilesError(409, "changed",
                                      "The file changed on disk since it was opened.")
             self._write_into(dfd, name, st, lambda f: f.write(data), True)
             after = os.stat(name, dir_fd=dfd, follow_symlinks=False)
         finally:
             os.close(dfd)
-        return {"mtime_ns": str(after.st_mtime_ns), "size": after.st_size}
+        return {"mtime_ns": str(after.st_mtime_ns), "size": after.st_size,
+                "file_id": _file_id(after)}
+
+
+def _file_id(st):
+    """Which file this is (its disk and inode), so a save never lands on another file put at the
+    name with the same size and time."""
+    return f"{st.st_dev}:{st.st_ino}"
 
 
 class SearchSlots:
