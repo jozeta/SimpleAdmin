@@ -9,6 +9,9 @@ _TOOL_DIRS = ("/usr/sbin", "/usr/bin", "/sbin", "/bin")
 _LOGIN_DEFS = "/etc/login.defs"
 _NO_LOGIN_SHELLS = ("nologin", "false")
 _LOCKS_FILE = "account-locks.json"  # user name -> the shadow expiry field from before a lock
+# (and "linger:<name>" -> "yes" for a user whose lingering End sessions turned off; ":" is never
+# in a user name, so the two can't clash)
+_LINGER_DIR = "/var/lib/systemd/linger"  # a file per lingering user, as loginctl keeps it
 _EPOCH = datetime.date(1970, 1, 1)
 
 
@@ -356,13 +359,42 @@ class LinuxBackend:
                        "date." % (name, restore))
             restore = ""
         self._run("usermod", ["-e", restore, name])
-        if name in locks:
-            del locks[name]
+        changed = locks.pop(name, None) is not None
+        linger_key = "linger:" + name
+        if linger_key in locks:
+            if self._enable_linger(name):
+                del locks[linger_key]
+                changed = True
+            else:  # the record stays, so the next unlock tries again
+                note = ("%s is unlocked, but their services that run without a login "
+                        "(lingering) couldn't be turned back on." % name)
+                warning = "%s %s" % (warning, note) if warning else note
+        if changed:
             try:
                 self._write_locks(locks)
             except OSError:
                 pass  # the unlock worked; the next lock overwrites a stale record
         return warning
+
+    def _enable_linger(self, name: str) -> bool:
+        try:
+            code, _out, _err = self._call("loginctl", ["enable-linger", name])
+        except AccountError:
+            return False
+        return code == 0
+
+    def _record_linger(self, name: str) -> None:
+        """Before End sessions turns lingering off, note that the user had it on, with the
+        lock records, so Unlock turns it back on. A record that can't be saved doesn't stop
+        the sessions being ended."""
+        if not self.lexists(os.path.join(_LINGER_DIR, name)):
+            return
+        locks = self._read_locks()
+        locks["linger:" + name] = "yes"
+        try:
+            self._write_locks(locks)
+        except OSError:
+            pass
 
     def delete_user(self, name: str, keep_home: bool) -> None:
         self._run("userdel", ([] if keep_home else ["-r"]) + [name])
@@ -370,7 +402,9 @@ class LinuxBackend:
     def end_sessions(self, name: str) -> None:
         try:
             # without linger, terminate-user also stops the user's systemd manager, so a
-            # service of theirs isn't started again; "not lingering" is no failure
+            # service of theirs isn't started again; "not lingering" is no failure.
+            # Unlock turns it back on for a user who had it.
+            self._record_linger(name)
             self._call("loginctl", ["disable-linger", name])
         except AccountError:
             pass  # no systemd
