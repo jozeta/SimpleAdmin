@@ -22195,11 +22195,21 @@ namespace SimpleAdmin
         {
             string full = Full(folder);
             if (!Directory.Exists(full)) return null;
-            using (OpenFolder(full, ShareReadWrite))
+            // Holding the folder (no delete sharing) is what lets a file owned by SYSTEM or the
+            // Administrators be trusted. When another program holds the folder with delete access
+            // just then (a backup, an antivirus scan), read with the strict rule instead of failing,
+            // so the saved commands aren't taken for none and overwritten by the next save.
+            IDisposable held;
+            try { held = OpenFolder(full, ShareReadWrite); }
+            catch (Exception) { held = null; }
+            using (held)
             {
-                bool checkedFolder = true;
-                try { CheckAccess(full); }
-                catch (Exception) { checkedFolder = false; }
+                bool checkedFolder = held != null;
+                if (checkedFolder)
+                {
+                    try { CheckAccess(full); }
+                    catch (Exception) { checkedFolder = false; }
+                }
                 return PrivateFile.Read(Path.Combine(full, name), max, checkedFolder);
             }
         }
