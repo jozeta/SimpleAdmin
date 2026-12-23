@@ -170,7 +170,7 @@ that names the setting.
 | `PORT` | `8443` | The port to listen on (1–65535) |
 | `BIND` | `"0.0.0.0"` | The address to listen on |
 | `HTTPS` | `true` | Serve over HTTPS with a self-signed certificate made on first run. If it can't make one, it refuses to start rather than falling back to HTTP. |
-| `FILE_ROOT` | macOS/Linux: `/` (the whole disk); Windows: `%SystemDrive%\` (normally `C:\`) | Where the file browser starts; it can't go above this folder. `"~"` or empty = your home folder |
+| `FILE_ROOT` | macOS/Linux: `/` (the whole disk); Windows: `%SystemDrive%\` (normally `C:\`) | Where the file browser starts; it can't go above this folder. `"~"` or empty = your home folder. On Windows it must be a folder on a local disk reached without junctions or links (not a `subst` or mapped network drive) |
 | `IDLE_TIMEOUT_MINUTES` | `30` | Stop the whole server after this long with no activity from anyone; `0` means never. Two minutes before, the page counts down with "Keep running" |
 | `DASHBOARD_REFRESH_SECONDS` | `2` | How often the dashboard graphs get new figures (1–60 s); the graphs always show the last 5 minutes |
 | `PROCESSES_REFRESH_SECONDS` | `3` | How often the Processes list refreshes by itself (1–60 s) |
