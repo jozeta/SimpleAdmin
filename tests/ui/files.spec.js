@@ -807,6 +807,7 @@ test("names inside a folder with control characters: the editor, Properties, pas
   // Copy, paste in another folder (the toast), and again there (Keep both).
   await pick(page, file, "Copy");
   await page.locator(".sa-crumbs").getByRole("button", { name: path.basename(ROOT), exact: true }).click();
+  await expect(rowOf(page, dir)).toBeVisible();  // the other folder is open before pasting
   await page.getByRole("button", { name: `Paste ${fileShown}` }).click();
   await expect(page.locator(".lg-toast", { hasText: `Copied ${fileShown}` })).toBeVisible();
   expect(fs.readFileSync(path.join(ROOT, file), "utf8")).toBe("hello\n");
