@@ -28,14 +28,81 @@ def passwords_match(given, expected):
 
 
 def _limiter_key(ip):
-    """Bucket key: the address for IPv4, the /64 prefix for IPv6."""
+    """Bucket key: the address for IPv4, the /64 prefix for IPv6, and all of fe80::/10 as one
+    (a device on the link can use any link-local address it likes)."""
     try:
         addr = normalize_ip(ip)
     except ValueError:
         return str(ip)
     if addr.version == 6:
+        if addr.is_link_local:
+            return "fe80::/10"
         return str(ipaddress.ip_network("%s/64" % addr, strict=False))
     return str(addr)
+
+
+class ConnectionSlots:
+    """The open connections: at most MAX, and at most PER_ADDRESS from one address (_limiter_key),
+    so one device on the network can't take every place. A browser with every section and eight
+    terminals open uses about 16.
+
+    Before sign-in a connection is answered once and then closed (Handler._respond), but it
+    still holds its place through the TLS handshake and its first request. Whether it carries a
+    session is only known once that request is in, so every connection starts as pre-login:
+    those may take at most PRE_LOGIN places in all and PRE_LOGIN_PER_ADDRESS from one address.
+    A connection whose request proves a valid session moves to the signed-in count (signed_in),
+    so a few devices that never sign in can't take the places of a signed-in browser."""
+
+    MAX = 64
+    PER_ADDRESS = 24
+    PRE_LOGIN = 40
+    PRE_LOGIN_PER_ADDRESS = 12
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._open = 0
+        self._pre_login = 0
+        self._per_address = {}  # key -> [open, pre-login]
+
+    def take(self, ip):
+        """A pre-login place; False, with nothing taken, when there is none for this address."""
+        key = _limiter_key(ip)
+        with self._lock:
+            mine = self._per_address.get(key, (0, 0))
+            if (self._open >= self.MAX or self._pre_login >= self.PRE_LOGIN
+                    or mine[0] >= self.PER_ADDRESS or mine[1] >= self.PRE_LOGIN_PER_ADDRESS):
+                return False
+            self._open += 1
+            self._pre_login += 1
+            self._per_address[key] = (mine[0] + 1, mine[1] + 1)
+            return True
+
+    def signed_in(self, ip):
+        """A connection from this address proved a session: its place is no longer pre-login."""
+        key = _limiter_key(ip)
+        with self._lock:
+            mine = self._per_address.get(key)
+            if not mine or mine[1] <= 0:
+                return
+            self._pre_login -= 1
+            self._per_address[key] = (mine[0], mine[1] - 1)
+
+    def release(self, ip, signed_in):
+        """Gives back a place that take gave this address."""
+        key = _limiter_key(ip)
+        with self._lock:
+            mine = self._per_address.get(key)
+            if not mine:
+                return
+            self._open -= 1
+            pre = mine[1]
+            if not signed_in:
+                self._pre_login -= 1
+                pre -= 1
+            if mine[0] > 1:
+                self._per_address[key] = (mine[0] - 1, pre)
+            else:
+                self._per_address.pop(key, None)
 
 
 class LoginLimiter:

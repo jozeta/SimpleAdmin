@@ -1118,10 +1118,11 @@ class KeepAliveTests(ContractCase):
     shorter second request and waited out its 10 s read timeout)."""
 
     def test_requests_on_one_connection_are_answered_at_once(self):
-        running = self.start()
+        running, client = self.logged_in()  # without a session a connection gets one answer
         sock = raw_socket(running, timeout=3)
         self.addCleanup(sock.close)
-        host = f"Host: {running.host}:{running.port}\r\n"
+        cookie = "; ".join(f"{k}={v}" for k, v in client.cookies.items())
+        host = f"Host: {running.host}:{running.port}\r\nCookie: {cookie}\r\n"
         requests = [f"GET /api/session HTTP/1.1\r\n{host}X-Pad: {pad}\r\n\r\n"
                     for pad in ("a" * 20, "a" * 20, "a" * 10, "a" * 13, "a" * 20)]
         for i, request in enumerate(requests):
@@ -1137,6 +1138,31 @@ class KeepAliveTests(ContractCase):
             self.assertLess(time.monotonic() - start, 2, f"request {i + 1} was slow")
             if headers.get("connection", "").lower() == "close":
                 break  # a server may close after any answer; what it answers must be prompt
+
+
+    def test_without_a_session_a_connection_gets_one_answer(self):
+        # so that devices that never sign in can't hold connections open (and their places)
+        running = self.start()
+        for path in ("/api/session", "/", "/api/system"):
+            sock = raw_socket(running, timeout=5)
+            self.addCleanup(sock.close)
+            sock.sendall(f"GET {path} HTTP/1.1\r\nHost: {running.host}:{running.port}\r\n"
+                         "Cookie: sa_session=not-a-session\r\n\r\n".encode())
+            answer = read_response(sock)
+            self.assertIsNotNone(answer, path)
+            _, headers, _ = answer
+            self.assertEqual(headers.get("connection", "").lower(), "close", path)
+            try:
+                rest = sock.recv(1)
+            except (ConnectionError, OSError):
+                rest = b""
+            self.assertEqual(rest, b"", f"{path}: the connection stayed open")
+
+    def test_with_a_session_a_connection_stays_open(self):
+        running, client = self.logged_in()
+        resp = client.get("/api/session")
+        self.assertEqual(resp.status, 200)
+        self.assertNotEqual((resp.header("Connection") or "").lower(), "close")
 
 
 class ConnectionLimitTests(ContractCase):
@@ -1214,11 +1240,12 @@ class ConnectionLimitTests(ContractCase):
         self.assertEqual(resets, 0, "connections were reset while connecting")
 
     def test_connection_cap(self):
-        # 24 from one address (the global 64 needs several addresses: tests/py)
+        # 12 not signed in from one address (the other caps need sessions or several addresses:
+        # tests/py and tests/ps)
         running = self.start()
         held = []
         try:
-            for _ in range(24):
+            for _ in range(12):
                 held.append(socket.create_connection((running.host, running.port), timeout=5))
             time.sleep(0.5)
             extra = socket.create_connection((running.host, running.port), timeout=5)
@@ -1230,7 +1257,7 @@ class ConnectionLimitTests(ContractCase):
             except (ConnectionError, OSError):
                 data = b""
             extra.close()
-            self.assertEqual(data, b"", "25th connection from one address was not closed")
+            self.assertEqual(data, b"", "13th connection from one address was not closed")
         finally:
             for sock in held:
                 sock.close()

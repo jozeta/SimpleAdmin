@@ -231,6 +231,7 @@ namespace SimpleAdmin
         public readonly string Ip;
         public Stream Stream;
         public Reader Reader;
+        public bool SignedIn;  // a request on it carried a valid session (ConnectionSlots)
         readonly Timer deadline;
         readonly object gate = new object();
         bool armed;
@@ -324,6 +325,7 @@ namespace SimpleAdmin
         public readonly IdleTracker Idle;
 
         Socket listener;
+        Socket held;  // the IPv6 side of the port for an IPv4 BIND (HoldIpv6Side)
         Listener listening;
         string[] interfaceAddresses;  // read once at start, for the reachability indicator
         volatile bool stopping;
@@ -362,7 +364,9 @@ namespace SimpleAdmin
             try
             {
                 if (address.Equals(IPAddress.IPv6Any)) socket.DualMode = true;
-                socket.ExclusiveAddressUse = true;  // no other program can bind the same port meanwhile
+                // No other program can bind this address and port meanwhile. That covers one
+                // address family only: for an IPv4 BIND, HoldIpv6Side below holds the IPv6 side.
+                socket.ExclusiveAddressUse = true;
                 socket.Bind(new IPEndPoint(address, o.Port));
                 socket.Listen(128);
             }
@@ -375,6 +379,8 @@ namespace SimpleAdmin
                     throw new ServerStartException("Port " + o.Port + " can't be used: another program holds it or Windows reserves it. Change PORT in the settings at the top of this file.");
                 throw new ServerStartException("Could not listen on " + o.Bind + " port " + o.Port + " (" + e.Message + ").");
             }
+            try { held = HoldIpv6Side(address, ((IPEndPoint)socket.LocalEndPoint).Port); }
+            catch (ServerStartException) { socket.Close(); throw; }
             listening = Listener.Of(socket);
             interfaceAddresses = Addresses.OfInterfaces();
             listener = socket;
@@ -383,6 +389,40 @@ namespace SimpleAdmin
             accept.IsBackground = true;
             accept.Name = "SimpleAdmin accept";
             accept.Start();
+        }
+
+        // For an IPv4 BIND, the matching IPv6 port: [::] for 0.0.0.0, [::1] for a loopback address.
+        // Windows keeps IPv4 and IPv6 ports apart, so without this another user could serve the
+        // same port over IPv6 and catch browsers that open localhost or this computer's name
+        // there. The socket is bound with ExclusiveAddressUse but never listens: connections to it
+        // are refused and browsers fall back to IPv4. Null when there is nothing to hold or IPv6
+        // isn't usable; ServerStartException when another program has the port.
+        static Socket HoldIpv6Side(IPAddress bound, int port)
+        {
+            IPAddress other;
+            if (bound.AddressFamily != AddressFamily.InterNetwork) return null;
+            if (bound.Equals(IPAddress.Any)) other = IPAddress.IPv6Any;
+            else if (IPAddress.IsLoopback(bound)) other = IPAddress.IPv6Loopback;
+            else return null;
+            if (!Socket.OSSupportsIPv6) return null;
+            Socket s;
+            try { s = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp); }
+            catch (SocketException) { return null; }  // no IPv6 on this computer
+            try
+            {
+                s.DualMode = false;
+                s.ExclusiveAddressUse = true;
+                s.Bind(new IPEndPoint(other, port));
+                return s;
+            }
+            catch (SocketException e)
+            {
+                s.Close();
+                if (e.SocketErrorCode == SocketError.AddressAlreadyInUse || e.SocketErrorCode == SocketError.AccessDenied)
+                    throw new ServerStartException("Port " + port + " is already in use for IPv6 ([" + other + "]:" + port
+                        + ") by another program. Change PORT in the settings at the top of this file.");
+                return null;  // IPv6 is turned off, or ::1 isn't set up
+            }
         }
 
         public void RequestStop() { stopRequested.Set(); }
@@ -405,6 +445,7 @@ namespace SimpleAdmin
             string busy = updates.BusyReason();
             if (busy != null) Log.Say("Warning: " + busy + " They go on without SimpleAdmin; their output isn't shown.");
             if (listener != null) { try { listener.Close(); } catch (Exception) { } }
+            if (held != null) { try { held.Close(); } catch (Exception) { } }
             CutTerminals(null);
             bool shells;
             lock (terminalGate) { shells = terminals.Count > 0; }
@@ -489,6 +530,11 @@ namespace SimpleAdmin
                     c.Arm(HeaderDeadlineMs);
                     Request r = ReadRequest(c);
                     if (r == null) return;
+                    if (!c.SignedIn && Session(r) != null)
+                    {
+                        c.SignedIn = true;
+                        slots.SignedIn(ip);
+                    }
                     Handle(c, r);
                     if (r.Close) return;
                 }
@@ -505,7 +551,7 @@ namespace SimpleAdmin
             {
                 lock (connections) { connections.Remove(c); }
                 c.Dispose();
-                slots.Release(ip);
+                slots.Release(ip, c.SignedIn);
             }
         }
 
@@ -654,6 +700,9 @@ namespace SimpleAdmin
         void Respond(Connection c, Request r, int status, byte[] body, string contentType, string[] extra, long length)
         {
             if (r.UnreadBody) r.Close = true;
+            // Without a session a connection gets one answer: it can't hold a place for long
+            // (ConnectionSlots). A browser signs in and goes on over a new connection.
+            if (!r.Close && status != 101 && Session(r) == null) r.Close = true;
             StringBuilder h = new StringBuilder();
             h.Append("HTTP/1.1 ").Append(status).Append(' ').Append(Reason(status)).Append("\r\n");
             h.Append("Server: SimpleAdmin\r\n");

@@ -393,41 +393,72 @@ namespace SimpleAdmin
         public void Clear() { lock (gate) { entries.Clear(); } }
     }
 
-    // The open connections: at most Max, and at most MaxPerAddress from one address (IPv6: one /64),
+    // The open connections: at most Max, and at most MaxPerAddress from one address (Net.LimiterKey),
     // so one device on the network can't take every place. A browser with every section and eight
     // terminals open uses about 16.
+    // Before sign-in a connection is answered once and then closed (Server.Respond), but it still
+    // holds its place through the TLS handshake and its first request. Whether it carries a
+    // session is only known once that request is in, so every connection starts as pre-login:
+    // those may take at most PreLogin places in all and PreLoginPerAddress from one address. A
+    // connection whose request proves a valid session moves to the signed-in count (SignedIn), so
+    // a few devices that never sign in can't take the places of a signed-in browser.
     public sealed class ConnectionSlots
     {
-        const int Max = 64, MaxPerAddress = 24;
+        public const int Max = 64, MaxPerAddress = 24, PreLogin = 40, PreLoginPerAddress = 12;
+
+        sealed class Count { public int Open, PreLogin; }
 
         readonly object gate = new object();
-        readonly Dictionary<string, int> perAddress = new Dictionary<string, int>();
-        int open;
+        readonly Dictionary<string, Count> perAddress = new Dictionary<string, Count>();
+        int open, preLogin;
 
-        // False, with nothing taken, when it is full for this address or for everyone.
+        // A pre-login place; false, with nothing taken, when there is none for this address.
         public bool Take(string ip)
         {
             string key = Net.LimiterKey(ip);
             lock (gate)
             {
-                int mine;
-                perAddress.TryGetValue(key, out mine);
-                if (open >= Max || mine >= MaxPerAddress) return false;
+                Count mine;
+                if (!perAddress.TryGetValue(key, out mine)) mine = new Count();
+                if (open >= Max || preLogin >= PreLogin || mine.Open >= MaxPerAddress || mine.PreLogin >= PreLoginPerAddress)
+                    return false;
                 open++;
-                perAddress[key] = mine + 1;
+                preLogin++;
+                mine.Open++;
+                mine.PreLogin++;
+                perAddress[key] = mine;
                 return true;
             }
         }
 
-        // Gives back a place that Take gave this address.
-        public void Release(string ip)
+        // A connection from this address proved a session: its place is no longer pre-login.
+        public void SignedIn(string ip)
         {
             string key = Net.LimiterKey(ip);
             lock (gate)
             {
+                Count mine;
+                if (!perAddress.TryGetValue(key, out mine) || mine.PreLogin <= 0) return;
+                preLogin--;
+                mine.PreLogin--;
+            }
+        }
+
+        // Gives back a pre-login place that Take gave this address.
+        public void Release(string ip) { Release(ip, false); }
+
+        // Gives back a place that Take gave this address; signedIn: SignedIn was called for it.
+        public void Release(string ip, bool signedIn)
+        {
+            string key = Net.LimiterKey(ip);
+            lock (gate)
+            {
+                Count mine;
+                if (!perAddress.TryGetValue(key, out mine)) return;
                 open--;
-                int left = perAddress[key] - 1;
-                if (left > 0) perAddress[key] = left; else perAddress.Remove(key);
+                if (!signedIn) { preLogin--; mine.PreLogin--; }
+                mine.Open--;
+                if (mine.Open <= 0) perAddress.Remove(key);
             }
         }
     }

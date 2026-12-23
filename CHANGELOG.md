@@ -17,6 +17,9 @@ All notable changes to SimpleAdmin are listed here, newest first.
 - Fixed (security): the editor saves only over the very file it opened. Another file put at the same name, even with the same size and time, is refused as changed. On Windows the saved file takes its permissions and extra streams from that file, never from whatever is at the name by then.
 - Fixed (security): a folder listing shows at most 50,000 items and reads for at most 10 seconds, and says when it stopped early; links found after 5 seconds are shown as links without being followed. On Windows a link more than 256 folders deep is not followed. A folder another account filled with links can no longer hold the server.
 - Windows: Fixed (security): Files never waits for a program that holds a file (an oplock): a content search passes over it, and a download, save, copy or delete says the file is in use after half a second, and a search stuck long past its 20 seconds no longer keeps others from searching.
+- Fixed (security): a connection that hasn't signed in gets one answer and is then closed, and such connections can take only part of the connection places (12 per address), so a device on the network that never signs in can no longer keep the owner's browser out. All link-local IPv6 addresses count as one address.
+- Fixed (security): with an IPv4 `BIND` (the default `0.0.0.0`, or `127.0.0.1`), SimpleAdmin also holds the port's IPv6 side, so another user on the computer can't answer `https://localhost:8443` or the computer's name over IPv6 with a fake login page. If another program already has it, SimpleAdmin says so and doesn't start.
+- Fixed (security): Windows: the temporary firewall rule lets in only SimpleAdmin's own PowerShell and only the networks `ALLOWED_NETWORKS` admits, and it is also removed when the console window is closed.
 
 ## 1.0.0 (2026-12-23)
 

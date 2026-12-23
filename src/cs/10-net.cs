@@ -180,12 +180,18 @@ namespace SimpleAdmin
             return TryNormalize(address, out parsed) && IPAddress.IsLoopback(parsed);
         }
 
-        // Login back-off bucket: the address for IPv4, the /64 prefix for IPv6.
+        // Login back-off bucket: the address for IPv4, the /64 prefix for IPv6, and all of
+        // fe80::/10 as one (a device on the link can use any link-local address it likes).
         public static string LimiterKey(string address)
         {
             IPAddress parsed;
             if (!TryNormalize(address, out parsed)) return address ?? "";
-            if (parsed.AddressFamily == AddressFamily.InterNetworkV6) return Masked(parsed, 64) + "/64";
+            if (parsed.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                byte[] b = parsed.GetAddressBytes();
+                if (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) return "fe80::/10";
+                return Masked(parsed, 64) + "/64";
+            }
             return parsed.ToString();
         }
     }

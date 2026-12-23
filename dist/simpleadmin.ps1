@@ -21662,12 +21662,18 @@ namespace SimpleAdmin
             return TryNormalize(address, out parsed) && IPAddress.IsLoopback(parsed);
         }
 
-        // Login back-off bucket: the address for IPv4, the /64 prefix for IPv6.
+        // Login back-off bucket: the address for IPv4, the /64 prefix for IPv6, and all of
+        // fe80::/10 as one (a device on the link can use any link-local address it likes).
         public static string LimiterKey(string address)
         {
             IPAddress parsed;
             if (!TryNormalize(address, out parsed)) return address ?? "";
-            if (parsed.AddressFamily == AddressFamily.InterNetworkV6) return Masked(parsed, 64) + "/64";
+            if (parsed.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                byte[] b = parsed.GetAddressBytes();
+                if (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) return "fe80::/10";
+                return Masked(parsed, 64) + "/64";
+            }
             return parsed.ToString();
         }
     }
@@ -22711,41 +22717,72 @@ namespace SimpleAdmin
         public void Clear() { lock (gate) { entries.Clear(); } }
     }
 
-    // The open connections: at most Max, and at most MaxPerAddress from one address (IPv6: one /64),
+    // The open connections: at most Max, and at most MaxPerAddress from one address (Net.LimiterKey),
     // so one device on the network can't take every place. A browser with every section and eight
     // terminals open uses about 16.
+    // Before sign-in a connection is answered once and then closed (Server.Respond), but it still
+    // holds its place through the TLS handshake and its first request. Whether it carries a
+    // session is only known once that request is in, so every connection starts as pre-login:
+    // those may take at most PreLogin places in all and PreLoginPerAddress from one address. A
+    // connection whose request proves a valid session moves to the signed-in count (SignedIn), so
+    // a few devices that never sign in can't take the places of a signed-in browser.
     public sealed class ConnectionSlots
     {
-        const int Max = 64, MaxPerAddress = 24;
+        public const int Max = 64, MaxPerAddress = 24, PreLogin = 40, PreLoginPerAddress = 12;
+
+        sealed class Count { public int Open, PreLogin; }
 
         readonly object gate = new object();
-        readonly Dictionary<string, int> perAddress = new Dictionary<string, int>();
-        int open;
+        readonly Dictionary<string, Count> perAddress = new Dictionary<string, Count>();
+        int open, preLogin;
 
-        // False, with nothing taken, when it is full for this address or for everyone.
+        // A pre-login place; false, with nothing taken, when there is none for this address.
         public bool Take(string ip)
         {
             string key = Net.LimiterKey(ip);
             lock (gate)
             {
-                int mine;
-                perAddress.TryGetValue(key, out mine);
-                if (open >= Max || mine >= MaxPerAddress) return false;
+                Count mine;
+                if (!perAddress.TryGetValue(key, out mine)) mine = new Count();
+                if (open >= Max || preLogin >= PreLogin || mine.Open >= MaxPerAddress || mine.PreLogin >= PreLoginPerAddress)
+                    return false;
                 open++;
-                perAddress[key] = mine + 1;
+                preLogin++;
+                mine.Open++;
+                mine.PreLogin++;
+                perAddress[key] = mine;
                 return true;
             }
         }
 
-        // Gives back a place that Take gave this address.
-        public void Release(string ip)
+        // A connection from this address proved a session: its place is no longer pre-login.
+        public void SignedIn(string ip)
         {
             string key = Net.LimiterKey(ip);
             lock (gate)
             {
+                Count mine;
+                if (!perAddress.TryGetValue(key, out mine) || mine.PreLogin <= 0) return;
+                preLogin--;
+                mine.PreLogin--;
+            }
+        }
+
+        // Gives back a pre-login place that Take gave this address.
+        public void Release(string ip) { Release(ip, false); }
+
+        // Gives back a place that Take gave this address; signedIn: SignedIn was called for it.
+        public void Release(string ip, bool signedIn)
+        {
+            string key = Net.LimiterKey(ip);
+            lock (gate)
+            {
+                Count mine;
+                if (!perAddress.TryGetValue(key, out mine)) return;
                 open--;
-                int left = perAddress[key] - 1;
-                if (left > 0) perAddress[key] = left; else perAddress.Remove(key);
+                if (!signedIn) { preLogin--; mine.PreLogin--; }
+                mine.Open--;
+                if (mine.Open <= 0) perAddress.Remove(key);
             }
         }
     }
@@ -22986,6 +23023,84 @@ namespace SimpleAdmin
             frame.Payload = payload;
             frame.Length = pos + 4 + (int)length;
             return frame;
+        }
+    }
+}
+
+// The console window closing: PowerShell is ended without running its finally blocks, so what
+// must not outlive SimpleAdmin (the temporary firewall rule) is removed from here.
+namespace SimpleAdmin
+{
+    using System;
+    using System.Diagnostics;
+    using System.IO;
+    using System.Runtime.InteropServices;
+
+    public static class ConsoleClose
+    {
+        delegate bool HandlerRoutine(int ctrlType);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool SetConsoleCtrlHandler(HandlerRoutine handler, bool add);
+
+        const int CtrlClose = 2, CtrlLogoff = 5, CtrlShutdown = 6;
+        const int NetshWaitMs = 4000;  // Windows ends the process about 5 s after a close
+
+        static readonly object gate = new object();
+        static HandlerRoutine routine;  // kept here, or the collector frees it while Windows still calls it
+        static string firewallRule;
+
+        // Removes the firewall rule with this display name if the console window closes, the user
+        // signs off or Windows shuts down. False if Windows refused the handler.
+        public static bool RemoveFirewallRuleOnClose(string displayName)
+        {
+            if (string.IsNullOrEmpty(displayName) || displayName.IndexOf('"') >= 0)
+                throw new ArgumentException("The rule name must not be empty or contain quotes.");
+            lock (gate)
+            {
+                firewallRule = displayName;
+                if (routine != null) return true;
+                HandlerRoutine r = OnControl;
+                if (!SetConsoleCtrlHandler(r, true)) return false;
+                routine = r;
+                return true;
+            }
+        }
+
+        // The rule was removed on an orderly stop: nothing to do on close any more.
+        public static void Forget()
+        {
+            lock (gate) { firewallRule = null; }
+        }
+
+        // netsh's arguments that delete every rule with this display name.
+        public static string NetshArguments(string displayName)
+        {
+            return "advfirewall firewall delete rule name=\"" + displayName + "\"";
+        }
+
+        static bool OnControl(int ctrlType)
+        {
+            if (ctrlType != CtrlClose && ctrlType != CtrlLogoff && ctrlType != CtrlShutdown)
+                return false;
+            string rule;
+            lock (gate) { rule = firewallRule; firewallRule = null; }
+            if (rule != null)
+            {
+                try
+                {
+                    ProcessStartInfo info = new ProcessStartInfo(
+                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "netsh.exe"),
+                        NetshArguments(rule));
+                    info.UseShellExecute = false;
+                    info.CreateNoWindow = true;
+                    info.RedirectStandardOutput = true;  // a few words; no console to show them
+                    info.RedirectStandardError = true;
+                    using (Process p = Process.Start(info)) { p.WaitForExit(NetshWaitMs); }
+                }
+                catch (Exception) { }
+            }
+            return false;  // the next handler (and Windows' default) still runs
         }
     }
 }
@@ -24490,6 +24605,7 @@ namespace SimpleAdmin
         public readonly string Ip;
         public Stream Stream;
         public Reader Reader;
+        public bool SignedIn;  // a request on it carried a valid session (ConnectionSlots)
         readonly Timer deadline;
         readonly object gate = new object();
         bool armed;
@@ -24583,6 +24699,7 @@ namespace SimpleAdmin
         public readonly IdleTracker Idle;
 
         Socket listener;
+        Socket held;  // the IPv6 side of the port for an IPv4 BIND (HoldIpv6Side)
         Listener listening;
         string[] interfaceAddresses;  // read once at start, for the reachability indicator
         volatile bool stopping;
@@ -24621,7 +24738,9 @@ namespace SimpleAdmin
             try
             {
                 if (address.Equals(IPAddress.IPv6Any)) socket.DualMode = true;
-                socket.ExclusiveAddressUse = true;  // no other program can bind the same port meanwhile
+                // No other program can bind this address and port meanwhile. That covers one
+                // address family only: for an IPv4 BIND, HoldIpv6Side below holds the IPv6 side.
+                socket.ExclusiveAddressUse = true;
                 socket.Bind(new IPEndPoint(address, o.Port));
                 socket.Listen(128);
             }
@@ -24634,6 +24753,8 @@ namespace SimpleAdmin
                     throw new ServerStartException("Port " + o.Port + " can't be used: another program holds it or Windows reserves it. Change PORT in the settings at the top of this file.");
                 throw new ServerStartException("Could not listen on " + o.Bind + " port " + o.Port + " (" + e.Message + ").");
             }
+            try { held = HoldIpv6Side(address, ((IPEndPoint)socket.LocalEndPoint).Port); }
+            catch (ServerStartException) { socket.Close(); throw; }
             listening = Listener.Of(socket);
             interfaceAddresses = Addresses.OfInterfaces();
             listener = socket;
@@ -24642,6 +24763,40 @@ namespace SimpleAdmin
             accept.IsBackground = true;
             accept.Name = "SimpleAdmin accept";
             accept.Start();
+        }
+
+        // For an IPv4 BIND, the matching IPv6 port: [::] for 0.0.0.0, [::1] for a loopback address.
+        // Windows keeps IPv4 and IPv6 ports apart, so without this another user could serve the
+        // same port over IPv6 and catch browsers that open localhost or this computer's name
+        // there. The socket is bound with ExclusiveAddressUse but never listens: connections to it
+        // are refused and browsers fall back to IPv4. Null when there is nothing to hold or IPv6
+        // isn't usable; ServerStartException when another program has the port.
+        static Socket HoldIpv6Side(IPAddress bound, int port)
+        {
+            IPAddress other;
+            if (bound.AddressFamily != AddressFamily.InterNetwork) return null;
+            if (bound.Equals(IPAddress.Any)) other = IPAddress.IPv6Any;
+            else if (IPAddress.IsLoopback(bound)) other = IPAddress.IPv6Loopback;
+            else return null;
+            if (!Socket.OSSupportsIPv6) return null;
+            Socket s;
+            try { s = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp); }
+            catch (SocketException) { return null; }  // no IPv6 on this computer
+            try
+            {
+                s.DualMode = false;
+                s.ExclusiveAddressUse = true;
+                s.Bind(new IPEndPoint(other, port));
+                return s;
+            }
+            catch (SocketException e)
+            {
+                s.Close();
+                if (e.SocketErrorCode == SocketError.AddressAlreadyInUse || e.SocketErrorCode == SocketError.AccessDenied)
+                    throw new ServerStartException("Port " + port + " is already in use for IPv6 ([" + other + "]:" + port
+                        + ") by another program. Change PORT in the settings at the top of this file.");
+                return null;  // IPv6 is turned off, or ::1 isn't set up
+            }
         }
 
         public void RequestStop() { stopRequested.Set(); }
@@ -24664,6 +24819,7 @@ namespace SimpleAdmin
             string busy = updates.BusyReason();
             if (busy != null) Log.Say("Warning: " + busy + " They go on without SimpleAdmin; their output isn't shown.");
             if (listener != null) { try { listener.Close(); } catch (Exception) { } }
+            if (held != null) { try { held.Close(); } catch (Exception) { } }
             CutTerminals(null);
             bool shells;
             lock (terminalGate) { shells = terminals.Count > 0; }
@@ -24748,6 +24904,11 @@ namespace SimpleAdmin
                     c.Arm(HeaderDeadlineMs);
                     Request r = ReadRequest(c);
                     if (r == null) return;
+                    if (!c.SignedIn && Session(r) != null)
+                    {
+                        c.SignedIn = true;
+                        slots.SignedIn(ip);
+                    }
                     Handle(c, r);
                     if (r.Close) return;
                 }
@@ -24764,7 +24925,7 @@ namespace SimpleAdmin
             {
                 lock (connections) { connections.Remove(c); }
                 c.Dispose();
-                slots.Release(ip);
+                slots.Release(ip, c.SignedIn);
             }
         }
 
@@ -24913,6 +25074,9 @@ namespace SimpleAdmin
         void Respond(Connection c, Request r, int status, byte[] body, string contentType, string[] extra, long length)
         {
             if (r.UnreadBody) r.Close = true;
+            // Without a session a connection gets one answer: it can't hold a place for long
+            // (ConnectionSlots). A browser signs in and goes on over a new connection.
+            if (!r.Close && status != 101 && Session(r) == null) r.Close = true;
             StringBuilder h = new StringBuilder();
             h.Append("HTTP/1.1 ").Append(status).Append(' ').Append(Reason(status)).Append("\r\n");
             h.Append("Server: SimpleAdmin\r\n");
@@ -31947,13 +32111,45 @@ function Remove-SaFirewallRule {
         Remove-NetFirewallRule -ErrorAction SilentlyContinue
 }
 
-# Adds the rule; returns $true when it was added. Leftover rules are removed first.
+# The remote addresses for the rule: the networks ALLOWED_NETWORKS admits, so the firewall lets
+# in no more than SimpleAdmin itself would. Loopback is left out (Windows Firewall doesn't filter
+# it); a network that covers a whole address family is written as a range. Nothing when only
+# loopback is allowed.
+function Get-SaFirewallRemoteAddress {
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][SimpleAdmin.Network[]]$Networks)
+    $loopback = [SimpleAdmin.Net]::ParseNetworks([string[]]@('127.0.0.0/8', '::1/128'))
+    $result = New-Object Collections.Generic.List[string]
+    foreach ($net in $Networks) {
+        if (@($loopback | Where-Object { $net.IsWithin($_) }).Count -gt 0) { continue }
+        $text = $net.ToString()
+        if ($text -eq '0.0.0.0/0') { $text = '0.0.0.0-255.255.255.255' }
+        elseif ($text -eq '::/0') { $text = '::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' }
+        if (-not $result.Contains($text)) { $result.Add($text) }
+    }
+    , $result.ToArray()
+}
+
+# The program the rule is for: this PowerShell (powershell.exe or pwsh.exe), which serves the port.
+function Get-SaHostProgram {
+    [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+}
+
+# Adds the rule; returns $true when it was added (not when only loopback is allowed). Leftover
+# rules are removed first. The rule is for this PowerShell program and the allowed networks only,
+# so other programs on the port aren't let in (and the server holds the port's IPv6 side too). It
+# is removed when the console window closes (ConsoleClose) as well as on an orderly stop.
 function Add-SaFirewallRule {
-    param([Parameter(Mandatory = $true)][int]$Port)
+    param(
+        [Parameter(Mandatory = $true)][int]$Port,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][SimpleAdmin.Network[]]$Networks
+    )
     if (-not (Test-SaElevated)) { return $false }
     Remove-SaFirewallRule
+    $remote = Get-SaFirewallRemoteAddress -Networks $Networks
+    if ($remote.Count -eq 0) { return $false }
     New-NetFirewallRule -DisplayName $SaFirewallRuleName -Direction Inbound -Protocol TCP -LocalPort $Port `
-        -Profile Private -Action Allow -ErrorAction Stop | Out-Null
+        -Profile Private -Action Allow -Program (Get-SaHostProgram) -RemoteAddress $remote -ErrorAction Stop | Out-Null
+    [void][SimpleAdmin.ConsoleClose]::RemoveFirewallRuleOnClose($SaFirewallRuleName)
     $true
 }
 
@@ -33009,7 +33205,7 @@ function Invoke-SaMain {
         $loopback = $settings.Bind -match '^127\.' -or $settings.Bind -eq '::1'
         if (-not $loopback) {
             if (Test-SaElevated) {
-                try { $firewall = Add-SaFirewallRule -Port $settings.Port }
+                try { $firewall = Add-SaFirewallRule -Port $settings.Port -Networks $settings.Networks }
                 catch { Write-SaLine ('Warning: the temporary firewall rule could not be added (' + $_.Exception.Message + '). Other devices may be blocked.') }
             } else {
                 Write-SaLine (Get-SaNotElevatedWarning -Port $settings.Port)
@@ -33044,7 +33240,7 @@ function Invoke-SaMain {
     } finally {
         $server.Stop()
         if ($keys) { try { [Console]::TreatControlCAsInput = $false } catch { $keys = $false } }
-        if ($firewall) { Remove-SaFirewallRule }
+        if ($firewall) { Remove-SaFirewallRule; [SimpleAdmin.ConsoleClose]::Forget() }
         Write-SaLine 'SimpleAdmin stopped.'
     }
     return 0
