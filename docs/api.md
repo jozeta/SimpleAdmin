@@ -368,13 +368,15 @@ Lock and unlock:
   `pwpolicy disableuser` and Unlock `enableuser`.
 - With `end_sessions: true`, the user's sessions are signed out and their programs ended round
   after round (a program may start another meanwhile) until none is left, for about 5 seconds at
-  most. On Linux, after `loginctl terminate-user` worked, its programs first get up to 5 seconds
-  to close by themselves (logind asks them to, so they can save their work). On macOS and Linux
-  each round stops (`SIGSTOP`) all of the user's programs, so none can start another, then kills
-  them; a program that a system supervisor running as root starts again afterwards, with a new
-  process ID (launchd's per-user agents, a lingering user's systemd manager), is not counted as
-  still running. A lock that worked but whose open sessions couldn't be ended, or whose programs
-  are still running then (the same process still there after being killed), answers
+  most. First the system supervisors that could start the user's programs again are stopped:
+  on Linux `loginctl disable-linger` (not lingering is no failure) then `loginctl
+  terminate-user`, which also stops the user's systemd manager; on macOS `launchctl bootout
+  gui/<uid>` and `user/<uid>` (nothing loaded is no failure). On Linux, after `terminate-user`
+  worked, its programs get up to 5 seconds to close by themselves (logind asks them to, so they
+  can save their work). On macOS and Linux each round then stops (`SIGSTOP`) all of the user's
+  programs, so none can start another, and kills them. A lock that worked but whose open
+  sessions couldn't be ended, or where any program of the user is still running at the end
+  (also one started again with a new process ID), answers
   `200 {"warning": "<name> is locked, but their open sessions couldn't be ended."}` instead of
   `204`; the console line is the normal `User <name> locked (from …)`.
 

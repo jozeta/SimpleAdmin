@@ -1,5 +1,5 @@
-"""A pretend process table for one user, answering loginctl, pgrep and pkill, for the tests of
-ending a user's sessions. Nothing real is run or signalled."""
+"""A pretend process table for one user, answering loginctl, launchctl, pgrep and pkill, for
+the tests of ending a user's sessions. Nothing real is run or signalled."""
 
 
 class FakeProcs:
@@ -10,10 +10,14 @@ class FakeProcs:
     chain  the user's own respawning chain: while it runs, it starts its next process (a new
            PID) and ends on every tool call, and a SIGKILL sent while it runs is outrun by the
            child it has just started; only a stopped one ends on SIGKILL
-    agent  restarted by a system supervisor (launchd, systemd) with a new PID when killed
+    agent  restarted by a system supervisor (launchd, systemd) with a new PID when killed,
+           until `loginctl disable-linger` or `launchctl bootout` stops the supervisor (only
+           when `supervisor_stops`)
     stuck  survives SIGKILL with the same PID (as one stuck in the kernel can)"""
 
-    def __init__(self, kinds=(), term_calls=2):
+    def __init__(self, kinds=(), term_calls=2, supervisor_stops=True):
+        self.supervisor_on = True
+        self.supervisor_stops = supervisor_stops
         self.next_pid = 100
         self.procs = {}  # pid -> kind
         self.stopped = set()
@@ -43,6 +47,10 @@ class FakeProcs:
         tool = argv[0].rsplit("/", 1)[-1]
         self.calls.append([tool] + list(argv[1:]))
         self._tick()
+        if tool == "launchctl" or argv[1:2] == ["disable-linger"]:
+            if self.supervisor_stops:
+                self.supervisor_on = False
+            return (0, "", "")
         if tool == "loginctl":
             self.terminating = True
             return (0, "", "")
@@ -72,7 +80,7 @@ class FakeProcs:
                 del self.procs[pid]
                 self.stopped.discard(pid)
                 self.killed.append(kind)
-                if kind == "agent":
+                if kind == "agent" and self.supervisor_on:
                     self._add("agent")
         else:
             raise AssertionError(argv)

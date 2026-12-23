@@ -582,9 +582,13 @@ class ActionTests(unittest.TestCase):
 
 
 def procs_runner(procs, loginctl=None):
-    """A runner whose loginctl, pgrep and pkill act on the pretend process table."""
-    return FakeRunner({"loginctl": loginctl if loginctl is not None else procs,
-                       "pgrep": procs, "pkill": procs})
+    """A runner whose loginctl, pgrep and pkill act on the pretend process table; `loginctl`
+    instead answers terminate-user (disable-linger still reaches the table)."""
+    def login(argv, _input):
+        if loginctl is not None and argv[1] == "terminate-user":
+            return loginctl
+        return procs(argv, _input)
+    return FakeRunner({"loginctl": login, "pgrep": procs, "pkill": procs})
 
 
 def quiet(b):
@@ -598,7 +602,7 @@ class EndSessionsTests(unittest.TestCase):
         p = FakeProcs(["plain"])
         r = procs_runner(p, loginctl=(0, "", ""))
         quiet(backend(r)).end_sessions("alice")
-        self.assertEqual(r.argvs()[0], ["/usr/sbin/loginctl", "terminate-user", "alice"])
+        self.assertEqual(r.argvs()[1], ["/usr/sbin/loginctl", "terminate-user", "alice"])
         self.assertIn(["/usr/sbin/pkill", "-KILL", "-u", "alice"], r.argvs())
         self.assertEqual(p.kinds(), [])
 
@@ -633,7 +637,8 @@ class EndSessionsTests(unittest.TestCase):
         b = quiet(backend(procs_runner(p, loginctl=(1, "", "no"))))
         b.end_sessions("alice")
         self.assertEqual(p.killed, ["term"])
-        self.assertEqual(r_tools(p)[0], "pgrep")
+        self.assertEqual(p.calls[0][:2], ["loginctl", "disable-linger"])
+        self.assertEqual(r_tools(p)[1], "pgrep")  # straight to the kill rounds
 
     def test_falls_back_to_pkill_when_loginctl_missing(self):
         p = FakeProcs(["plain"])
@@ -667,14 +672,39 @@ class EndSessionsTests(unittest.TestCase):
         self.assertEqual(p.kinds(), [])
         self.assertEqual(sorted(p.killed), ["chain", "chain", "plain"])
 
-    def test_programs_a_system_supervisor_restarts_are_no_failure(self):
-        # a systemd --user manager kept by linger, or agents it restarts, come back with new PIDs
+    def test_turns_lingering_off_before_ending_the_sessions(self):
+        p = FakeProcs(["plain"])
+        r = procs_runner(p)
+        quiet(backend(r)).end_sessions("alice")
+        self.assertEqual(r.argvs()[:2], [["/usr/sbin/loginctl", "disable-linger", "alice"],
+                                         ["/usr/sbin/loginctl", "terminate-user", "alice"]])
+
+    def test_not_lingering_is_no_failure(self):
+        p = FakeProcs(["plain"])
+
+        def login(argv, _input):
+            if argv[1] == "disable-linger":
+                return (1, "", "Could not disable linger: not lingering")
+            return p(argv, _input)
+        quiet(backend(FakeRunner({"loginctl": login, "pgrep": p, "pkill": p}))) \
+            .end_sessions("alice")
+        self.assertEqual(p.kinds(), [])
+
+    def test_programs_of_a_lingering_user_manager_end_once_linger_is_off(self):
         p = FakeProcs(["agent", "agent", "plain"])
         b = quiet(backend(procs_runner(p, loginctl=(1, "", ""))))
         b.end_sessions("alice")
-        self.assertEqual(p.kinds(), ["agent", "agent"])  # restarted, not the ones we ended
-        self.assertNotIn(100, p.procs)
-        self.assertLess(len(b.slept), b.END_ROUNDS)
+        self.assertEqual(p.kinds(), [])
+
+    def test_says_so_when_a_supervisor_keeps_starting_them_again(self):
+        # the user's own program kept alive by a supervisor that couldn't be stopped: new PIDs
+        # every round, and still the sessions were not ended
+        p = FakeProcs(["agent", "plain"], supervisor_stops=False)
+        b = quiet(backend(procs_runner(p, loginctl=(1, "", ""))))
+        with self.assertRaises(sa.AccountError) as cm:
+            b.end_sessions("alice")
+        self.assertEqual(cm.exception.code, "system_refused")
+        self.assertLessEqual(len(b.slept), b.END_ROUNDS)
 
     def test_says_so_when_one_survives_with_the_same_pid(self):
         p = FakeProcs(["stuck", "agent"])

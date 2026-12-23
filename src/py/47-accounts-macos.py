@@ -127,6 +127,7 @@ class MacBackend(LinuxBackend):
     def __init__(self, runner=None, prompt_runner=run_with_prompt, find=find_tool):
         super().__init__(runner=runner, find=find)
         self.prompt_runner = prompt_runner
+        self.getpwnam = pwd.getpwnam
 
     # -- running tools ---------------------------------------------------
     def _prompt(self, tool: str, args: List[str], answer: str) -> Tuple[int, str]:
@@ -277,6 +278,19 @@ class MacBackend(LinuxBackend):
                            "sysadminctl did not delete the user %s." % name)
 
     def end_sessions(self, name: str) -> None:
+        """Boots out the user's launchd domains first (their login session and per-user
+        agents), so launchd doesn't start a KeepAlive agent of theirs again, then ends
+        whatever is left. A domain with nothing loaded is no failure."""
+        try:
+            uid = self.getpwnam(name).pw_uid
+        except KeyError:
+            uid = None
+        if uid is not None:
+            for domain in ("gui/%d" % uid, "user/%d" % uid):
+                try:
+                    self._call("launchctl", ["bootout", domain])
+                except AccountError:
+                    pass  # the kill rounds still run, and say so if programs are left
         self._kill_all(name)
 
     def filevault_on(self) -> bool:

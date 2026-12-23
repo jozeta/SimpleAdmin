@@ -369,6 +369,12 @@ class LinuxBackend:
 
     def end_sessions(self, name: str) -> None:
         try:
+            # without linger, terminate-user also stops the user's systemd manager, so a
+            # service of theirs isn't started again; "not lingering" is no failure
+            self._call("loginctl", ["disable-linger", name])
+        except AccountError:
+            pass  # no systemd
+        try:
             code, _out, _err = self._call("loginctl", ["terminate-user", name])
         except AccountError:
             code = None  # no systemd: the kill rounds do it all
@@ -427,29 +433,19 @@ class LinuxBackend:
         return pids, False
 
     def _kill_all(self, name: str) -> None:
-        """Ends every process of the user: each round stops them all, then kills them all.
-
-        What counts as still running: only a process that keeps its PID after a SIGKILL. A
-        process with a new PID after a round whose stop was steady can't have been started by
-        any of the user's own processes (they were all stopped, then killed), so a system
-        supervisor that runs as root started it: launchd restarting a per-user agent, or
-        systemd starting a lingering user's manager again. It is killed too, but it is no
-        failure of ours, and the rounds end there. When the stop never came steady (a chain
-        of the user's own outrunning it), the rounds go on, and use up raises."""
-        killed = set()  # type: Set[int]
-        steady = True
+        """Ends every process of the user: each round stops them all, then kills them all, so
+        a chain of their own can't slip away. The system supervisors that could start the
+        user's programs again (a lingering systemd manager, launchd's user domains) are
+        stopped before this. Success only when a last listing finds no process of the user:
+        a program still there, even one with a new PID (a supervisor that still restarts
+        it), means the sessions weren't ended."""
         for _ in range(self.END_ROUNDS):
-            pids, now_steady = self._freeze(name)
+            pids, _steady = self._freeze(name)
             if not pids:
                 return
-            if killed and steady and not pids & killed:
-                self._signal("KILL", name)  # restarted by the system: end these once more
-                return
             self._signal("KILL", name)
-            killed |= pids
-            steady = now_steady
             self.sleep(self.END_PAUSE_S)
-        if steady and not self._pids(name) & killed:
+        if not self._pids(name):
             return
         raise AccountError(502, "system_refused",
                            "Some of %s's programs are still running." % name)
