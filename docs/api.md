@@ -353,8 +353,10 @@ Lock and unlock:
   `200 {"warning": "<name>'s earlier end date (<YYYY-MM-DD>) has passed, so the account now has
   no end date."}`, logging the normal `User <name> unlocked (from …)`. On a Mac, Lock is
   `pwpolicy disableuser` and Unlock `enableuser`.
-- With `end_sessions: true`, a lock that worked but whose open sessions couldn't be ended
-  answers `200 {"warning": "<name> is locked, but their open sessions couldn't be ended."}`
+- With `end_sessions: true`, the user's sessions are signed out and their programs ended round
+  after round (a program may start another meanwhile) until none is left, for about 5 seconds at
+  most. A lock that worked but whose open sessions couldn't be ended, or whose programs are still
+  running then, answers `200 {"warning": "<name> is locked, but their open sessions couldn't be ended."}`
   instead of `204`; the console line is the normal `User <name> locked (from …)`.
 
 A create that fails part-way (for example, a group can't be joined) deletes the account it
@@ -857,8 +859,9 @@ fields}], more, next, partial, partial_reason, elevated, notes:[]}`.
 - `since` and `until` are Unix seconds (fractions allowed); `until` defaults to now and `since` to
   15 minutes before it. `last` (seconds, up to 400 days) instead means the last that many seconds
   on the server's clock (the page sends it for its ready-made ranges, so a device whose clock is
-  behind still sees the newest entries); not together with `since` or `until`. The answer's
-  `since` and `until` are the range used: send them back for older pages.
+  behind still sees the newest entries); not together with `since` or `until`. Both are held to
+  the range from 1970 (`0`) to a day after the server's now, so a far-off time searches up to that
+  edge. The answer's `since` and `until` are the range used: send them back for older pages.
 - `levels`: a comma-separated set of `critical`, `error`, `warning`, `info`, `debug` (default
   `critical,error,warning`). journald priorities 0–2 are critical, 3 error, 4 warning, 5–6 info, 7
   debug; macOS Fault is critical, Error error, Default and Info info, Debug debug (macOS has no

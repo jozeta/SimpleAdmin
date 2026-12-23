@@ -179,6 +179,46 @@ Describe 'Whose session, and what is left to end' {
         & $left @(2) | Should -Be '12 13' -Because 'one runs in someone else''s session'
         & $left @() | Should -Be '12 13 14'
     }
+    It 'ends programs started while the last ones were ended, round after round, and says when some are left' {
+        # A made-up computer: ending one of alice's programs may start another, as a program that
+        # keeps starting a copy of itself would.
+        $script:world = [Collections.Generic.List[SimpleAdmin.RunningProgram]]::new()
+        $script:spawns = 0; $script:ended = [Collections.ArrayList]::new(); $script:answer = 0
+        function Add-Program([int]$Id, [int]$Session) {
+            $r = [SimpleAdmin.RunningProgram]::new(); $r.Session = $Session; $r.Pid = $Id; $r.Name = 'x.exe'; $r.Sid = 'S-ALICE'; $script:world.Add($r)
+        }
+        $theirs = [Func[Collections.Generic.List[SimpleAdmin.RunningProgram]]] { , [Collections.Generic.List[SimpleAdmin.RunningProgram]]::new($script:world) }
+        $end = [Func[SimpleAdmin.RunningProgram, int]] {
+            param($p)
+            [void]$script:ended.Add($p.Pid)
+            if ($script:answer -ne 0) { return $script:answer }
+            [void]$script:world.Remove($p)
+            if ($script:spawns -gt 0) { $script:spawns--; Add-Program ($p.Pid + 100) $p.Session }
+            return 0
+        }
+        $none = [Collections.Generic.List[int]]::new()
+        $failed = 0
+
+        Add-Program 1 0; $script:spawns = 3
+        [SimpleAdmin.WindowsAccounts]::EndAll($theirs, $none, $end, 20, 0, 0, [ref]$failed) | Should -Be 0
+        $script:ended -join ' ' | Should -Be '1 101 201 301' -Because 'each child started after the last look is ended too'
+        "$($script:world.Count) $failed" | Should -Be '0 0'
+
+        $script:world.Clear(); $script:ended.Clear(); Add-Program 1 0; $script:spawns = 1000
+        [SimpleAdmin.WindowsAccounts]::EndAll($theirs, $none, $end, 5, 0, 0, [ref]$failed) | Should -Be 1 -Because 'it stops after the rounds and says one is left'
+        $script:ended.Count | Should -Be 5
+
+        $script:world.Clear(); $script:ended.Clear(); $script:spawns = 0; Add-Program 7 2
+        $out = [Collections.Generic.List[int]]::new(); $out.Add(2)
+        [SimpleAdmin.WindowsAccounts]::EndAll($theirs, $out, $end, 3, 3, 0, [ref]$failed) | Should -Be 1 -Because 'a session being signed out is left to the sign-out at first'
+        $script:ended.Count | Should -Be 0
+        [SimpleAdmin.WindowsAccounts]::EndAll($theirs, $out, $end, 3, 1, 0, [ref]$failed) | Should -Be 0 -Because 'after that it is ended too'
+        $script:ended -join ' ' | Should -Be '7'
+
+        $script:ended.Clear(); Add-Program 9 0; $script:answer = 5
+        [SimpleAdmin.WindowsAccounts]::EndAll($theirs, $none, $end, 2, 0, 0, [ref]$failed) | Should -Be 1
+        $failed | Should -Be 5 -Because 'Windows'' reason is kept for the warning'
+    }
     It 'knows whose desktop it is after the account got another name' {
         [SimpleAdmin.WindowsAccounts]::DesktopOwner($running, 1) | Should -Be 'S-BOB'
         [SimpleAdmin.WindowsAccounts]::DesktopOwner($running, 2) | Should -BeNullOrEmpty

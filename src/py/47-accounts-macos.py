@@ -277,10 +277,7 @@ class MacBackend(LinuxBackend):
                            "sysadminctl did not delete the user %s." % name)
 
     def end_sessions(self, name: str) -> None:
-        code, _out, err = self._call("pkill", ["-KILL", "-u", name])
-        if code not in (0, 1):  # 1 means there were no processes to end
-            raise AccountError(502, "system_refused",
-                               "pkill failed: %s" % self._clean(err, None))
+        self._kill_all(name)
 
     def filevault_on(self) -> bool:
         try:

@@ -90,6 +90,17 @@ Describe 'Pages and counts' {
         [SimpleAdmin.LogPages]::Bucket(400 * 86400) | Should -Be (7 * 86400)
         [SimpleAdmin.LogPages]::Bucket(4000 * 86400) | Should -Be (67 * 86400)
     }
+    It 'holds far-off times to 1970 and a day from now, so any range gives at most 61 buckets' {
+        $q = New-Query @{ since = 0; until = '1.1068e21' }
+        "$($q.Since) $($q.Until)" | Should -Be '0 1086400'
+        $q = New-Query @{ since = '-1e300'; until = '1e300' }
+        "$($q.Since) $($q.Until)" | Should -Be '0 1086400'
+        $sum = [SimpleAdmin.LogPages]::Summary([SimpleAdmin.LogEntry[]]@((New-Entry 999999 'a')), (New-Query @{ since = 0; until = '1.1068e21' }), $null, $null)
+        $sum['buckets'].Count | Should -BeLessOrEqual 61
+        $sum['total'] | Should -Be 1
+        # a size never wraps round, however long the span
+        foreach ($span in 1.1068e21, 1e300) { [SimpleAdmin.LogPages]::Bucket($span) | Should -BeGreaterOrEqual (7 * 86400) -Because $span }
+    }
     It 'stops a count when a newer one asks' {
         $stop = [Threading.ManualResetEvent]::new($true)
         $sum = [SimpleAdmin.LogPages]::Summary([SimpleAdmin.LogEntry[]]@((New-Entry 999999 'a')), (New-Query), $null, $stop)
@@ -133,9 +144,14 @@ Describe 'The Event Log' {
         [Math]::Abs(([DateTimeOffset]$own.TimeCreated).ToUnixTimeMilliseconds() / 1000 - $entries[0]['time']) | Should -BeLessThan 0.01
     }
     It 'gives every page once' {
-        $first = Search @{ last = 30 * 86400; levels = $all; limit = 50 }
-        $both = Search @{ since = $first['since']; until = $first['until']; levels = $all; limit = 100 }
-        $second = Search @{ since = $first['since']; until = $first['next']['until'].ToString('R', [Globalization.CultureInfo]::InvariantCulture); skip = $first['next']['skip']; levels = $all; limit = 50 }
+        # A range that ended a while ago: an event written between the searches can't change them.
+        $inv = [Globalization.CultureInfo]::InvariantCulture
+        $until = [Math]::Floor([SimpleAdmin.LogPages]::Now()) - 60
+        $since = ($until - 30 * 86400).ToString('R', $inv)
+        $until = $until.ToString('R', $inv)
+        $first = Search @{ since = $since; until = $until; levels = $all; limit = 50 }
+        $both = Search @{ since = $since; until = $until; levels = $all; limit = 100 }
+        $second = Search @{ since = $since; until = $first['next']['until'].ToString('R', $inv); skip = $first['next']['skip']; levels = $all; limit = 50 }
         (@($first['entries']) + @($second['entries']) | ForEach-Object { $_['id'] }) -join ' ' | Should -Be ((@($both['entries']) | ForEach-Object { $_['id'] }) -join ' ')
     }
     It 'asks for only the levels wanted' {

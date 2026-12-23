@@ -529,6 +529,7 @@ class ActionTests(unittest.TestCase):
         b.set_password("alice", pw)
         b.lock("alice")
         b.unlock("alice")
+        r.replies["pkill"] = (1, "", "")  # nothing left to end
         b.end_sessions("alice")
         for argv in r.argvs():
             self.assertFalse(any(pw in a for a in argv), argv)
@@ -579,31 +580,57 @@ class ActionTests(unittest.TestCase):
         self.assertNotIn(pw, str(cm.exception))
 
 
+def pkill_rounds(*codes):
+    """pkill answers these exit codes in turn (0: ended some, 1: none left), then 1."""
+    left = list(codes)
+    return lambda argv, _input: (left.pop(0) if left else 1, "", "")
+
+
+def quiet(b):
+    b.sleep = lambda s: None
+    return b
+
+
 class EndSessionsTests(unittest.TestCase):
-    def test_loginctl(self):
-        r = FakeRunner()
-        backend(r).end_sessions("alice")
-        self.assertEqual(r.argvs(), [["/usr/sbin/loginctl", "terminate-user", "alice"]])
+    def test_loginctl_then_whatever_is_left(self):
+        r = FakeRunner({"pkill": pkill_rounds(1)})
+        quiet(backend(r)).end_sessions("alice")
+        self.assertEqual(r.argvs(), [["/usr/sbin/loginctl", "terminate-user", "alice"],
+                                     ["/usr/sbin/pkill", "-KILL", "-u", "alice"]])
 
     def test_falls_back_to_pkill_when_loginctl_fails(self):
-        r = FakeRunner({"loginctl": (1, "", "no")})
-        backend(r).end_sessions("alice")
+        r = FakeRunner({"loginctl": (1, "", "no"), "pkill": pkill_rounds(0)})
+        quiet(backend(r)).end_sessions("alice")
         self.assertEqual(r.argvs()[-1], ["/usr/sbin/pkill", "-KILL", "-u", "alice"])
 
     def test_falls_back_to_pkill_when_loginctl_missing(self):
-        r = FakeRunner()
-        backend(r, finder=lambda n: None if n == "loginctl" else find(n)).end_sessions("alice")
+        r = FakeRunner({"pkill": pkill_rounds(1)})
+        b = quiet(backend(r, finder=lambda n: None if n == "loginctl" else find(n)))
+        b.end_sessions("alice")
         self.assertEqual(r.argvs(), [["/usr/sbin/pkill", "-KILL", "-u", "alice"]])
 
     def test_end_sessions_with_none_is_ok(self):
         r = FakeRunner({"loginctl": (1, "", ""), "pkill": (1, "", "")})
-        backend(r).end_sessions("alice")
+        quiet(backend(r)).end_sessions("alice")
 
     def test_pkill_real_failure(self):
         r = FakeRunner({"loginctl": (1, "", ""), "pkill": (2, "", "bad")})
         with self.assertRaises(sa.AccountError) as cm:
-            backend(r).end_sessions("alice")
+            quiet(backend(r)).end_sessions("alice")
         self.assertEqual(cm.exception.code, "system_refused")
+
+    def test_ends_programs_started_while_the_last_ones_were_ended(self):
+        r = FakeRunner({"loginctl": (1, "", ""), "pkill": pkill_rounds(0, 0, 0)})
+        quiet(backend(r)).end_sessions("alice")
+        self.assertEqual(r.argvs().count(["/usr/sbin/pkill", "-KILL", "-u", "alice"]), 4)
+
+    def test_says_so_when_some_are_still_running(self):
+        r = FakeRunner({"pkill": (0, "", "")})  # always finds more
+        b = quiet(backend(r))
+        with self.assertRaises(sa.AccountError) as cm:
+            b.end_sessions("alice")
+        self.assertEqual(cm.exception.code, "system_refused")
+        self.assertLessEqual(len(r.argvs()), 25)  # a bounded number of rounds
 
 
 class CleanTests(unittest.TestCase):

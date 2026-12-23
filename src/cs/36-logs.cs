@@ -15,7 +15,7 @@ namespace SimpleAdmin
     public sealed class LogQuery
     {
         public static readonly string[] AllLevels = { "critical", "error", "warning", "info", "debug" };
-        const double DefaultRange = 15 * 60, MaxLast = 400.0 * 86400;
+        const double DefaultRange = 15 * 60, MaxLast = 400.0 * 86400, MaxAhead = 86400;
         const int MaxQuery = 300, MaxExclude = 10, MaxLimit = 2000, RegexScan = 4096;
 
         public string Source, File, Q, Mode, Unit, User;
@@ -86,6 +86,9 @@ namespace SimpleAdmin
             q.Until = until.Length == 0 ? now : Number(until, "until");
             q.Since = since.Length == 0 ? q.Until - span : Number(since, "since");
             if (q.Since > q.Until) throw Bad("since must be before until.");
+            // Nothing is logged before 1970 or after tomorrow: this also keeps every range short enough to count.
+            q.Since = Math.Min(Math.Max(q.Since, 0), now + MaxAhead);
+            q.Until = Math.Min(Math.Max(q.Until, 0), now + MaxAhead);
             string levels;
             q.Levels = new HashSet<string>(StringComparer.Ordinal);
             if (!raw.TryGetValue("levels", out levels) || levels == null) levels = "critical,error,warning";
@@ -310,7 +313,8 @@ namespace SimpleAdmin
         public static long Bucket(double span)
         {
             foreach (long size in Sizes) if (span / size <= 60) return size;
-            return (long)Math.Ceiling(span / 60 / 86400) * 86400;
+            double days = Math.Ceiling(Math.Min(span, 1e15) / 60 / 86400);  // a double: no long can wrap here
+            return (long)days * 86400;
         }
 
         static void Count(IDictionary<string, int> counts, string name)
@@ -332,7 +336,9 @@ namespace SimpleAdmin
         {
             long size = Bucket(q.Until - q.Since);
             double first = Math.Floor(q.Since / size) * size;
-            Dictionary<string, int>[] buckets = new Dictionary<string, int>[(int)Math.Floor((q.Until - first) / size) + 1];
+            double count = Math.Floor((q.Until - first) / size) + 1;
+            if (!(count >= 1 && count <= 61)) throw new ApiException(400, "bad_request", "The range is too long to count.");
+            Dictionary<string, int>[] buckets = new Dictionary<string, int>[(int)count];
             for (int i = 0; i < buckets.Length; i++) buckets[i] = new Dictionary<string, int>();
             Dictionary<string, int> levels = new Dictionary<string, int>(), sources = new Dictionary<string, int>();
             int total = 0;

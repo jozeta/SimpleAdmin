@@ -22848,6 +22848,7 @@ class LinuxBackend:
         self.lexists = os.path.lexists
         self.euid = os.geteuid
         self.today = lambda: int(time.time() // 86400)  # days since 1970, as in shadow
+        self.sleep = time.sleep
 
     # -- running tools ---------------------------------------------------
     def _call(self, tool: str, args: List[str], input: Optional[str] = None,
@@ -23073,15 +23074,28 @@ class LinuxBackend:
 
     def end_sessions(self, name: str) -> None:
         try:
-            code, _out, _err = self._call("loginctl", ["terminate-user", name])
+            self._call("loginctl", ["terminate-user", name])
         except AccountError:
-            code = 1
-        if code == 0:
-            return
-        code, _out, err = self._call("pkill", ["-KILL", "-u", name])
-        if code not in (0, 1):  # 1 means there were no processes to end
-            raise AccountError(502, "system_refused",
-                               "pkill failed: %s" % self._clean(err, None))
+            pass  # no systemd: pkill does it all
+        self._kill_all(name)
+
+    END_ROUNDS = 20  # with END_PAUSE_S between them: about 5 s
+
+    END_PAUSE_S = 0.25
+
+    def _kill_all(self, name: str) -> None:
+        """Ends every process of the user, round after round, since one can start another while
+        the last ones are ended: until pkill finds none, or the rounds are used up (then raises)."""
+        for _ in range(self.END_ROUNDS):
+            code, _out, err = self._call("pkill", ["-KILL", "-u", name])
+            if code == 1:  # no processes left to end
+                return
+            if code != 0:
+                raise AccountError(502, "system_refused",
+                                   "pkill failed: %s" % self._clean(err, None))
+            self.sleep(self.END_PAUSE_S)
+        raise AccountError(502, "system_refused",
+                           "Some of %s's programs are still running." % name)
 
     def filevault_on(self) -> bool:
         return False
@@ -23368,10 +23382,7 @@ class MacBackend(LinuxBackend):
                            "sysadminctl did not delete the user %s." % name)
 
     def end_sessions(self, name: str) -> None:
-        code, _out, err = self._call("pkill", ["-KILL", "-u", name])
-        if code not in (0, 1):  # 1 means there were no processes to end
-            raise AccountError(502, "system_refused",
-                               "pkill failed: %s" % self._clean(err, None))
+        self._kill_all(name)
 
     def filevault_on(self) -> bool:
         try:
@@ -30320,6 +30331,7 @@ LOG_REGEX_ENTRY_S = 1.0  # longest a regular expression may take on one entry
 LOG_SLOT_WAIT_S = LOG_READ_LIMIT_S + 10
 LOG_MAX_WAITING = 4  # searches waiting for a slot; more are told the log is busy
 LOG_MAX_LAST_S = 400 * 86400
+LOG_MAX_AHEAD_S = 86400  # since and until are held to 1970 .. a day from now
 LOG_MAX_FOLLOWS = 4       # logs followed at once (WS /ws/logs)
 LOG_FOLLOW_BATCH = 200    # entries sent at most every LOG_FOLLOW_EVERY_S
 LOG_FOLLOW_EVERY_S = 0.5
@@ -30411,6 +30423,8 @@ def parse_log_query(raw, now=None):
                                                                                       "since")
     if out["since"] > out["until"]:
         raise _log_bad("since must be before until.")
+    for name in ("since", "until"):  # nothing is logged before 1970 or after tomorrow
+        out[name] = min(max(out[name], 0.0), float(now) + LOG_MAX_AHEAD_S)
     levels = raw.get("levels")
     names = LOG_DEFAULT_LEVELS if levels is None else [x.strip() for x in levels.split(",")]
     if not names or not all(n in LOG_LEVELS for n in names):
@@ -30768,6 +30782,8 @@ def summary_bucket(span):
     for size in _BUCKETS:
         if span / size <= 60:
             return size
+    if not span < 1e15:  # far past any range a query can give
+        span = 1e15
     return math.ceil(span / 60 / 86400) * 86400  # whole days, however long the range
 
 
@@ -30778,8 +30794,10 @@ def log_summary(entries, q, deadline=None, cap=LOG_SUMMARY_CAP, stop=None):
     since, until = q["since"], q["until"]
     size = summary_bucket(until - since)
     first = math.floor(since / size) * size
-    buckets = [{"t": first + i * size, "counts": {}}
-               for i in range(int((until - first) // size) + 1)]
+    count = int((until - first) // size) + 1
+    if not 1 <= count <= 61:
+        raise _log_bad("The range is too long to count.")
+    buckets = [{"t": first + i * size, "counts": {}} for i in range(count)]
     levels, sources = collections.Counter(), collections.Counter()
     total, partial, reached, last, untimed = 0, None, None, None, 0
     helper = matches = None

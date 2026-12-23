@@ -27719,7 +27719,7 @@ namespace SimpleAdmin
     public sealed class LogQuery
     {
         public static readonly string[] AllLevels = { "critical", "error", "warning", "info", "debug" };
-        const double DefaultRange = 15 * 60, MaxLast = 400.0 * 86400;
+        const double DefaultRange = 15 * 60, MaxLast = 400.0 * 86400, MaxAhead = 86400;
         const int MaxQuery = 300, MaxExclude = 10, MaxLimit = 2000, RegexScan = 4096;
 
         public string Source, File, Q, Mode, Unit, User;
@@ -27790,6 +27790,9 @@ namespace SimpleAdmin
             q.Until = until.Length == 0 ? now : Number(until, "until");
             q.Since = since.Length == 0 ? q.Until - span : Number(since, "since");
             if (q.Since > q.Until) throw Bad("since must be before until.");
+            // Nothing is logged before 1970 or after tomorrow: this also keeps every range short enough to count.
+            q.Since = Math.Min(Math.Max(q.Since, 0), now + MaxAhead);
+            q.Until = Math.Min(Math.Max(q.Until, 0), now + MaxAhead);
             string levels;
             q.Levels = new HashSet<string>(StringComparer.Ordinal);
             if (!raw.TryGetValue("levels", out levels) || levels == null) levels = "critical,error,warning";
@@ -28014,7 +28017,8 @@ namespace SimpleAdmin
         public static long Bucket(double span)
         {
             foreach (long size in Sizes) if (span / size <= 60) return size;
-            return (long)Math.Ceiling(span / 60 / 86400) * 86400;
+            double days = Math.Ceiling(Math.Min(span, 1e15) / 60 / 86400);  // a double: no long can wrap here
+            return (long)days * 86400;
         }
 
         static void Count(IDictionary<string, int> counts, string name)
@@ -28036,7 +28040,9 @@ namespace SimpleAdmin
         {
             long size = Bucket(q.Until - q.Since);
             double first = Math.Floor(q.Since / size) * size;
-            Dictionary<string, int>[] buckets = new Dictionary<string, int>[(int)Math.Floor((q.Until - first) / size) + 1];
+            double count = Math.Floor((q.Until - first) / size) + 1;
+            if (!(count >= 1 && count <= 61)) throw new ApiException(400, "bad_request", "The range is too long to count.");
+            Dictionary<string, int>[] buckets = new Dictionary<string, int>[(int)count];
             for (int i = 0; i < buckets.Length; i++) buckets[i] = new Dictionary<string, int>();
             Dictionary<string, int> levels = new Dictionary<string, int>(), sources = new Dictionary<string, int>();
             int total = 0;
@@ -30990,14 +30996,50 @@ namespace SimpleAdmin
                 }
             }
             finally { WTSFreeMemory(list); }
-            foreach (RunningProgram p in Left(Running(), user.Sid, signedOut))
-            {
-                try { using (System.Diagnostics.Process program = System.Diagnostics.Process.GetProcessById(p.Pid)) program.Kill(); }
-                catch (ArgumentException) { }          // ended by itself
-                catch (InvalidOperationException) { }  // likewise
-                catch (Win32Exception e) { failed = e.NativeErrorCode; }
-            }
+            string sid = user.Sid;
+            List<int> none = new List<int>();
+            int killFailed;
+            int left = EndAll(delegate { return Left(Running(), sid, none); }, signedOut, Kill, EndRounds, SignOutRounds, EndPauseMs, out killFailed);
             if (failed != 0) throw Refused(failed);
+            if (left > 0)
+            {
+                if (killFailed != 0) throw Refused(killFailed);
+                throw new ApiException(502, "system_refused", "Some of their programs are still running.");
+            }
+        }
+
+        const int EndRounds = 20, SignOutRounds = 10, EndPauseMs = 250;  // about 5 s, half of it for the sign-outs
+
+        // 0, or why Windows didn't end the program.
+        static int Kill(RunningProgram p)
+        {
+            try { using (System.Diagnostics.Process program = System.Diagnostics.Process.GetProcessById(p.Pid)) program.Kill(); }
+            catch (ArgumentException) { }          // ended by itself
+            catch (InvalidOperationException) { }  // likewise
+            catch (Win32Exception e) { return e.NativeErrorCode; }
+            return 0;
+        }
+
+        // Ends someone's programs round after round, since a program can start another while the
+        // last ones are ended: until theirs (all their programs now, wherever they run) gives none,
+        // or the rounds are used up. A program in a session being signed out is left to the sign-out
+        // for the first graceRounds. Returns how many are still running (0: all ended); failed is
+        // the last reason Windows gave for not ending one.
+        public static int EndAll(Func<List<RunningProgram>> theirs, List<int> signedOut, Func<RunningProgram, int> end, int rounds, int graceRounds, int pauseMs, out int failed)
+        {
+            failed = 0;
+            for (int round = 0; ; round++)
+            {
+                List<RunningProgram> found = theirs();
+                if (found.Count == 0 || round >= rounds) return found.Count;
+                foreach (RunningProgram p in found)
+                {
+                    if (round < graceRounds && signedOut.Contains(p.Session)) continue;
+                    int code = end(p);
+                    if (code != 0) failed = code;
+                }
+                if (pauseMs > 0) System.Threading.Thread.Sleep(pauseMs);
+            }
         }
 
         // Whether Windows has their settings open, which it has while they are signed in.

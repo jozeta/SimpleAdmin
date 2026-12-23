@@ -416,10 +416,13 @@ class ChangeTests(unittest.TestCase):
             backend(r).delete_user("dave", False)
         self.assertIn("no admin rights", cm.exception.message)
 
-    def test_end_sessions(self):
-        r = FakeRunner()
-        backend(r).end_sessions("dave")
-        self.assertEqual(r.argvs(), [["/usr/sbin/pkill", "-KILL", "-u", "dave"]])
+    def test_end_sessions_until_none_is_left(self):
+        codes = [0, 0]
+        r = FakeRunner({"pkill": lambda argv, _input: (codes.pop(0) if codes else 1, "", "")})
+        b = backend(r)
+        b.sleep = lambda s: None
+        b.end_sessions("dave")
+        self.assertEqual(r.argvs(), [["/usr/sbin/pkill", "-KILL", "-u", "dave"]] * 3)
 
     def test_end_sessions_with_none_is_ok(self):
         backend(FakeRunner({"pkill": (1, "", "")})).end_sessions("dave")
@@ -427,6 +430,12 @@ class ChangeTests(unittest.TestCase):
     def test_end_sessions_failure(self):
         with self.assertRaises(sa.AccountError):
             backend(FakeRunner({"pkill": (2, "", "bad")})).end_sessions("dave")
+
+    def test_end_sessions_says_so_when_some_are_still_running(self):
+        b = backend(FakeRunner({"pkill": (0, "", "")}))
+        b.sleep = lambda s: None
+        with self.assertRaises(sa.AccountError):
+            b.end_sessions("dave")
 
 
 class RunnerStdinTests(unittest.TestCase):

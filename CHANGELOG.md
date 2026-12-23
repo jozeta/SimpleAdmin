@@ -4,6 +4,9 @@ All notable changes to SimpleAdmin are listed here, newest first.
 
 ## Unreleased
 
+- Fixed (security): Logs holds a search's From and To to the range from 1970 to a day from now, so a far-off time can no longer make the overview set aside memory for millions of time slots (on Windows, the slot size could wrap round). Both servers answer the same.
+- Fixed (security): **Lock** with **End sessions** ends the user's programs round after round until none is left (for about 5 seconds at most), so a program that keeps starting copies of itself no longer survives, and says so when some are still running. Before, it ended the programs it found once.
+
 ## 1.0.0 (2026-12-23)
 
 - Windows: Files and Processes match a path written with short (8.3) names, such as `C:\Users\RUNNER~1`, to `FILE_ROOT`, so a link inside the root opens and **Go to file** works there.

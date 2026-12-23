@@ -2057,6 +2057,20 @@ class LogsTests(ContractCase):
         self.assertEqual(body["source"], "system")
         self.assertIn("buckets", body)
 
+    def test_far_off_times_are_held_to_1970_and_a_day_from_now(self):
+        _, client = self.logged_in()
+        for path in ("/api/logs/summary", "/api/logs"):
+            started = time.time()
+            resp = client.get(path + "?source=simpleadmin&since=0&until=1.1068e21")
+            self.assertEqual(resp.status, 200, resp.body)
+            self.assertLess(time.time() - started, 10)
+            body = resp.json()
+            self.assertEqual(body["since"], 0)
+            self.assertLessEqual(body["until"], time.time() + 86400 + 60)
+            self.assertGreater(body["until"], started)
+            if path == "/api/logs/summary":
+                self.assertLessEqual(len(body["buckets"]), 61)
+
 
 WS_UPGRADE = {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Version": "13",
               "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="}  # secret-scan:allow (RFC 6455)

@@ -143,6 +143,7 @@ class LinuxBackend:
         self.lexists = os.path.lexists
         self.euid = os.geteuid
         self.today = lambda: int(time.time() // 86400)  # days since 1970, as in shadow
+        self.sleep = time.sleep
 
     # -- running tools ---------------------------------------------------
     def _call(self, tool: str, args: List[str], input: Optional[str] = None,
@@ -368,15 +369,28 @@ class LinuxBackend:
 
     def end_sessions(self, name: str) -> None:
         try:
-            code, _out, _err = self._call("loginctl", ["terminate-user", name])
+            self._call("loginctl", ["terminate-user", name])
         except AccountError:
-            code = 1
-        if code == 0:
-            return
-        code, _out, err = self._call("pkill", ["-KILL", "-u", name])
-        if code not in (0, 1):  # 1 means there were no processes to end
-            raise AccountError(502, "system_refused",
-                               "pkill failed: %s" % self._clean(err, None))
+            pass  # no systemd: pkill does it all
+        self._kill_all(name)
+
+    END_ROUNDS = 20  # with END_PAUSE_S between them: about 5 s
+
+    END_PAUSE_S = 0.25
+
+    def _kill_all(self, name: str) -> None:
+        """Ends every process of the user, round after round, since one can start another while
+        the last ones are ended: until pkill finds none, or the rounds are used up (then raises)."""
+        for _ in range(self.END_ROUNDS):
+            code, _out, err = self._call("pkill", ["-KILL", "-u", name])
+            if code == 1:  # no processes left to end
+                return
+            if code != 0:
+                raise AccountError(502, "system_refused",
+                                   "pkill failed: %s" % self._clean(err, None))
+            self.sleep(self.END_PAUSE_S)
+        raise AccountError(502, "system_refused",
+                           "Some of %s's programs are still running." % name)
 
     def filevault_on(self) -> bool:
         return False
