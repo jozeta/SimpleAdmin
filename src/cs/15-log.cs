@@ -103,7 +103,8 @@ namespace SimpleAdmin
     // who can change a folder on the way can't send an administrator's log into another file. A new
     // file belongs to this account (also when run as administrator) and only it can read it; an
     // existing file must already belong to this account (or, run as administrator, to the
-    // Administrators group, as 0.9.0 made it), and its permissions are left as they are.
+    // Administrators group, as 0.9.0 made it), and its permissions are left as they are. Read takes
+    // the same rules; in a checked STATE_DIR it also takes a file of SYSTEM or Administrators.
     static class PrivateFile
     {
         const uint AppendData = 0x4, ReadAttributes = 0x80, Delete = 0x10000, ReadControl = 0x20000, Synchronize = 0x100000, GenericRead = 0x80000000;
@@ -202,7 +203,7 @@ namespace SimpleAdmin
                 Check(!handle.IsInvalid);
                 try
                 {
-                    Verify(handle, expected, user, owner);
+                    Verify(handle, expected, user, owner, false);
                 }
                 catch
                 {
@@ -223,8 +224,9 @@ namespace SimpleAdmin
         }
 
         // A regular file with one name (a planted hard link would name another file), reached by
-        // exactly the path expected and owned by this account; its size.
-        static long Verify(SafeFileHandle handle, string expected, SecurityIdentifier user, SecurityIdentifier owner)
+        // exactly the path expected and owned by this account (or, with system, also by SYSTEM or
+        // the Administrators group); its size.
+        static long Verify(SafeFileHandle handle, string expected, SecurityIdentifier user, SecurityIdentifier owner, bool system)
         {
             FileInfo info = new FileInfo();
             bool regular = GetFileType(handle) == TypeDisk;
@@ -234,15 +236,17 @@ namespace SimpleAdmin
             string reached = FinalPath(handle);
             if (!string.Equals(reached, expected, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("it is reached through a link or junction, as " + reached);
-            if (!OwnedBy(handle, user, owner))
+            if (!OwnedBy(handle, user, owner, system))
                 throw new InvalidOperationException("it belongs to another account");
             return ((long)info.SizeHigh << 32) | info.SizeLow;
         }
 
         // The whole of a file kept by this account (cert.json, the saved Terminal commands), by the
         // same rules as Open, so a file another account put there, or a link to one, is never
-        // taken for this account's own. Null when there is no such file.
-        public static byte[] Read(string path, int max)
+        // taken for this account's own. Null when there is no such file. system: also take a file
+        // owned by SYSTEM or the Administrators group (only for a checked STATE_DIR: see
+        // StateFolder.ReadFile).
+        public static byte[] Read(string path, int max, bool system)
         {
             string full = Path.GetFullPath(path);
             string folder = Path.GetDirectoryName(full);
@@ -261,7 +265,7 @@ namespace SimpleAdmin
             {
                 SecurityIdentifier user, owner;
                 Me(out user, out owner);
-                long size = Verify(handle, Path.Combine(LongName(folder), Path.GetFileName(full)), user, owner);
+                long size = Verify(handle, Path.Combine(LongName(folder), Path.GetFileName(full)), user, owner, system);
                 if (size > max) throw new InvalidOperationException("it is larger than " + max + " bytes");
                 using (MemoryStream data = new MemoryStream())
                 {
@@ -325,14 +329,15 @@ namespace SimpleAdmin
             return sb.ToString();
         }
 
-        static bool OwnedBy(SafeFileHandle handle, SecurityIdentifier user, SecurityIdentifier owner)
+        static bool OwnedBy(SafeFileHandle handle, SecurityIdentifier user, SecurityIdentifier owner, bool system)
         {
             IntPtr sid, descriptor;
             Check(GetSecurityInfo(handle, FileObject, OwnerInfo, out sid, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out descriptor));
             try
             {
                 SecurityIdentifier found = new SecurityIdentifier(sid);
-                return found.Equals(user) || found.Equals(owner);
+                if (found.Equals(user) || found.Equals(owner)) return true;
+                return system && (found.IsWellKnown(WellKnownSidType.LocalSystemSid) || found.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid));
             }
             finally { LocalFree(descriptor); }
         }
@@ -391,9 +396,24 @@ namespace SimpleAdmin
         }
 
         // A file kept in STATE_DIR, or null when there is none; see PrivateFile.Read.
+        // A file written in a run as administrator belongs to the Administrators group, and a
+        // later run of the same account without administrator rights must still find it (or the
+        // saved Terminal commands are lost and a new certificate is made). So while the folder
+        // passes Prepare's check, held open so it can't be moved away meanwhile, a file owned by
+        // SYSTEM or Administrators is taken too: in such a folder only this account, SYSTEM and
+        // Administrators can add or replace a file, and those two can act as any account anyway.
+        // In a folder that fails the check, only a file of this account is taken, as before.
         public static byte[] ReadFile(string folder, string name, int max)
         {
-            return PrivateFile.Read(Path.Combine(Full(folder), name), max);
+            string full = Full(folder);
+            if (!Directory.Exists(full)) return null;
+            using (OpenFolder(full, ShareReadWrite))
+            {
+                bool checkedFolder = true;
+                try { CheckAccess(full); }
+                catch (Exception) { checkedFolder = false; }
+                return PrivateFile.Read(Path.Combine(full, name), max, checkedFolder);
+            }
         }
 
         // Replaces a file in STATE_DIR at once: written privately beside it, then renamed over it.

@@ -172,9 +172,19 @@ Describe 'ConnectionSlots' {
         $slots = [SimpleAdmin.ConnectionSlots]::new()
         foreach ($i in 0..39) { $slots.Take("10.0.$([math]::Floor($i / 12)).$($i % 12 + 1)") | Should -BeTrue }
         $slots.Take('192.168.1.50') | Should -BeFalse
-        foreach ($i in 1..12) { $slots.Take('192.168.1.50', $true) | Should -BeTrue }
+        foreach ($i in 1..24) { $slots.Take('192.168.1.50', $true) | Should -BeTrue }
         $slots.Take('192.168.1.50', $true) | Should -BeFalse
         $slots.Take('192.168.1.51') | Should -BeFalse
+    }
+    It 'does not hold an address with a live session to the pre-login share, only to its total' {
+        # a signed-in browser reloading eight terminals, the stats and its files opens more than
+        # 12 new connections at once, before any of them proves a session
+        $slots = [SimpleAdmin.ConnectionSlots]::new()
+        foreach ($i in 1..20) { $slots.Take('192.168.1.50', $true) | Should -BeTrue }
+        foreach ($i in 21..24) { $slots.Take('192.168.1.50', $true) | Should -BeTrue }
+        $slots.Take('192.168.1.50', $true) | Should -BeFalse
+        foreach ($i in 1..12) { $slots.Take('192.168.1.9') | Should -BeTrue }
+        $slots.Take('192.168.1.9') | Should -BeFalse
     }
     It 'knows which addresses have a live session' {
         $script:t = 1000.0

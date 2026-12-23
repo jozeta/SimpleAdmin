@@ -519,6 +519,17 @@ namespace SimpleAdmin
             catch (ArgumentException) { return false; }
         }
 
+        // What FILE_ROOT is, by the reparse tag on it (attributes: its attributes; the tag counts only
+        // with the reparse-point one): "link" for a tag that stands for another place (the rule
+        // FileFacts.IsLink uses), "mount" for a mount point, a link too unless it names a whole
+        // volume (IsVolumeLink), and "folder" for anything else: no tag, or one that doesn't lead
+        // elsewhere, such as OneDrive's cloud files or deduplication. Such a folder is used as it is.
+        public static string RootLinkKind(uint attributes, uint tag)
+        {
+            if ((attributes & 0x400) == 0 || (tag & 0x20000000) == 0) return "folder";
+            return tag == 0xA0000003 ? "mount" : "link";
+        }
+
         // Learns the root, never through a link: the root opened as itself must be the configured
         // folder (its final path, so a link in a folder above it is refused too), and not a link
         // itself unless it is a disk mounted in that folder.
@@ -533,8 +544,9 @@ namespace SimpleAdmin
                     string at = NtFile.PathOf(h);
                     if (at == null || !SamePath(at, wanted)) throw RootIsLink();
                     FileFacts f = NtFile.Facts(h);
-                    bool mount = (f.Attributes & 0x400) != 0;
-                    if (mount && (f.Tag != 0xA0000003 || !IsVolumeLink(h))) throw RootIsLink();
+                    string kind = RootLinkKind(f.Attributes, f.Tag);
+                    bool mount = kind == "mount";
+                    if (kind == "link" || (mount && !IsVolumeLink(h))) throw RootIsLink();
                     string id;
                     using (SafeFileHandle disk = mount ? NtFile.OpenRoot(wanted, false) : null)
                     {
@@ -808,10 +820,11 @@ namespace SimpleAdmin
                     string at = NtFile.PathOf(h);
                     if (at == null || !SamePath(at, path)) throw RootChanged();
                 }
-                if ((f.Attributes & 0x400) != 0)
+                string kind = RootLinkKind(f.Attributes, f.Tag);
+                if (kind != "folder")
                 {
                     // only a disk mounted there at start is gone through, to that disk
-                    if (!rootMount || f.Tag != 0xA0000003 || !IsVolumeLink(h)) throw RootChanged();
+                    if (!rootMount || kind != "mount" || !IsVolumeLink(h)) throw RootChanged();
                     SafeFileHandle followed = Try(doing, delegate { return NtFile.OpenRoot(path, false); });
                     h.Dispose();
                     h = followed;
